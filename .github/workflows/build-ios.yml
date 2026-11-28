@@ -1,0 +1,118 @@
+name: Build iOS app
+
+# Runs on every push to the main branch, and from the Actions tab ("Run workflow").
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 60
+
+    env:
+      # ---- Xcode version -------------------------------------------------
+      # To change Xcode, edit this number. See the installed list here:
+      # https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md
+      # (the "Xcode" table). Example values: "16.4", "26.0".
+      # If the exact version is missing, the build prints what is installed
+      # and falls back to the runner's default Xcode instead of failing.
+      XCODE_VERSION: "16.4"
+      APP_NAME: Lumina
+      SCHEME: Lumina
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          echo "Installed Xcode versions:"
+          ls -d /Applications/Xcode*.app || true
+          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          else
+            echo "::warning::Xcode ${XCODE_VERSION} is not installed on this runner; using the default Xcode."
+          fi
+          xcodebuild -version
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate the Xcode project
+        run: xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: SourcePackages
+          key: spm-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            spm-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "${APP_NAME}.xcodeproj" \
+            -scheme "${SCHEME}" \
+            -clonedSourcePackagesDirPath SourcePackages
+
+      - name: Build (Release, unsigned)
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project "${APP_NAME}.xcodeproj" \
+            -scheme "${SCHEME}" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath SourcePackages \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            | tee build.log
+
+      - name: Package .ipa files
+        run: |
+          set -e
+          APP_PATH="DerivedData/Build/Products/Release-iphoneos/${APP_NAME}.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "::error::${APP_PATH} was not found"
+            find DerivedData/Build/Products -maxdepth 2 -name "*.app" || true
+            exit 1
+          fi
+          mkdir -p output
+
+          # 1) Plain unsigned .ipa (no entitlements). Works with every Apple ID.
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          zip -qry "output/${APP_NAME}.ipa" Payload
+
+          # 2) Same app, ad-hoc signed with the increased-memory entitlement embedded,
+          #    so Sideloadly/AltStore can carry it over when your Apple ID allows it.
+          #    If this step fails it is skipped; the plain .ipa above is still produced.
+          rm -rf Payload && mkdir Payload
+          cp -R "$APP_PATH" Payload/
+          if codesign --force --sign - --entitlements App/Lumina.entitlements "Payload/${APP_NAME}.app"; then
+            zip -qry "output/${APP_NAME}-memory-entitlement.ipa" Payload
+          else
+            echo "::warning::Could not embed entitlements; only the plain .ipa was made."
+          fi
+          rm -rf Payload
+          ls -lh output
+
+      - name: Upload .ipa
+        uses: actions/upload-artifact@v4
+        with:
+          name: Lumina-ipa
+          path: output/*.ipa
+          if-no-files-found: error
+
+      - name: Upload build log (on failure)
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
+          if-no-files-found: ignore

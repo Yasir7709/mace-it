@@ -1,0 +1,354 @@
+import SwiftUI
+import UIKit
+
+/// Floating bottom composer.
+/// Quick chips (model + aspect ratios) float above one large frosted rounded box:
+/// text field on top, then a row with +, the mode pill and Send/Settings/Stop.
+struct ComposerView: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var gallery: GalleryStore
+    @EnvironmentObject private var generator: GenerationController
+
+    @FocusState private var focused: Bool
+
+    private var hasText: Bool {
+        !app.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    private var needsPhoto: Bool {
+        app.mode == .edit && app.attachedImage == nil
+    }
+
+    var body: some View {
+        VStack(spacing: 10) {
+            QuickChips()
+
+            HStack(alignment: .bottom, spacing: 10) {
+                latestThumb
+                composerBox
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 14)
+        .padding(.bottom, 6)
+        .background(
+            LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.8), Color.black],
+                           startPoint: .top, endPoint: .bottom)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        )
+        .animation(appSpring, value: app.attachedImage != nil)
+        .animation(appSpring, value: hasText)
+        .animation(appSpring, value: generator.isGenerating)
+        .animation(appSpring, value: app.mode)
+        .onChange(of: app.focusRequest) { _, _ in
+            focused = true
+        }
+    }
+
+    // MARK: Pieces
+
+    private var latestThumb: some View {
+        Button {
+            focused = false
+            withAnimation(appSpring) { app.tab = .gallery }
+        } label: {
+            ZStack {
+                if let latest = gallery.items.first {
+                    ThumbnailView(url: latest.imageURL, maxPixel: 160)
+                } else {
+                    Circle().fill(.ultraThinMaterial)
+                    Image(systemName: "photo.stack")
+                        .font(.system(size: 18, weight: .light))
+                        .foregroundStyle(Color.white.opacity(0.85))
+                }
+            }
+            .frame(width: 50, height: 50)
+            .clipShape(Circle())
+            .overlay(Circle().stroke(Color.white.opacity(0.14), lineWidth: 1))
+            .shadow(color: .black.opacity(0.3), radius: 14, y: 6)
+        }
+        .buttonStyle(PressableStyle())
+        .padding(.bottom, 4)
+        .accessibilityLabel("Open Gallery")
+    }
+
+    private var composerBox: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            if let image = app.attachedImage {
+                AttachmentRow(image: image)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+
+            TextField(needsPhoto ? "Attach a photo to edit…" : "Type to imagine…",
+                      text: $app.prompt, axis: .vertical)
+                .lineLimit(1...5)
+                .font(.system(size: 17))
+                .foregroundStyle(.white)
+                .tint(.white)
+                .focused($focused)
+                .submitLabel(.send)
+                .padding(.horizontal, 6)
+                .padding(.top, 4)
+                .onChange(of: app.prompt) { _, newValue in
+                    // A multi-line field types "\n" on Return: treat it as Send.
+                    if newValue.contains("\n") {
+                        app.prompt = newValue.replacingOccurrences(of: "\n", with: " ")
+                            .trimmingCharacters(in: .whitespaces)
+                        if hasText && !generator.isGenerating { send() }
+                    }
+                }
+
+            HStack(spacing: 8) {
+                AttachMenu {
+                    Image(systemName: "plus")
+                        .font(.system(size: 19, weight: .light))
+                        .foregroundStyle(needsPhoto ? Color.black : Color.white)
+                        .frame(width: 42, height: 42)
+                        .background(Circle().fill(needsPhoto ? Color.white : Color.white.opacity(0.1)))
+                        .contentShape(Circle())
+                }
+                .accessibilityLabel("Attach a photo")
+
+                modeMenu
+
+                Spacer(minLength: 0)
+
+                rightButton
+            }
+        }
+        .padding(12)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: 30, style: .continuous)
+                .stroke(Color.white.opacity(0.12), lineWidth: 1)
+        )
+        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+    }
+
+    private var modeMenu: some View {
+        Menu {
+            ForEach(GenerationMode.allCases) { mode in
+                Button {
+                    withAnimation(appSpring) { app.mode = mode }
+                    if mode == .edit && app.attachedImage == nil {
+                        app.showToast("Tap + to attach the photo to edit")
+                    }
+                } label: {
+                    Label(mode.displayName, systemImage: app.mode == mode ? "checkmark" : mode.symbol)
+                }
+            }
+        } label: {
+            PillLabel(text: app.mode.displayName, systemImage: app.mode.symbol,
+                      highlighted: app.mode == .edit, showsChevron: true)
+        }
+        .accessibilityLabel("Mode")
+    }
+
+    @ViewBuilder
+    private var rightButton: some View {
+        if generator.isGenerating {
+            CircleIconButton(systemName: "stop.fill", size: 42, filled: true) {
+                generator.stop()
+            }
+            .accessibilityLabel("Stop")
+            .transition(.scale.combined(with: .opacity))
+        } else if hasText {
+            CircleIconButton(systemName: "arrow.up", size: 42, filled: true) {
+                send()
+            }
+            .opacity(needsPhoto ? 0.4 : 1)
+            .accessibilityLabel("Send")
+            .transition(.scale.combined(with: .opacity))
+        } else {
+            CircleIconButton(systemName: "slider.horizontal.3", size: 42) {
+                focused = false
+                app.showSettings = true
+            }
+            .accessibilityLabel("Generation settings")
+            .transition(.scale.combined(with: .opacity))
+        }
+    }
+
+    private func send() {
+        if needsPhoto {
+            app.showToast("Attach a photo first, or switch to Generate")
+            return
+        }
+        focused = false
+        generator.start(prompt: app.prompt,
+                        mode: app.mode,
+                        inputImage: app.attachedImage,
+                        settings: settingsStore.settings,
+                        model: models.selectedModel,
+                        loras: models.enabledLoRAs,
+                        gallery: gallery)
+    }
+}
+
+/// Frosted pills floating above the composer: the model menu, then every aspect
+/// ratio as its own pill (selected = solid white with black text).
+struct QuickChips: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+
+    private var selectedRatio: AspectRatio? {
+        AspectRatio.matching(width: settingsStore.settings.width, height: settingsStore.settings.height)
+    }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    modelMenu
+                    ForEach(AspectRatio.allCases) { ratio in
+                        aspectPill(ratio)
+                            .id(ratio)
+                    }
+                }
+                .padding(.horizontal, 2)
+                .padding(.vertical, 6) // room for the soft shadow
+            }
+            .scrollClipDisabled()
+            .onAppear {
+                // Keep the selected ratio (the white pill) in view.
+                if let ratio = selectedRatio {
+                    proxy.scrollTo(ratio, anchor: .center)
+                }
+            }
+        }
+    }
+
+    private var modelMenu: some View {
+        Menu {
+            if models.models.isEmpty {
+                Text("No models imported yet")
+            }
+            ForEach(models.models) { model in
+                Button {
+                    models.select(model)
+                    settingsStore.ensureSamplerSupported(by: model.engine)
+                } label: {
+                    if models.selectedModelID == model.id {
+                        Label("\(model.name) · \(model.engine.displayName)", systemImage: "checkmark")
+                    } else {
+                        Text("\(model.name) · \(model.engine.displayName)")
+                    }
+                }
+            }
+            Divider()
+            Button {
+                app.showModelsSheet = true
+            } label: {
+                Label("Models & LoRAs…", systemImage: "square.stack.3d.up")
+            }
+        } label: {
+            PillLabel(text: models.activeModelName, systemImage: "cube", showsChevron: true)
+        }
+        .accessibilityLabel("Model")
+    }
+
+    private func aspectPill(_ ratio: AspectRatio) -> some View {
+        let s = settingsStore.settings
+        let selected = s.width == ratio.size.width && s.height == ratio.size.height
+        return Button {
+            withAnimation(appSpring) {
+                // Set both at once so the size is never half-updated.
+                var updated = settingsStore.settings
+                updated.width = ratio.size.width
+                updated.height = ratio.size.height
+                settingsStore.settings = updated
+            }
+        } label: {
+            HStack(spacing: 6) {
+                AspectShapeIcon(width: CGFloat(ratio.size.width), height: CGFloat(ratio.size.height))
+                Text(ratio.rawValue)
+                    .font(.system(size: 14, weight: .medium))
+            }
+            .foregroundStyle(selected ? Color.black : Color.white)
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .background {
+                if selected {
+                    Capsule().fill(Color.white)
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                }
+            }
+            .overlay(Capsule().stroke(Color.white.opacity(selected ? 0 : 0.12), lineWidth: 1))
+            .shadow(color: .black.opacity(0.3), radius: 12, y: 5)
+            .contentShape(Capsule())
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("Aspect ratio \(ratio.rawValue)")
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+/// Small outlined rectangle with the aspect ratio's real proportions.
+struct AspectShapeIcon: View {
+    let width: CGFloat
+    let height: CGFloat
+    var maxSide: CGFloat = 14
+
+    var body: some View {
+        let scale = maxSide / max(width, height)
+        RoundedRectangle(cornerRadius: 2.5, style: .continuous)
+            .stroke(lineWidth: 1.4)
+            .frame(width: max(6, width * scale), height: max(6, height * scale))
+            .frame(width: maxSide, height: maxSide)
+    }
+}
+
+/// Attached photo thumbnail with ✕ and the Strength slider (inside the composer box).
+struct AttachmentRow: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    let image: UIImage
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ZStack(alignment: .topTrailing) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: 58, height: 58)
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                Button {
+                    app.removeAttachment()
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .frame(width: 22, height: 22)
+                        .background(Circle().fill(Color.white))
+                        .frame(width: 34, height: 34) // bigger touch target
+                        .contentShape(Rectangle())
+                }
+                .offset(x: 12, y: -12)
+                .accessibilityLabel("Remove photo")
+            }
+
+            VStack(alignment: .leading, spacing: 2) {
+                HStack {
+                    Text("Strength")
+                        .font(.system(size: 13, weight: .medium))
+                    Spacer()
+                    Text("\(Int((settingsStore.settings.strength * 100).rounded()))%")
+                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                }
+                .foregroundStyle(.white)
+                Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
+                    .tint(.white)
+                Text("100% ignores the photo · lower keeps more of it")
+                    .font(.system(size: 10))
+                    .foregroundStyle(Color.white.opacity(0.55))
+            }
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 4)
+    }
+}

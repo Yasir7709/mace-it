@@ -1,0 +1,26 @@
+# Desktop preview of the iPhone app's screens (for Craft Anything's checks).
+# The real product is the Swift/SwiftUI iPhone app built by GitHub Actions;
+# this preview is not part of the .ipa and XcodeGen ignores it.
+[package]
+name = "lumina-preview"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "lumina-preview"
+path = "DesktopPreview/main.rs"
+
+[dependencies]
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+# Same winit as eframe uses; only for "open without stealing focus" in --screenshot mode.
+winit = "0.30"
+
+[profile.dev]
+opt-level = 2
+
+[profile.dev.package."*"]
+opt-level = 2

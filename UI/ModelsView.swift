@@ -1,0 +1,239 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+/// Models & LoRAs: import, select, delete, LoRA toggles and weights.
+struct ModelsView: View {
+    /// True when shown as a sheet from the menu button (adds a Done button).
+    var isSheet: Bool = false
+
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var showImporter = false
+    @State private var showMessages = false
+
+    /// .safetensors, .zip, .mlmodelc / .mlpackage (folders) and plain files.
+    private var importTypes: [UTType] {
+        var types: [UTType] = [.zip, .folder, .package, .data]
+        if let t = UTType(filenameExtension: "safetensors") { types.insert(t, at: 0) }
+        if let t = UTType(filenameExtension: "mlpackage") { types.append(t) }
+        if let t = UTType(filenameExtension: "mlmodelc") { types.append(t) }
+        return types
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            List {
+                Section {
+                    if models.models.isEmpty {
+                        EmptyRow(icon: "cube.transparent",
+                                 text: "No models yet. Import an SD 1.5 .safetensors checkpoint or a Core ML model (.zip / .mlmodelc).")
+                    }
+                    ForEach(models.models) { model in
+                        ModelCard(model: model, selected: models.selectedModelID == model.id)
+                            .contentShape(Rectangle())
+                            .onTapGesture {
+                                withAnimation(appSpring) { models.select(model) }
+                                settingsStore.ensureSamplerSupported(by: model.engine)
+                            }
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    withAnimation { models.deleteModel(model) }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                    }
+                } header: {
+                    Text("Base Models")
+                }
+
+                Section {
+                    if models.loras.isEmpty {
+                        EmptyRow(icon: "slider.horizontal.below.square.filled.and.square",
+                                 text: "No LoRAs yet. Import an SD 1.5 LoRA (.safetensors).")
+                    }
+                    ForEach(models.loras) { lora in
+                        LoRACard(lora: lora)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                                Button(role: .destructive) {
+                                    withAnimation { models.deleteLoRA(lora) }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
+                    }
+                } header: {
+                    Text("LoRAs")
+                } footer: {
+                    Text("LoRAs work with MLX models only. Swipe left on a card to delete it.")
+                }
+            }
+            .listStyle(.insetGrouped)
+            .scrollContentBackground(.hidden)
+        }
+        .background(Color.black.ignoresSafeArea())
+        .overlay {
+            if models.isImporting {
+                VStack(spacing: 12) {
+                    ProgressView().tint(.white)
+                    Text(models.importStatus)
+                        .font(.footnote)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                    Text("Big models can take a minute to copy.")
+                        .font(.caption)
+                        .foregroundStyle(Color.white.opacity(0.6))
+                }
+                .padding(24)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+                .padding(40)
+            }
+        }
+        .fileImporter(isPresented: $showImporter, allowedContentTypes: importTypes,
+                      allowsMultipleSelection: true) { result in
+            switch result {
+            case .success(let urls):
+                Task { await models.importFiles(urls) }
+            case .failure(let error):
+                models.importMessages = ["Couldn't open the file picker: \(error.localizedDescription)"]
+            }
+        }
+        .onChange(of: models.importMessages) { _, messages in
+            showMessages = !messages.isEmpty
+        }
+        .alert("Import", isPresented: $showMessages) {
+            Button("OK") { models.importMessages = [] }
+        } message: {
+            Text(models.importMessages.joined(separator: "\n\n"))
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Text("Models & LoRAs")
+                .font(.title2.weight(.bold))
+                .foregroundStyle(.white)
+            Spacer()
+            Button {
+                showImporter = true
+            } label: {
+                Label("Import File", systemImage: "square.and.arrow.down")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 9)
+                    .background(Capsule().fill(Color.white))
+            }
+            .buttonStyle(PressableStyle())
+            .disabled(models.isImporting)
+            if isSheet {
+                CircleIconButton(systemName: "xmark", size: 36) { dismiss() }
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, isSheet ? 20 : 8)
+        .padding(.bottom, 4)
+    }
+}
+
+struct EmptyRow: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 20))
+                .foregroundStyle(.secondary)
+            Text(text)
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+        .padding(.vertical, 6)
+    }
+}
+
+struct ModelCard: View {
+    let model: ImportedModel
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(LinearGradient(colors: [Color.purple.opacity(0.7), Color.blue.opacity(0.6)],
+                                     startPoint: .topLeading, endPoint: .bottomTrailing))
+                .frame(width: 44, height: 44)
+                .overlay(Image(systemName: "cube.fill").foregroundStyle(.white))
+
+            VStack(alignment: .leading, spacing: 5) {
+                Text(model.name)
+                    .font(.system(size: 15, weight: .semibold))
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    EngineBadge(engine: model.engine)
+                    Text(model.architecture)
+                        .font(.system(size: 11, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    Text("· \(AppPaths.formatBytes(model.sizeBytes))")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            if selected {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: 22))
+                    .foregroundStyle(.white)
+                    .transition(.scale.combined(with: .opacity))
+            } else {
+                Image(systemName: "circle")
+                    .font(.system(size: 22))
+                    .foregroundStyle(Color.white.opacity(0.25))
+            }
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+struct LoRACard: View {
+    let lora: ImportedLoRA
+    @EnvironmentObject private var models: ModelStore
+    @State private var weight: Double = 0.8
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(lora.name)
+                        .font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1)
+                    Text("SD 1.5 LoRA · \(AppPaths.formatBytes(lora.sizeBytes)) · MLX models only")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Toggle("Enabled", isOn: Binding(
+                    get: { lora.enabled },
+                    set: { models.setLoRAEnabled(lora.id, $0) }
+                ))
+                .labelsHidden()
+            }
+            HStack(spacing: 10) {
+                Text("Weight")
+                    .font(.system(size: 12, weight: .semibold))
+                Slider(value: $weight, in: -1.0...2.0, step: 0.05) { editing in
+                    if !editing { models.setLoRAWeight(lora.id, weight) }
+                }
+                .tint(.white)
+                Text(String(format: "%.2f", weight))
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .frame(width: 40, alignment: .trailing)
+            }
+            .opacity(lora.enabled ? 1 : 0.45)
+        }
+        .padding(.vertical, 4)
+        .onAppear { weight = lora.weight }
+    }
+}

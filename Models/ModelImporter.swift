@@ -1,0 +1,209 @@
+import Foundation
+import ZIPFoundation
+
+/// Copies picked files into Application Support and decides what they are.
+/// All functions here are plain (non-UI) code and run on a background thread.
+enum ModelImporter {
+
+    enum Outcome {
+        case model(ImportedModel)
+        case lora(ImportedLoRA)
+        case rejected(fileName: String, reason: String)
+    }
+
+    static func importItem(at source: URL) -> [Outcome] {
+        let fileName = source.lastPathComponent
+        let ext = source.pathExtension.lowercased()
+        var isDir: ObjCBool = false
+        let exists = FileManager.default.fileExists(atPath: source.path, isDirectory: &isDir)
+        guard exists else {
+            return [.rejected(fileName: fileName, reason: "The file couldn't be opened. If it's in iCloud, download it first in the Files app.")]
+        }
+
+        switch ext {
+        case "safetensors":
+            return [importSafetensors(at: source, move: false)]
+        case "zip":
+            return importZip(at: source)
+        case "mlmodelc", "mlpackage":
+            return [importCoreML(at: source, name: source.deletingPathExtension().lastPathComponent)]
+        case "ckpt", "pt", "pth", "bin":
+            return [.rejected(fileName: fileName, reason: "Old .\(ext) files can contain unsafe code and aren't supported. Please download the .safetensors version instead.")]
+        case "gguf":
+            return [.rejected(fileName: fileName, reason: "GGUF files aren't supported. Please use an SD 1.5 .safetensors file.")]
+        default:
+            if isDir.boolValue {
+                if containsCoreMLResources(source) {
+                    return [importCoreML(at: source, name: source.lastPathComponent)]
+                }
+                return [.rejected(fileName: fileName, reason: "This folder doesn't contain Core ML model files (.mlmodelc).")]
+            }
+            return [.rejected(fileName: fileName, reason: "This file type isn't supported. Import .safetensors, .zip, .mlmodelc or .mlpackage.")]
+        }
+    }
+
+    // MARK: safetensors
+
+    static func importSafetensors(at source: URL, move: Bool) -> Outcome {
+        let fileName = source.lastPathComponent
+        let result = SafetensorsInspector.inspect(url: source)
+        let name = source.deletingPathExtension().lastPathComponent
+        let size = AppPaths.sizeOfItem(at: source)
+
+        switch result.kind {
+        case .rejected(let reason):
+            return .rejected(fileName: fileName, reason: reason)
+
+        case .sd15Checkpoint(let inpainting):
+            let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: fileName)
+            do {
+                try transfer(source, to: dest, move: move)
+            } catch {
+                return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+            }
+            let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                      engine: .mlx, sizeBytes: size,
+                                      architecture: inpainting ? "SD 1.5 Inpainting" : "SD 1.5",
+                                      importedAt: Date())
+            return .model(model)
+
+        case .sd15LoRA:
+            let dest = uniqueURL(in: AppPaths.lorasFolder, fileName: fileName)
+            do {
+                try transfer(source, to: dest, move: move)
+            } catch {
+                return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+            }
+            let lora = ImportedLoRA(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                    sizeBytes: size, enabled: false, weight: 0.8, importedAt: Date())
+            return .lora(lora)
+        }
+    }
+
+    // MARK: Core ML
+
+    /// Core ML Stable Diffusion resources are a folder of compiled models
+    /// (TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json, merges.txt).
+    static func containsCoreMLResources(_ folder: URL) -> Bool {
+        return findCoreMLFolder(in: folder) != nil
+    }
+
+    /// Returns the folder that directly contains .mlmodelc / .mlpackage items.
+    static func findCoreMLFolder(in root: URL) -> URL? {
+        let fm = FileManager.default
+        var queue: [URL] = [root]
+        var depth = 0
+        while !queue.isEmpty && depth < 4 {
+            var next: [URL] = []
+            for folder in queue {
+                let children = (try? fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.isDirectoryKey])) ?? []
+                if children.contains(where: { ["mlmodelc", "mlpackage"].contains($0.pathExtension.lowercased()) }) {
+                    return folder
+                }
+                for child in children {
+                    var isDir: ObjCBool = false
+                    if fm.fileExists(atPath: child.path, isDirectory: &isDir), isDir.boolValue,
+                       !child.lastPathComponent.hasPrefix("__MACOSX") {
+                        next.append(child)
+                    }
+                }
+            }
+            queue = next
+            depth += 1
+        }
+        return nil
+    }
+
+    static func importCoreML(at source: URL, name: String, move: Bool = false) -> Outcome {
+        let fileName = source.lastPathComponent
+        let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: fileName)
+        do {
+            try transfer(source, to: dest, move: move)
+        } catch {
+            return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+        }
+        let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                  engine: .coreML, sizeBytes: AppPaths.sizeOfItem(at: dest),
+                                  architecture: "SD 1.5", importedAt: Date())
+        return .model(model)
+    }
+
+    // MARK: zip
+
+    static func importZip(at source: URL) -> [Outcome] {
+        let fileName = source.lastPathComponent
+        let scratch = AppPaths.importScratch.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: scratch) }
+        do {
+            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: true)
+            // ZIPFoundation: FileManager.unzipItem(at:to:)
+            try FileManager.default.unzipItem(at: source, to: scratch)
+        } catch {
+            return [.rejected(fileName: fileName, reason: "The zip couldn't be opened: \(error.localizedDescription)")]
+        }
+
+        // Core ML resources inside the zip?
+        if let coreMLFolder = findCoreMLFolder(in: scratch) {
+            let name = source.deletingPathExtension().lastPathComponent
+            // Move (not copy) the folder's contents out of the scratch area.
+            return [importCoreMLFolderContents(coreMLFolder, name: name)]
+        }
+
+        // Otherwise look for .safetensors files.
+        let fm = FileManager.default
+        var found: [URL] = []
+        if let enumerator = fm.enumerator(at: scratch, includingPropertiesForKeys: nil) {
+            for case let url as URL in enumerator where url.pathExtension.lowercased() == "safetensors" {
+                if !url.path.contains("__MACOSX") { found.append(url) }
+            }
+        }
+        if found.isEmpty {
+            return [.rejected(fileName: fileName, reason: "No model was found inside this zip.")]
+        }
+        return found.map { importSafetensors(at: $0, move: true) }
+    }
+
+    /// The zip's root itself holds the .mlmodelc items: move them into a new folder.
+    private static func importCoreMLFolderContents(_ folder: URL, name: String) -> Outcome {
+        let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: name + "-coreml")
+        let fm = FileManager.default
+        do {
+            try fm.createDirectory(at: dest, withIntermediateDirectories: true)
+            let children = try fm.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+            for child in children where !child.lastPathComponent.hasPrefix("__MACOSX") {
+                try fm.moveItem(at: child, to: dest.appendingPathComponent(child.lastPathComponent))
+            }
+        } catch {
+            try? fm.removeItem(at: dest)
+            return .rejected(fileName: name, reason: "Couldn't unpack the Core ML model: \(error.localizedDescription)")
+        }
+        let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                  engine: .coreML, sizeBytes: AppPaths.sizeOfItem(at: dest),
+                                  architecture: "SD 1.5", importedAt: Date())
+        return .model(model)
+    }
+
+    // MARK: helpers
+
+    private static func transfer(_ source: URL, to dest: URL, move: Bool) throws {
+        if move {
+            try FileManager.default.moveItem(at: source, to: dest)
+        } else {
+            try FileManager.default.copyItem(at: source, to: dest)
+        }
+    }
+
+    /// "name.ext", "name 2.ext", "name 3.ext"...
+    static func uniqueURL(in folder: URL, fileName: String) -> URL {
+        var candidate = folder.appendingPathComponent(fileName)
+        let base = (fileName as NSString).deletingPathExtension
+        let ext = (fileName as NSString).pathExtension
+        var counter = 2
+        while FileManager.default.fileExists(atPath: candidate.path) {
+            let next = ext.isEmpty ? "\(base) \(counter)" : "\(base) \(counter).\(ext)"
+            candidate = folder.appendingPathComponent(next)
+            counter += 1
+        }
+        return candidate
+    }
+}

@@ -1,0 +1,7 @@
+# Only used for the desktop preview on a Mac whose Xcode licence prompt blocks
+# /usr/bin/cc: link with Xcode's clang directly. Harmless on other systems.
+[target.aarch64-apple-darwin]
+linker = "/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang"
+
+[env]
+SDKROOT = "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX.sdk"

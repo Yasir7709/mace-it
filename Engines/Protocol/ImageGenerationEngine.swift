@@ -1,0 +1,120 @@
+import Foundation
+import CoreGraphics
+
+/// Which engine a model runs on.
+enum EngineKind: String, Codable, CaseIterable, Identifiable {
+    case coreML = "coreml"
+    case mlx = "mlx"
+    /// Phase 1 placeholder engine (no model needed).
+    case preview = "preview"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .coreML: return "Core ML"
+        case .mlx: return "MLX Swift"
+        case .preview: return "Preview"
+        }
+    }
+
+    /// Samplers each engine supports. The settings sheet only shows these.
+    var supportedSamplers: [Sampler] {
+        switch self {
+        case .coreML: return [.dpmpp2m, .pndm]
+        case .mlx: return [.eulerA, .euler, .ddim, .dpmpp2m, .dpmpp2mKarras]
+        case .preview: return [.eulerA, .euler, .ddim, .dpmpp2m, .dpmpp2mKarras, .pndm]
+        }
+    }
+}
+
+enum Sampler: String, Codable, CaseIterable, Identifiable {
+    case eulerA = "euler_a"
+    case euler = "euler"
+    case ddim = "ddim"
+    case dpmpp2m = "dpmpp_2m"
+    case dpmpp2mKarras = "dpmpp_2m_karras"
+    case pndm = "pndm"
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .eulerA: return "Euler A"
+        case .euler: return "Euler"
+        case .ddim: return "DDIM"
+        case .dpmpp2m: return "DPM++ 2M"
+        case .dpmpp2mKarras: return "DPM++ 2M Karras"
+        case .pndm: return "PNDM"
+        }
+    }
+}
+
+/// A LoRA to apply for one generation (MLX only, Phase 4).
+struct LoRASelection: Codable, Hashable {
+    var name: String
+    var fileURL: URL
+    var weight: Double
+}
+
+/// Everything an engine needs to make one image.
+struct GenerationRequest {
+    var prompt: String
+    var negativePrompt: String
+    var width: Int
+    var height: Int
+    var steps: Int
+    var cfgScale: Double
+    var sampler: Sampler
+    /// Always a real seed here (never -1); the controller resolves random seeds.
+    var seed: UInt32
+    /// 0...1. 1.0 = ignore the input image, lower = keep more of it.
+    var strength: Double
+    var inputImage: CGImage?
+    var loras: [LoRASelection]
+    var clipSkip: Int
+    var tiledVAE: Bool
+}
+
+/// Progress events streamed by an engine while it works.
+enum GenerationEvent {
+    case progress(step: Int, total: Int, preview: CGImage?)
+    case finished(CGImage)
+    case failed(String)
+}
+
+/// Description of the model an engine should load.
+struct EngineModelDescriptor {
+    var name: String
+    var url: URL
+    var engine: EngineKind
+}
+
+/// Every engine (Fake, Core ML, MLX) implements this.
+protocol ImageGenerationEngine: AnyObject {
+    var kind: EngineKind { get }
+    /// True while a model is loaded in memory.
+    var isLoaded: Bool { get }
+
+    /// Load the model (can be slow). Pass nil for engines that need no model.
+    func load(model: EngineModelDescriptor?) async throws
+    func unload()
+
+    /// Starts generating. The work runs off the main thread.
+    /// The stream ends after `.finished` / `.failed`, or when cancelled.
+    func generate(_ request: GenerationRequest) -> AsyncStream<GenerationEvent>
+
+    func cancel()
+}
+
+enum EngineError: LocalizedError {
+    case notAvailableYet(String)
+    case modelMissing
+
+    var errorDescription: String? {
+        switch self {
+        case .notAvailableYet(let what): return what
+        case .modelMissing: return "The model file could not be found. Try importing it again."
+        }
+    }
+}

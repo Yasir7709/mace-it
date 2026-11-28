@@ -1,0 +1,130 @@
+import SwiftUI
+import PhotosUI
+import UniformTypeIdentifiers
+
+/// The whole screen: top bar, tab content, floating composer, sheets.
+struct RootView: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var gallery: GalleryStore
+    @EnvironmentObject private var photos: RecentPhotosStore
+    @EnvironmentObject private var generator: GenerationController
+    @Environment(\.scenePhase) private var scenePhase
+
+    @State private var pickerItem: PhotosPickerItem?
+    @State private var showError = false
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+
+            VStack(spacing: 0) {
+                TopBar()
+                content
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+
+            if app.tab == .imagine {
+                ComposerView()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .overlay(alignment: .top) {
+            if let toast = app.toast {
+                ToastView(text: toast)
+                    .padding(.top, 56)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(appSpring, value: app.tab)
+        .sheet(isPresented: $app.showSettings) {
+            stores(SettingsSheet())
+                .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
+                .presentationCornerRadius(28)
+        }
+        .sheet(isPresented: $app.showModelsSheet) {
+            stores(ModelsView(isSheet: true))
+                .presentationDetents([.large])
+                .presentationCornerRadius(28)
+        }
+        .fullScreenCover(item: $app.viewerItem) { item in
+            stores(ImageViewer(start: item))
+        }
+        .fullScreenCover(isPresented: $app.showCamera) {
+            CameraPicker { image in
+                app.attach(image)
+            }
+            .ignoresSafeArea()
+        }
+        .photosPicker(isPresented: $app.showPhotoPicker, selection: $pickerItem, matching: .images)
+        .onChange(of: pickerItem) { _, newItem in
+            guard let newItem = newItem else { return }
+            Task {
+                if let data = try? await newItem.loadTransferable(type: Data.self),
+                   let image = UIImage(data: data) {
+                    app.attach(image)
+                } else {
+                    app.showToast("Couldn't load that photo")
+                }
+                pickerItem = nil
+            }
+        }
+        .fileImporter(isPresented: $app.showImageFileImporter, allowedContentTypes: [.image],
+                      allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                let accessed = url.startAccessingSecurityScopedResource()
+                let data = try? Data(contentsOf: url)
+                if accessed { url.stopAccessingSecurityScopedResource() }
+                if let data = data, let image = UIImage(data: data) {
+                    app.attach(image)
+                } else {
+                    app.showToast("Couldn't open that image")
+                }
+            }
+        }
+        .onChange(of: generator.errorMessage) { _, message in
+            showError = message != nil
+        }
+        .alert("Generation", isPresented: $showError) {
+            Button("OK") { generator.errorMessage = nil }
+        } message: {
+            Text(generator.errorMessage ?? "")
+        }
+        .onChange(of: models.selectedModelID) { _, _ in
+            settingsStore.ensureSamplerSupported(by: models.activeEngine)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { photos.refreshStatus() }
+        }
+        .onAppear {
+            settingsStore.ensureSamplerSupported(by: models.activeEngine)
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch app.tab {
+        case .imagine:
+            VStack(spacing: 4) {
+                PhotoStrip()
+                FeedView()
+            }
+            .transition(.opacity)
+        case .models:
+            ModelsView(isSheet: false)
+                .transition(.opacity)
+        case .gallery:
+            GalleryView()
+                .transition(.opacity)
+        }
+    }
+
+    /// Sheets get their own copy of every store.
+    private func stores<V: View>(_ view: V) -> some View {
+        view.withAppStores(app: app, settings: settingsStore, models: models,
+                           gallery: gallery, photos: photos, generator: generator)
+            .preferredColorScheme(.dark)
+    }
+}

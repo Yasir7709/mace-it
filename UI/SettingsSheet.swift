@@ -1,0 +1,317 @@
+import SwiftUI
+import os
+
+/// Bottom sheet with Basic | Advanced tabs (Machine settings are at the end of Advanced).
+struct SettingsSheet: View {
+    enum Tab: String, CaseIterable, Identifiable {
+        case basic = "Basic"
+        case advanced = "Advanced"
+        var id: String { rawValue }
+    }
+
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var generator: GenerationController
+    @Environment(\.dismiss) private var dismiss
+
+    @State private var tab: Tab = .basic
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 0) {
+                Picker("Section", selection: $tab) {
+                    ForEach(Tab.allCases) { t in
+                        Text(t.rawValue).tag(t)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+
+                Form {
+                    if tab == .basic {
+                        BasicSettingsSection()
+                    } else {
+                        AdvancedSettingsSection()
+                        MachineSettingsSection()
+                    }
+                }
+                .scrollContentBackground(.hidden)
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button("Reset") {
+                        settingsStore.resetToDefaults()
+                        settingsStore.ensureSamplerSupported(by: models.activeEngine)
+                    }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Done") { dismiss() }
+                        .fontWeight(.semibold)
+                }
+            }
+        }
+        .onAppear {
+            settingsStore.ensureSamplerSupported(by: models.activeEngine)
+        }
+    }
+}
+
+// MARK: - Basic
+
+struct BasicSettingsSection: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+
+    private var stepsBinding: Binding<Double> {
+        Binding(get: { Double(settingsStore.settings.steps) },
+                set: { settingsStore.settings.steps = Int($0.rounded()) })
+    }
+
+    var body: some View {
+        Section {
+            SliderRow(title: "Steps", value: stepsBinding, range: 1...50, step: 1,
+                      valueText: "\(settingsStore.settings.steps)")
+            SliderRow(title: "CFG scale", value: $settingsStore.settings.cfgScale, range: 1...20, step: 0.5,
+                      valueText: GenerationController.format(settingsStore.settings.cfgScale))
+            if app.mode == .edit {
+                SliderRow(title: "Strength", value: $settingsStore.settings.strength, range: 0...1, step: 0.01,
+                          valueText: "\(Int((settingsStore.settings.strength * 100).rounded()))%",
+                          footnote: "100% ignores the photo · lower keeps more of it")
+            }
+        } header: {
+            Text("Generation")
+        }
+
+        Section {
+            SizePicker()
+        } header: {
+            Text("Size")
+        }
+
+        Section {
+            Picker("Sampler", selection: $settingsStore.settings.sampler) {
+                ForEach(models.activeEngine.supportedSamplers) { sampler in
+                    Text(sampler.displayName).tag(sampler)
+                }
+            }
+            Picker("Batch size", selection: $settingsStore.settings.batchSize) {
+                Text("1").tag(1)
+                Text("2").tag(2)
+            }
+            .pickerStyle(.segmented)
+        } header: {
+            Text("Sampler & batch")
+        } footer: {
+            Text("Showing samplers for \(models.activeEngine.displayName). Batch 2 makes two images one after another.")
+        }
+    }
+}
+
+struct SizePicker: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+
+    var body: some View {
+        let columns = [GridItem(.adaptive(minimum: 92), spacing: 8)]
+        LazyVGrid(columns: columns, spacing: 8) {
+            ForEach(SizePreset.all) { preset in
+                let selected = settingsStore.settings.width == preset.width &&
+                    settingsStore.settings.height == preset.height
+                Button {
+                    withAnimation(appSpring) {
+                        settingsStore.settings.width = preset.width
+                        settingsStore.settings.height = preset.height
+                    }
+                } label: {
+                    Text(preset.label)
+                        .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(selected ? Color.black : Color.white)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(selected ? Color.white : Color.white.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.vertical, 4)
+
+        let isPreset = SizePreset.all.contains { $0.width == settingsStore.settings.width && $0.height == settingsStore.settings.height }
+        if !isPreset {
+            Text("Current: \(settingsStore.settings.width)×\(settingsStore.settings.height) (from the aspect ratio chip)")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Advanced
+
+struct AdvancedSettingsSection: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @State private var seedText: String = ""
+
+    var body: some View {
+        Section {
+            TextField("Things to avoid (e.g. blurry, low quality)",
+                      text: $settingsStore.settings.negativePrompt, axis: .vertical)
+                .lineLimit(2...5)
+        } header: {
+            Text("Negative prompt")
+        }
+
+        Section {
+            HStack(spacing: 10) {
+                TextField("-1 = random", text: $seedText)
+                    .keyboardType(.numbersAndPunctuation)
+                    .font(.body.monospacedDigit())
+                    .onSubmit { commitSeed() }
+                    .onChange(of: seedText) { _, _ in commitSeed() }
+                Button {
+                    let value = Int(UInt32.random(in: 0...UInt32.max))
+                    settingsStore.settings.seed = value
+                    seedText = String(value)
+                } label: {
+                    Image(systemName: "dice")
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("Pick a random seed")
+                Button("Random") {
+                    settingsStore.settings.seed = -1
+                    seedText = "-1"
+                }
+                .buttonStyle(.bordered)
+            }
+        } header: {
+            Text("Seed")
+        } footer: {
+            Text(settingsStore.settings.seed < 0 ? "A new random seed is used for every image." :
+                    "The same seed + prompt + settings gives the same image.")
+        }
+        .onAppear { seedText = String(settingsStore.settings.seed) }
+
+        Section {
+            Picker("CLIP skip", selection: $settingsStore.settings.clipSkip) {
+                Text("1").tag(1)
+                Text("2").tag(2)
+            }
+            .pickerStyle(.segmented)
+            .disabled(models.activeEngine == .coreML)
+            Toggle("Tiled VAE decoding", isOn: $settingsStore.settings.tiledVAE)
+            Toggle("Hi-res fix", isOn: $settingsStore.settings.hiresFix)
+                .disabled(true)
+        } header: {
+            Text("Quality")
+        } footer: {
+            Text("CLIP skip works with MLX models only. Tiled VAE lowers memory use while decoding. Hi-res fix arrives in Phase 4.")
+        }
+    }
+
+    private func commitSeed() {
+        let trimmed = seedText.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return }
+        if let value = Int(trimmed) {
+            let clamped = max(-1, min(Int(UInt32.max), value))
+            if settingsStore.settings.seed != clamped {
+                settingsStore.settings.seed = clamped
+            }
+        }
+    }
+}
+
+// MARK: - Machine
+
+struct MachineSettingsSection: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var generator: GenerationController
+
+    @State private var storageText: String = "Calculating…"
+    @State private var confirmClear = false
+    @State private var clearing = false
+
+    var body: some View {
+        Section {
+            Toggle("Keep model in memory", isOn: $settingsStore.settings.keepModelInMemory)
+                .onChange(of: settingsStore.settings.keepModelInMemory) { _, keep in
+                    if !keep { generator.unloadModel() }
+                }
+            Toggle("Prefer Core ML when available", isOn: $settingsStore.settings.preferCoreML)
+            LabeledContent("Models & LoRAs", value: storageText)
+            LabeledContent("Memory available to app", value: memoryText)
+            Button(role: .destructive) {
+                confirmClear = true
+            } label: {
+                if clearing {
+                    ProgressView()
+                } else {
+                    Text("Clear cache")
+                }
+            }
+        } header: {
+            Text("Machine")
+        } footer: {
+            Text("Clear cache removes temporary files only. Your models and images stay.")
+        }
+        .task { await refreshStorage() }
+        .confirmationDialog("Clear temporary files?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear cache", role: .destructive) {
+                clearing = true
+                Task {
+                    let freed = await models.clearCache()
+                    clearing = false
+                    app.showToast("Freed \(AppPaths.formatBytes(freed))")
+                    await refreshStorage()
+                }
+            }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private var memoryText: String {
+        // os_proc_available_memory() is iOS 13+. Higher with the increased-memory entitlement.
+        let bytes = Int64(os_proc_available_memory())
+        return bytes > 0 ? AppPaths.formatBytes(bytes) : "Unknown"
+    }
+
+    private func refreshStorage() async {
+        let bytes = await models.storageUsed()
+        storageText = AppPaths.formatBytes(bytes)
+    }
+}
+
+// MARK: - Shared row
+
+struct SliderRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let step: Double
+    let valueText: String
+    var footnote: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text(title)
+                Spacer()
+                Text(valueText)
+                    .font(.body.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: $value, in: range, step: step)
+                .tint(.white)
+            if let footnote = footnote {
+                Text(footnote)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+}
