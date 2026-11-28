@@ -10,8 +10,25 @@ struct ImportedModel: Codable, Identifiable, Hashable {
     var sizeBytes: Int64
     var architecture: String
     var importedAt: Date
+    // Core ML only (optional so older library files still load):
+    /// The one image size this model was built for (e.g. 512×512).
+    var nativeWidth: Int? = nil
+    var nativeHeight: Int? = nil
+    /// VAEEncoder.mlmodelc present → Edit Picture works.
+    var supportsEdit: Bool? = nil
 
     var url: URL { AppPaths.modelsFolder.appendingPathComponent(relativePath) }
+
+    /// Fixed size for Core ML models; nil = any size.
+    var lockedSize: (width: Int, height: Int)? {
+        guard engine == .coreML else { return nil }
+        return (nativeWidth ?? 512, nativeHeight ?? 512)
+    }
+
+    /// Core ML models without VAEEncoder can't do Edit Picture.
+    var canEditPictures: Bool {
+        return engine != .coreML || (supportsEdit ?? false)
+    }
 }
 
 /// A LoRA the user imported (MLX models only).
@@ -65,6 +82,22 @@ final class ModelStore: ObservableObject {
                 selectedModelID = models.first?.id
             }
         }
+        refreshCoreMLInfo()
+    }
+
+    /// Fills in size / Edit support for Core ML models imported before Phase 2.
+    private func refreshCoreMLInfo() {
+        var changed = false
+        for index in models.indices where models[index].engine == .coreML && models[index].nativeWidth == nil {
+            let folder = ModelImporter.findCoreMLFolder(in: models[index].url) ?? models[index].url
+            if case .valid(let info) = CoreMLModelInspector.inspect(folder: folder) {
+                models[index].nativeWidth = info.width
+                models[index].nativeHeight = info.height
+                models[index].supportsEdit = info.hasEncoder
+                changed = true
+            }
+        }
+        if changed { save() }
     }
 
     var selectedModel: ImportedModel? {
@@ -79,6 +112,16 @@ final class ModelStore: ObservableObject {
 
     var activeModelName: String {
         return selectedModel?.name ?? "Preview (no model)"
+    }
+
+    /// The only size the selected model can make (Core ML), or nil for any size.
+    var activeLockedSize: (width: Int, height: Int)? {
+        return selectedModel?.lockedSize
+    }
+
+    /// False when the selected Core ML model has no VAEEncoder.
+    var activeCanEdit: Bool {
+        return selectedModel?.canEditPictures ?? true
     }
 
     var enabledLoRAs: [ImportedLoRA] {
@@ -99,6 +142,11 @@ final class ModelStore: ObservableObject {
 
     func select(_ model: ImportedModel) {
         selectedModelID = model.id
+    }
+
+    /// Use the built-in Preview engine (fake images, for testing).
+    func selectPreview() {
+        selectedModelID = nil
     }
 
     func deleteModel(_ model: ImportedModel) {

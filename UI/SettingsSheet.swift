@@ -114,8 +114,25 @@ struct BasicSettingsSection: View {
 
 struct SizePicker: View {
     @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
 
     var body: some View {
+        if let locked = models.activeLockedSize {
+            HStack(spacing: 10) {
+                Image(systemName: "lock")
+                Text("\(locked.width)×\(locked.height)")
+                    .font(.body.monospacedDigit())
+            }
+            Text("This model only supports \(locked.width)×\(locked.height). Core ML models are built for one size.")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+        } else {
+            presetGrid
+        }
+    }
+
+    @ViewBuilder
+    private var presetGrid: some View {
         let columns = [GridItem(.adaptive(minimum: 92), spacing: 8)]
         LazyVGrid(columns: columns, spacing: 8) {
             ForEach(SizePreset.all) { preset in

@@ -3,9 +3,10 @@
 Lumina is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 models
 that run **100% on the phone**. Nothing is uploaded anywhere.
 
-> **Current version: Phase 1.** The whole app works, but images are made by a
-> *preview engine* that paints colourful gradients from noise, step by step.
-> Real AI generation arrives in Phase 2 (Core ML) and Phase 3 (MLX).
+> **Current version: Phase 2.** Real on-device generation works with **Core ML**
+> models (text-to-image and Edit Picture). Single-file `.safetensors` (MLX) models
+> can be imported but still make placeholder images until Phase 3. The built-in
+> **Preview** engine (test images, no model) is still there for testing.
 
 You don't need a Mac. GitHub builds the app for you in the cloud, and you install it
 from Windows.
@@ -77,10 +78,31 @@ Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
   type *Checkpoint* (for models) or *LoRA*. Download the **.safetensors** version
   ("pruned fp16" files of ~2 GB are best for phones).
 - **Hugging Face** — <https://huggingface.co>. Search for "stable diffusion 1.5".
-  Download single-file `.safetensors` checkpoints. For Core ML (Phase 2), Apple's
-  ready-made models are under <https://huggingface.co/apple> (look for
-  "coreml-stable-diffusion-v1-5"; you need the **compiled** `split_einsum` version,
-  zipped). Phase 2 will give exact download steps.
+  Download single-file `.safetensors` checkpoints (for MLX, Phase 3).
+
+### Core ML model to test Phase 2 (recommended)
+
+Apple publishes ready-made SD 1.5 Core ML models. Use the **6-bit "palettized"**
+one: it's about 1 GB instead of 2.5 GB, so it fits iPhone memory more easily.
+
+1. On the iPhone, open Safari and go to
+   <https://huggingface.co/apple/coreml-stable-diffusion-v1-5-palettized/tree/main>
+2. Download **`coreml-stable-diffusion-v1-5-palettized_split_einsum_v2_compiled.zip`**
+   (tap the file, then the download ↓ button).
+   - Pick the **`split_einsum`** + **`compiled`** file. `split_einsum` runs on the
+     iPhone's Neural Engine; `original` is for Mac GPUs; `packages` files are not
+     compiled and won't import.
+   - If that exact name isn't there, any zip with **split_einsum** and **compiled**
+     in its name works. The non-palettized alternative is
+     <https://huggingface.co/apple/coreml-stable-diffusion-v1-5/tree/main> →
+     the `split_einsum` … `compiled` zip (bigger, ~2.5 GB).
+3. In Lumina: **Models → Import File →** pick the zip. Unzipping a 1–2.5 GB file takes
+     a minute and needs about twice that much free space.
+
+A Core ML model must contain `TextEncoder.mlmodelc`, `Unet.mlmodelc` (or
+`UnetChunk1.mlmodelc` + `UnetChunk2.mlmodelc`), `VAEDecoder.mlmodelc`, `vocab.json`
+and `merges.txt`. `VAEEncoder.mlmodelc` is optional but needed for **Edit Picture**.
+If something is missing, Lumina tells you which file.
 
 Never use `.ckpt` files: they can contain unsafe code, and Lumina refuses them.
 
@@ -106,8 +128,10 @@ created images (`Generated`), each with a `.json` file listing its settings.
   Tap ■ to stop.
 - **Photo strip / +:** pick a recent photo (or Photos / Camera / Files) to switch to
   **Edit Picture**. Strength 100% ignores the photo; lower keeps more of it.
-- **Chips** (appear when typing): model, aspect ratio (2:3, 3:2, 1:1, 9:16, 16:9),
-  Generate / Edit Picture.
+- **Chips** above the text box: model (including **Preview**), aspect ratio
+  (2:3, 3:2, 1:1, 9:16, 16:9). Core ML models show one locked size instead
+  (e.g. "This model only supports 512×512"). The Generate / Edit Picture pill is
+  inside the text box.
 - **Sliders button / ⚙︎:** Steps, CFG, size, sampler, batch (1–2), negative prompt,
   seed (-1 = random), CLIP skip, tiled VAE, memory options, storage and Clear cache.
 - **Tap an image:** Save to Photos, Share, Remix (same prompt + settings, new seed),
@@ -119,7 +143,10 @@ created images (`Generated`), each with a `.json` file listing its settings.
 - **SD 1.5 only.** SDXL, SD 2.x, SD3 and Flux are refused.
 - **LoRAs only work with MLX models** (single `.safetensors` checkpoints),
   not Core ML models. (Applied in Phase 4.)
-- **Phase 1 makes placeholder images**, not real AI pictures.
+- **Core ML models make one size only** (the size they were built for, usually
+  512×512), and only offer the DPM++ 2M and PNDM samplers. The first image after
+  loading a Core ML model can take a minute while iOS prepares it for the Neural Engine.
+- **MLX (.safetensors) models still make placeholder images** until Phase 3.
 - **Expected speed (Phases 2–3, iPhone 17 Pro, 512×512, 20 steps):** roughly
   10–30 seconds per image on Core ML, a bit slower on MLX. The first image after
   opening the app is slower because the model has to load.
@@ -136,9 +163,10 @@ project.yml                  XcodeGen description (turned into an Xcode project 
 App/                         app entry, shared state, generation controller, Info.plist, icon
 UI/                          all screens (feed, composer, viewer, settings, models, gallery)
 Engines/Protocol/            the ImageGenerationEngine protocol + request/progress types
-Engines/Fake/                Phase 1 preview engine
-Engines/CoreML/, MLX/        placeholders for Phases 2 and 3
-Models/                      model library, importer (with unzip), .safetensors header checker
+Engines/Fake/                Preview engine (test images, no model)
+Engines/CoreML/              Core ML engine (apple/ml-stable-diffusion)
+Engines/MLX/                 placeholder for Phase 3
+Models/                      model library, importer (with unzip), .safetensors + Core ML checkers
 Settings/                    settings (saved as JSON)
 Storage/                     folders, gallery (PNG + JSON sidecar), photo library helpers
 ```

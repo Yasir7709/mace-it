@@ -29,8 +29,14 @@ struct ModelsView: View {
                 Section {
                     if models.models.isEmpty {
                         EmptyRow(icon: "cube.transparent",
-                                 text: "No models yet. Import an SD 1.5 .safetensors checkpoint or a Core ML model (.zip / .mlmodelc).")
+                                 text: "No models yet. Import a Core ML model (.zip or folder) or an SD 1.5 .safetensors checkpoint.")
                     }
+                    PreviewModelRow(selected: models.selectedModelID == nil)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            withAnimation(appSpring) { models.selectPreview() }
+                            settingsStore.ensureSamplerSupported(by: .preview)
+                        }
                     ForEach(models.models) { model in
                         ModelCard(model: model, selected: models.selectedModelID == model.id)
                             .contentShape(Rectangle())
@@ -180,6 +186,13 @@ struct ModelCard: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
+                if let locked = model.lockedSize {
+                    Text(model.canEditPictures
+                         ? "\(locked.width)×\(locked.height) only · Edit Picture supported"
+                         : "\(locked.width)×\(locked.height) only · no Edit Picture (no VAEEncoder)")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
             }
             Spacer()
             if selected {
@@ -235,5 +248,34 @@ struct LoRACard: View {
         }
         .padding(.vertical, 4)
         .onAppear { weight = lora.weight }
+    }
+}
+
+/// The built-in Preview engine (fake test images), kept as a fallback.
+struct PreviewModelRow: View {
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 12) {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color.white.opacity(0.08))
+                .frame(width: 44, height: 44)
+                .overlay(Image(systemName: "sparkles").font(.system(size: 17, weight: .light)).foregroundStyle(.white))
+            VStack(alignment: .leading, spacing: 5) {
+                Text("Preview")
+                    .font(.system(size: 15, weight: .semibold))
+                HStack(spacing: 6) {
+                    EngineBadge(engine: .preview)
+                    Text("Test images, no model needed")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 22))
+                .foregroundStyle(selected ? Color.white : Color.white.opacity(0.25))
+        }
+        .padding(.vertical, 4)
     }
 }

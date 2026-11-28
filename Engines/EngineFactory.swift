@@ -1,19 +1,20 @@
 import Foundation
 
 /// Picks the engine for a model.
-/// Phase 1: every model is previewed with the FakeEngine so the UI can be tested.
-/// Phase 2/3 will return CoreMLEngine / MLXEngine here instead.
+/// - Core ML models → CoreMLEngine (real generation, Phase 2).
+/// - MLX models → still previewed with the FakeEngine until Phase 3.
+/// - Preview (no model selected) → FakeEngine, kept as a fallback for testing.
 enum EngineFactory {
-    static let usesRealEngines = false
-
     static func makeEngine(for kind: EngineKind) -> ImageGenerationEngine {
-        if !usesRealEngines {
-            return FakeEngine()
-        }
         switch kind {
         case .coreML: return CoreMLEngine()
-        case .mlx: return MLXEngine()
+        case .mlx: return FakeEngine() // Phase 3 switches this to MLXEngine()
         case .preview: return FakeEngine()
         }
+    }
+
+    /// True when the engine really runs the model (not the placeholder painter).
+    static func isReal(_ kind: EngineKind) -> Bool {
+        return kind == .coreML
     }
 }

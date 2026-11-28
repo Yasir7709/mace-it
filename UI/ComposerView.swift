@@ -139,6 +139,12 @@ struct ComposerView: View {
                 } label: {
                     Label(mode.displayName, systemImage: app.mode == mode ? "checkmark" : mode.symbol)
                 }
+                .disabled(mode == .edit && !models.activeCanEdit)
+            }
+            if !models.activeCanEdit {
+                Section {
+                    Text("Edit Picture needs a model with VAEEncoder.mlmodelc. This model doesn't have one.")
+                }
             }
         } label: {
             PillLabel(text: app.mode.displayName, systemImage: app.mode.symbol,
@@ -204,9 +210,13 @@ struct QuickChips: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     modelMenu
-                    ForEach(AspectRatio.allCases) { ratio in
-                        aspectPill(ratio)
-                            .id(ratio)
+                    if let locked = models.activeLockedSize {
+                        lockedSizePill(width: locked.width, height: locked.height)
+                    } else {
+                        ForEach(AspectRatio.allCases) { ratio in
+                            aspectPill(ratio)
+                                .id(ratio)
+                        }
                     }
                 }
                 .padding(.horizontal, 2)
@@ -226,6 +236,16 @@ struct QuickChips: View {
         Menu {
             if models.models.isEmpty {
                 Text("No models imported yet")
+            }
+            Button {
+                models.selectPreview()
+                settingsStore.ensureSamplerSupported(by: .preview)
+            } label: {
+                if models.selectedModelID == nil {
+                    Label("Preview (test images, no model)", systemImage: "checkmark")
+                } else {
+                    Text("Preview (test images, no model)")
+                }
             }
             ForEach(models.models) { model in
                 Button {
@@ -249,6 +269,39 @@ struct QuickChips: View {
             PillLabel(text: models.activeModelName, systemImage: "cube", showsChevron: true)
         }
         .accessibilityLabel("Model")
+    }
+
+    /// Core ML models make one size only: show it as a selected pill plus a short note.
+    private func lockedSizePill(width: Int, height: Int) -> some View {
+        HStack(spacing: 10) {
+            lockedSizeMenu(width: width, height: height)
+            Text("This model only supports \(width)×\(height)")
+                .font(.system(size: 12))
+                .foregroundStyle(Color.white.opacity(0.65))
+                .fixedSize()
+        }
+    }
+
+    private func lockedSizeMenu(width: Int, height: Int) -> some View {
+        Menu {
+            Text("This model only supports \(width)×\(height)")
+            Text("Core ML models are built for one image size. Use an MLX model or Preview for other aspect ratios.")
+        } label: {
+            HStack(spacing: 6) {
+                AspectShapeIcon(width: CGFloat(width), height: CGFloat(height))
+                Text("\(width)×\(height)")
+                    .font(.system(size: 14, weight: .medium))
+                Image(systemName: "lock")
+                    .font(.system(size: 11, weight: .regular))
+            }
+            .foregroundStyle(Color.black)
+            .padding(.horizontal, 14)
+            .frame(height: 38)
+            .background(Capsule().fill(Color.white))
+            .shadow(color: .black.opacity(0.3), radius: 12, y: 5)
+            .contentShape(Capsule())
+        }
+        .accessibilityLabel("Image size locked to \(width) by \(height)")
     }
 
     private func aspectPill(_ ratio: AspectRatio) -> some View {

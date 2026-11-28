@@ -1,28 +1,304 @@
 import Foundation
+import CoreML
 import CoreGraphics
+import os
+import StableDiffusion
 
-/// Core ML engine — placeholder for Phase 2.
-/// Phase 2 will use apple/ml-stable-diffusion's StableDiffusionPipeline with
-/// .cpuAndNeuralEngine compute units, reduceMemory = true, and img2img via
-/// startingImage + strength. Until then it reports a friendly message.
+/// Core ML engine (Phase 2), built on apple/ml-stable-diffusion.
+///
+/// - Loads compiled resources with `.cpuAndNeuralEngine` and `reduceMemory: true`.
+/// - Text-to-image, and image-to-image via `startingImage` + `strength` (needs VAEEncoder).
+/// - Live progress with a cheap preview made straight from the latents (no extra
+///   decoder run, so previews cost almost nothing).
+/// - Stop returns `false` from the progress handler, which ends generation cleanly.
+///
+/// All heavy work runs on a private serial queue, never on the main thread.
 final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
     let kind: EngineKind = .coreML
-    private(set) var isLoaded: Bool = false
+
+    private let queue = DispatchQueue(label: "lumina.coreml.engine", qos: .userInitiated)
+    private let lock = NSLock()
+    private var pipeline: StableDiffusionPipeline?
+    private var info: CoreMLModelInfo?
+    private var loadedPath: String?
+    private var cancelRequested = false
+
+    /// A preview image is sent every this many steps (and on the last step).
+    private let previewEvery = 3
+
+    var isLoaded: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return pipeline != nil
+    }
+
+    // MARK: Loading
 
     func load(model: EngineModelDescriptor?) async throws {
-        throw EngineError.notAvailableYet("Core ML generation arrives in Phase 2.")
-    }
+        guard let model = model else { throw EngineError.modelMissing }
+        let path = model.url.path
+        if isLoaded && currentPath() == path { return }
+        unload()
 
-    func unload() {
-        isLoaded = false
-    }
+        let modelURL = model.url
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    let folder = ModelImporter.findCoreMLFolder(in: modelURL) ?? modelURL
+                    let found: CoreMLModelInfo
+                    switch CoreMLModelInspector.inspect(folder: folder) {
+                    case .missing(let files):
+                        throw CoreMLEngineError.friendly(CoreMLModelInspector.missingMessage(files))
+                    case .valid(let inspected):
+                        found = inspected
+                    }
 
-    func generate(_ request: GenerationRequest) -> AsyncStream<GenerationEvent> {
-        return AsyncStream<GenerationEvent> { continuation in
-            continuation.yield(.failed("Core ML generation arrives in Phase 2."))
-            continuation.finish()
+                    // Very low free memory → explain instead of letting iOS close the app.
+                    let available = os_proc_available_memory()
+                    if available > 0 && available < 900_000_000 {
+                        throw CoreMLEngineError.friendly(
+                            "Not enough free memory to load this model (\(AppPaths.formatBytes(Int64(available))) available). Close other apps and try again.")
+                    }
+
+                    let config = MLModelConfiguration()
+                    config.computeUnits = .cpuAndNeuralEngine
+                    let newPipeline = try StableDiffusionPipeline(
+                        resourcesAt: found.resourcesURL,
+                        controlNet: [],
+                        configuration: config,
+                        disableSafety: true,
+                        reduceMemory: true
+                    )
+                    try newPipeline.loadResources()
+                    self.store(pipeline: newPipeline, info: found, path: path)
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: CoreMLEngineError.wrap(error, stage: .load))
+                }
+            }
         }
     }
 
-    func cancel() {}
+    func unload() {
+        lock.lock()
+        let old = pipeline
+        pipeline = nil
+        info = nil
+        loadedPath = nil
+        lock.unlock()
+        if let old = old {
+            // Wait for any running generation to end before freeing the models.
+            queue.async {
+                old.unloadResources()
+            }
+        }
+    }
+
+    // MARK: Generating
+
+    func generate(_ request: GenerationRequest) -> AsyncStream<GenerationEvent> {
+        setCancel(false)
+        return AsyncStream<GenerationEvent> { continuation in
+            continuation.onTermination = { [weak self] _ in
+                self?.cancel()
+            }
+            queue.async {
+                self.run(request, continuation: continuation)
+                continuation.finish()
+            }
+        }
+    }
+
+    func cancel() {
+        setCancel(true)
+    }
+
+    private func run(_ request: GenerationRequest, continuation: AsyncStream<GenerationEvent>.Continuation) {
+        guard let (pipeline, info) = current() else {
+            continuation.yield(.failed("The Core ML model isn't loaded. Please try again."))
+            return
+        }
+        if isCancelled() { return }
+
+        var config = StableDiffusionPipeline.Configuration(prompt: request.prompt)
+        config.negativePrompt = request.negativePrompt
+        config.stepCount = max(1, request.steps)
+        config.seed = request.seed
+        config.guidanceScale = Float(request.cfgScale)
+        config.imageCount = 1
+        config.disableSafety = true
+        switch request.sampler {
+        case .pndm:
+            config.schedulerType = .pndmScheduler
+        default:
+            // DPM++ 2M (the only other sampler offered for Core ML).
+            config.schedulerType = .dpmSolverMultistepScheduler
+        }
+
+        if let input = request.inputImage {
+            guard info.hasEncoder else {
+                continuation.yield(.failed("This model can't edit pictures because it has no VAEEncoder. Switch to Generate, or use a model that includes VAEEncoder.mlmodelc."))
+                return
+            }
+            guard let fitted = CoreMLEngine.fit(input, width: info.width, height: info.height) else {
+                continuation.yield(.failed("Couldn't prepare the photo for editing."))
+                return
+            }
+            config.startingImage = fitted
+            // 1.0 = ignore the photo; lower keeps more of it. Keep it a little above 0
+            // so at least one denoising step runs.
+            config.strength = Float(min(1.0, max(0.05, request.strength)))
+        }
+
+        continuation.yield(.progress(step: 0, total: config.stepCount, preview: nil))
+
+        do {
+            let images = try pipeline.generateImages(configuration: config) { progress in
+                if self.isCancelled() { return false }
+                let step = progress.step + 1
+                let total = max(1, progress.stepCount)
+                var preview: CGImage? = nil
+                if step % self.previewEvery == 0 || step >= total {
+                    if let latent = progress.currentLatentSamples.first {
+                        preview = LatentPreview.image(from: latent)
+                    }
+                }
+                continuation.yield(.progress(step: min(step, total), total: total, preview: preview))
+                return !self.isCancelled()
+            }
+            if isCancelled() { return }
+            if let image = images.compactMap({ $0 }).first {
+                continuation.yield(.finished(image))
+            } else {
+                continuation.yield(.failed("The model finished but didn't return an image. Try again, or try a different seed."))
+            }
+        } catch {
+            if isCancelled() { return }
+            continuation.yield(.failed(CoreMLEngineError.wrap(error, stage: .generate).localizedDescription))
+        }
+    }
+
+    // MARK: Helpers (thread-safe state)
+
+    private func store(pipeline: StableDiffusionPipeline, info: CoreMLModelInfo, path: String) {
+        lock.lock()
+        self.pipeline = pipeline
+        self.info = info
+        self.loadedPath = path
+        lock.unlock()
+    }
+
+    private func current() -> (StableDiffusionPipeline, CoreMLModelInfo)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let p = pipeline, let i = info else { return nil }
+        return (p, i)
+    }
+
+    private func currentPath() -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return loadedPath
+    }
+
+    private func setCancel(_ value: Bool) {
+        lock.lock()
+        cancelRequested = value
+        lock.unlock()
+    }
+
+    private func isCancelled() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cancelRequested
+    }
+
+    /// Aspect-fills the photo into exactly width × height (the model's only size).
+    static func fit(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                  bytesPerRow: width * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        let iw = CGFloat(image.width), ih = CGFloat(image.height)
+        let scale = max(CGFloat(width) / iw, CGFloat(height) / ih)
+        let dw = iw * scale, dh = ih * scale
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: (CGFloat(width) - dw) / 2, y: (CGFloat(height) - dh) / 2, width: dw, height: dh))
+        return ctx.makeImage()
+    }
+}
+
+/// Turns SD 1.5 latents (4 × h × w) into a small RGB preview with a fixed linear mix.
+/// This is the common "latent to RGB" approximation; it's blurry but instant.
+enum LatentPreview {
+    private static let factors: [[Float]] = [
+        [0.3512, 0.2297, 0.3227],
+        [0.3250, 0.4974, 0.2350],
+        [-0.2829, 0.1762, 0.2721],
+        [-0.2120, -0.2616, -0.7177]
+    ]
+
+    static func image(from latent: MLShapedArray<Float32>) -> CGImage? {
+        let shape = latent.shape
+        guard shape.count >= 3 else { return nil }
+        let h = shape[shape.count - 2]
+        let w = shape[shape.count - 1]
+        let channels = shape[shape.count - 3]
+        guard channels >= 4, h > 0, w > 0 else { return nil }
+        let scalars = latent.scalars
+        let plane = h * w
+        guard scalars.count >= 4 * plane else { return nil }
+
+        var pixels = [UInt8](repeating: 255, count: plane * 4)
+        for i in 0..<plane {
+            var rgb: [Float] = [0, 0, 0]
+            for c in 0..<4 {
+                let v = scalars[c * plane + i]
+                rgb[0] += v * factors[c][0]
+                rgb[1] += v * factors[c][1]
+                rgb[2] += v * factors[c][2]
+            }
+            for k in 0..<3 {
+                let mapped = (rgb[k] + 1) * 127.5
+                pixels[i * 4 + k] = UInt8(max(0, min(255, mapped)))
+            }
+        }
+        let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        let data = Data(pixels) as CFData
+        guard let provider = CGDataProvider(data: data) else { return nil }
+        return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                       space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
+/// Friendly error messages instead of raw Core ML errors.
+enum CoreMLEngineError: LocalizedError {
+    enum Stage { case load, generate }
+
+    case friendly(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .friendly(let message): return message
+        }
+    }
+
+    static func wrap(_ error: Error, stage: Stage) -> Error {
+        if error is CoreMLEngineError { return error }
+        let text = String(describing: error)
+        let lower = text.lowercased()
+        if lower.contains("startingimageprovidedwithoutencoder") || lower.contains("encoder") && lower.contains("starting") {
+            return CoreMLEngineError.friendly("This model can't edit pictures because it has no VAEEncoder. Switch to Generate.")
+        }
+        if lower.contains("memory") || lower.contains("jetsam") || lower.contains("resource") && lower.contains("insufficient") {
+            return CoreMLEngineError.friendly("The iPhone ran out of memory. Close other apps, turn off \"Keep model in memory\" for other models, and try again.")
+        }
+        let ns = error as NSError
+        switch stage {
+        case .load:
+            if ns.domain == NSCocoaErrorDomain && (ns.code == NSFileReadNoSuchFileError || ns.code == NSFileNoSuchFileError) {
+                return CoreMLEngineError.friendly("Some model files are missing. Delete this model and import it again.")
+            }
+            return CoreMLEngineError.friendly("This Core ML model couldn't be loaded. It may be damaged, incomplete, or made for a newer iOS. Try downloading it again. (\(ns.localizedDescription))")
+        case .generate:
+            return CoreMLEngineError.friendly("Generation failed: \(ns.localizedDescription). If this keeps happening, try fewer steps or restart the app.")
+        }
+    }
 }

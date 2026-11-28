@@ -20,7 +20,10 @@ packages:
   ZIPFoundation:
     url: https://github.com/weichsel/ZIPFoundation.git
     from: "0.9.19"
-  # Phase 2 will add: https://github.com/apple/ml-stable-diffusion
+  # Apple's Core ML Stable Diffusion (Phase 2). "from: 1.0.0" = newest 1.x release.
+  StableDiffusion:
+    url: https://github.com/apple/ml-stable-diffusion.git
+    from: "1.0.0"
   # Phase 3 will add: https://github.com/ml-explore/mlx-swift (+ mlx-swift-examples)
 
 targets:
@@ -40,6 +43,8 @@ targets:
       - path: Storage
     dependencies:
       - package: ZIPFoundation
+      - package: StableDiffusion
+        product: StableDiffusion
     settings:
       base:
         PRODUCT_NAME: Lumina

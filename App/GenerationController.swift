@@ -54,6 +54,15 @@ final class GenerationController: ObservableObject {
         if !kind.supportedSamplers.contains(s.sampler), let first = kind.supportedSamplers.first {
             s.sampler = first
         }
+        // Core ML models only work at the size they were built for (usually 512×512).
+        if let locked = model?.lockedSize {
+            s.width = locked.width
+            s.height = locked.height
+        }
+        if mode == .edit, let model = model, !model.canEditPictures {
+            errorMessage = "“\(model.name)” can't edit pictures because it has no VAEEncoder. Switch to Generate, or pick a model that includes VAEEncoder.mlmodelc."
+            return
+        }
         let baseSeed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         let input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
         let modelName = model?.name ?? "Preview"
@@ -70,7 +79,7 @@ final class GenerationController: ObservableObject {
         activeWidth = s.width
         activeHeight = s.height
         activeInfo = "\(modelName) · \(s.steps) steps · CFG \(GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
-        statusText = "Loading model…"
+        statusText = (kind == .coreML && engineKind != .coreML) ? "Loading model… the first time can take a minute" : "Loading model…"
         errorMessage = nil
         isGenerating = true
 

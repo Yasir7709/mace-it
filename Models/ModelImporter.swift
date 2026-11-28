@@ -25,20 +25,27 @@ enum ModelImporter {
             return [importSafetensors(at: source, move: false)]
         case "zip":
             return importZip(at: source)
-        case "mlmodelc", "mlpackage":
-            return [importCoreML(at: source, name: source.deletingPathExtension().lastPathComponent)]
+        case "mlpackage":
+            return [.rejected(fileName: fileName, reason: "A single .mlpackage can't be used. Please import the compiled Core ML model instead: a .zip or folder containing TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json and merges.txt.")]
+        case "mlmodelc":
+            // One compiled model is only one part of Stable Diffusion; it may still be a
+            // folder that holds all the parts, so check its contents first.
+            if isDir.boolValue, let folder = findCoreMLFolder(in: source), folder != source {
+                return [importCoreMLFolder(folder, name: source.deletingPathExtension().lastPathComponent)]
+            }
+            return [.rejected(fileName: fileName, reason: "This is only one part of a Core ML model. Please import the whole folder (or .zip) that contains TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json and merges.txt.")]
         case "ckpt", "pt", "pth", "bin":
             return [.rejected(fileName: fileName, reason: "Old .\(ext) files can contain unsafe code and aren't supported. Please download the .safetensors version instead.")]
         case "gguf":
             return [.rejected(fileName: fileName, reason: "GGUF files aren't supported. Please use an SD 1.5 .safetensors file.")]
         default:
             if isDir.boolValue {
-                if containsCoreMLResources(source) {
-                    return [importCoreML(at: source, name: source.lastPathComponent)]
+                if let folder = findCoreMLFolder(in: source) {
+                    return [importCoreMLFolder(folder, name: source.lastPathComponent)]
                 }
-                return [.rejected(fileName: fileName, reason: "This folder doesn't contain Core ML model files (.mlmodelc).")]
+                return [.rejected(fileName: fileName, reason: "This folder doesn't contain a Core ML model. It needs TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json and merges.txt.")]
             }
-            return [.rejected(fileName: fileName, reason: "This file type isn't supported. Import .safetensors, .zip, .mlmodelc or .mlpackage.")]
+            return [.rejected(fileName: fileName, reason: "This file type isn't supported. Import an SD 1.5 .safetensors file, or a Core ML model as a .zip or folder.")]
         }
     }
 
@@ -114,18 +121,32 @@ enum ModelImporter {
         return nil
     }
 
-    static func importCoreML(at source: URL, name: String, move: Bool = false) -> Outcome {
-        let fileName = source.lastPathComponent
-        let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: fileName)
-        do {
-            try transfer(source, to: dest, move: move)
-        } catch {
-            return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+    /// A picked folder that holds compiled Core ML resources: check it, then copy it in.
+    static func importCoreMLFolder(_ folder: URL, name: String) -> Outcome {
+        let info: CoreMLModelInfo
+        switch CoreMLModelInspector.inspect(folder: folder) {
+        case .missing(let files):
+            return .rejected(fileName: name, reason: CoreMLModelInspector.missingMessage(files))
+        case .valid(let found):
+            info = found
         }
-        let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+        let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: name + "-coreml")
+        do {
+            try transfer(folder, to: dest, move: false)
+        } catch {
+            return .rejected(fileName: name, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+        }
+        return .model(makeCoreMLModel(name: name, dest: dest, info: info))
+    }
+
+    static func makeCoreMLModel(name: String, dest: URL, info: CoreMLModelInfo) -> ImportedModel {
+        var model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
                                   engine: .coreML, sizeBytes: AppPaths.sizeOfItem(at: dest),
                                   architecture: "SD 1.5", importedAt: Date())
-        return .model(model)
+        model.nativeWidth = info.width
+        model.nativeHeight = info.height
+        model.supportsEdit = info.hasEncoder
+        return model
     }
 
     // MARK: zip
@@ -165,6 +186,13 @@ enum ModelImporter {
 
     /// The zip's root itself holds the .mlmodelc items: move them into a new folder.
     private static func importCoreMLFolderContents(_ folder: URL, name: String) -> Outcome {
+        let info: CoreMLModelInfo
+        switch CoreMLModelInspector.inspect(folder: folder) {
+        case .missing(let files):
+            return .rejected(fileName: name, reason: CoreMLModelInspector.missingMessage(files))
+        case .valid(let found):
+            info = found
+        }
         let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: name + "-coreml")
         let fm = FileManager.default
         do {
@@ -177,10 +205,7 @@ enum ModelImporter {
             try? fm.removeItem(at: dest)
             return .rejected(fileName: name, reason: "Couldn't unpack the Core ML model: \(error.localizedDescription)")
         }
-        let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
-                                  engine: .coreML, sizeBytes: AppPaths.sizeOfItem(at: dest),
-                                  architecture: "SD 1.5", importedAt: Date())
-        return .model(model)
+        return .model(makeCoreMLModel(name: name, dest: dest, info: info))
     }
 
     // MARK: helpers
