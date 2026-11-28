@@ -6,7 +6,7 @@ struct TopBar: View {
     @Namespace private var switcher
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             CircleIconButton(systemName: "line.3.horizontal") {
                 app.showModelsSheet = true
             }
@@ -22,6 +22,10 @@ struct TopBar: View {
             .padding(4)
             .background(.ultraThinMaterial, in: Capsule())
             .overlay(Capsule().stroke(Color.white.opacity(0.08), lineWidth: 1))
+            // The switcher gets the space first; the round buttons keep their size.
+            .layoutPriority(1)
+            // Grows with the iPhone text size, but stops before it can no longer fit.
+            .dynamicTypeSize(.xSmall ... .xxLarge)
 
             Spacer(minLength: 0)
 
@@ -30,7 +34,7 @@ struct TopBar: View {
             }
             .accessibilityLabel("Settings")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 12)
         .padding(.vertical, 6)
     }
 
@@ -40,9 +44,14 @@ struct TopBar: View {
             withAnimation(appSpring) { app.tab = tab }
         } label: {
             Text(tab.title)
-                .font(.system(size: 15, weight: .medium))
+                // Scales with Dynamic Type; always one line, shrinks a little if tight.
+                .font(.subheadline.weight(.medium))
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .allowsTightening(true)
+                .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(selected ? Color.black : Color.white.opacity(0.75))
-                .padding(.horizontal, 14)
+                .padding(.horizontal, 12)
                 .padding(.vertical, 10)
                 .background {
                     if selected {

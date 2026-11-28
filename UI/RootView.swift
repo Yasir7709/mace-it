@@ -94,13 +94,29 @@ struct RootView: View {
         }
         .onChange(of: models.selectedModelID) { _, _ in
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
+            preloadSelectedModel()
+        }
+        .onChange(of: settingsStore.settings.keepModelInMemory) { _, keep in
+            if keep { preloadSelectedModel() }
+        }
+        .onChange(of: settingsStore.settings.coreMLCompute) { _, _ in
+            preloadSelectedModel()
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { photos.refreshStatus() }
+            if phase == .active {
+                photos.refreshStatus()
+                preloadSelectedModel()
+            }
         }
         .onAppear {
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
+            preloadSelectedModel()
         }
+    }
+
+    /// Loads the selected Core ML model in the background so the first image starts fast.
+    private func preloadSelectedModel() {
+        generator.preload(model: models.selectedModel, settings: settingsStore.settings)
     }
 
     @ViewBuilder

@@ -75,6 +75,14 @@ struct GenerationSettings: Codable, Equatable {
     // Machine
     var keepModelInMemory: Bool = true
     var preferCoreML: Bool = true
+    /// Which chips Core ML may use. Neural Engine is right for split_einsum models.
+    var coreMLCompute: CoreMLCompute = .neuralEngine
+    /// Live preview every N steps; 0 = off.
+    var previewEvery: Int = 3
+
+    /// Bumped when defaults change, so old saved files can be updated once.
+    static let currentVersion = 2
+    var settingsVersion: Int = GenerationSettings.currentVersion
 
     init() {}
 
@@ -96,6 +104,9 @@ struct GenerationSettings: Codable, Equatable {
         hiresFix = (try? c.decode(Bool.self, forKey: .hiresFix)) ?? defaults.hiresFix
         keepModelInMemory = (try? c.decode(Bool.self, forKey: .keepModelInMemory)) ?? defaults.keepModelInMemory
         preferCoreML = (try? c.decode(Bool.self, forKey: .preferCoreML)) ?? defaults.preferCoreML
+        coreMLCompute = (try? c.decode(CoreMLCompute.self, forKey: .coreMLCompute)) ?? defaults.coreMLCompute
+        previewEvery = (try? c.decode(Int.self, forKey: .previewEvery)) ?? defaults.previewEvery
+        settingsVersion = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 1
     }
 
     /// Keeps every value inside its allowed range.
@@ -105,7 +116,41 @@ struct GenerationSettings: Codable, Equatable {
         strength = min(1.0, max(0.0, strength))
         batchSize = min(2, max(1, batchSize))
         clipSkip = min(2, max(1, clipSkip))
+        previewEvery = min(10, max(0, previewEvery))
         if seed < -1 { seed = -1 }
         if seed > Int(UInt32.max) { seed = Int(UInt32.max) }
+    }
+}
+
+/// Compute units offered for Core ML models.
+enum CoreMLCompute: String, Codable, CaseIterable, Identifiable {
+    /// .cpuAndNeuralEngine — fastest for "split_einsum" models (the iPhone ones).
+    case neuralEngine
+    /// .cpuAndGPU — for "original" models, or to compare speed.
+    case gpu
+    /// .all — let Core ML decide.
+    case all
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .neuralEngine: return "CPU + Neural Engine"
+        case .gpu: return "CPU + GPU"
+        case .all: return "All (Core ML decides)"
+        }
+    }
+}
+
+/// Preview frequency choices shown in Settings.
+enum PreviewFrequency {
+    static let choices: [Int] = [0, 1, 2, 3, 5, 10]
+
+    static func label(_ every: Int) -> String {
+        switch every {
+        case 0: return "Off"
+        case 1: return "Every step"
+        default: return "Every \(every) steps"
+        }
     }
 }

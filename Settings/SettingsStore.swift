@@ -17,11 +17,19 @@ final class SettingsStore: ObservableObject {
         if let data = try? Data(contentsOf: fileURL),
            let decoded = try? JSONDecoder().decode(GenerationSettings.self, from: data) {
             var s = decoded
+            if s.settingsVersion < 2 {
+                // Version 1 could leave a very low step count saved (e.g. 7), which makes
+                // poor Core ML images. Reset steps to the default of 20 once.
+                s.steps = GenerationSettings().steps
+                s.settingsVersion = GenerationSettings.currentVersion
+            }
             s.clamp()
             settings = s
         } else {
             settings = GenerationSettings()
         }
+        // Write back right away so a migrated file is stored in the new format.
+        save()
     }
 
     func save() {

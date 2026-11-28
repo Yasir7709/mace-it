@@ -20,11 +20,9 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
     private let lock = NSLock()
     private var pipeline: StableDiffusionPipeline?
     private var info: CoreMLModelInfo?
-    private var loadedPath: String?
+    private var loadedKey: String?
     private var cancelRequested = false
 
-    /// A preview image is sent every this many steps (and on the last step).
-    private let previewEvery = 3
 
     var isLoaded: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -33,15 +31,24 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
 
     // MARK: Loading
 
+    /// Loads the pipeline once and keeps it for every later image.
+    /// The check "is this exact model + configuration already loaded?" runs on the
+    /// engine's serial queue, so a background preload and a generation that start
+    /// at the same time never load twice: the second simply waits and reuses it.
     func load(model: EngineModelDescriptor?) async throws {
         guard let model = model else { throw EngineError.modelMissing }
-        let path = model.url.path
-        if isLoaded && currentPath() == path { return }
-        unload()
-
+        let key = CoreMLEngine.loadKey(model)
         let modelURL = model.url
+        let keepResident = model.keepResident
+        let compute = model.compute
+
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             queue.async {
+                if self.currentKey() == key && self.isLoaded {
+                    continuation.resume() // already in memory: reuse it
+                    return
+                }
+                self.unloadOnQueue()
                 do {
                     let folder = ModelImporter.findCoreMLFolder(in: modelURL) ?? modelURL
                     let found: CoreMLModelInfo
@@ -60,16 +67,20 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                     }
 
                     let config = MLModelConfiguration()
-                    config.computeUnits = .cpuAndNeuralEngine
+                    config.computeUnits = CoreMLEngine.computeUnits(compute)
+                    // reduceMemory = true makes the pipeline load and unload the text
+                    // encoder, Unet and decoder inside EVERY generation (very slow on the
+                    // Neural Engine). Only use it when "Keep model in memory" is off.
                     let newPipeline = try StableDiffusionPipeline(
                         resourcesAt: found.resourcesURL,
                         controlNet: [],
                         configuration: config,
                         disableSafety: true,
-                        reduceMemory: true
+                        reduceMemory: !keepResident
                     )
+                    // With reduceMemory off this loads all parts now, once.
                     try newPipeline.loadResources()
-                    self.store(pipeline: newPipeline, info: found, path: path)
+                    self.store(pipeline: newPipeline, info: found, key: key)
                     continuation.resume()
                 } catch {
                     continuation.resume(throwing: CoreMLEngineError.wrap(error, stage: .load))
@@ -79,17 +90,31 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     func unload() {
+        // Runs after any generation already queued, so models are never freed mid-image.
+        queue.async {
+            self.unloadOnQueue()
+        }
+    }
+
+    private func unloadOnQueue() {
         lock.lock()
         let old = pipeline
         pipeline = nil
         info = nil
-        loadedPath = nil
+        loadedKey = nil
         lock.unlock()
-        if let old = old {
-            // Wait for any running generation to end before freeing the models.
-            queue.async {
-                old.unloadResources()
-            }
+        old?.unloadResources()
+    }
+
+    static func loadKey(_ model: EngineModelDescriptor) -> String {
+        return "\(model.url.path)|keep=\(model.keepResident)|\(model.compute.rawValue)"
+    }
+
+    static func computeUnits(_ choice: CoreMLCompute) -> MLComputeUnits {
+        switch choice {
+        case .neuralEngine: return .cpuAndNeuralEngine
+        case .gpu: return .cpuAndGPU
+        case .all: return .all
         }
     }
 
@@ -157,7 +182,10 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                 let step = progress.step + 1
                 let total = max(1, progress.stepCount)
                 var preview: CGImage? = nil
-                if step % self.previewEvery == 0 || step >= total {
+                // Previews come straight from the latents (a tiny 64x64 colour mix),
+                // not from the VAE decoder, so they cost well under a millisecond.
+                let every = request.previewEvery
+                if every > 0 && (step % every == 0 || step >= total) {
                     if let latent = progress.currentLatentSamples.first {
                         preview = LatentPreview.image(from: latent)
                     }
@@ -179,11 +207,11 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
 
     // MARK: Helpers (thread-safe state)
 
-    private func store(pipeline: StableDiffusionPipeline, info: CoreMLModelInfo, path: String) {
+    private func store(pipeline: StableDiffusionPipeline, info: CoreMLModelInfo, key: String) {
         lock.lock()
         self.pipeline = pipeline
         self.info = info
-        self.loadedPath = path
+        self.loadedKey = key
         lock.unlock()
     }
 
@@ -193,9 +221,9 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
         return (p, i)
     }
 
-    private func currentPath() -> String? {
+    private func currentKey() -> String? {
         lock.lock(); defer { lock.unlock() }
-        return loadedPath
+        return loadedKey
     }
 
     private func setCancel(_ value: Bool) {

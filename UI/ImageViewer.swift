@@ -219,9 +219,11 @@ struct FullImage: View {
     var body: some View {
         ZStack {
             if let image = image {
+                // Fit using the image's own pixel shape: no stretching, no cropping.
                 Image(uiImage: image)
                     .resizable()
-                    .scaledToFit()
+                    .aspectRatio(image.size.width / max(1, image.size.height), contentMode: .fit)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .scaleEffect(scale)
                     .gesture(
                         MagnificationGesture()
@@ -277,6 +279,9 @@ struct MetadataSheet: View {
                     LabeledContent("Mode", value: m.mode.displayName)
                     LabeledContent("Size", value: "\(m.width)×\(m.height)")
                     LabeledContent("Steps", value: "\(m.steps)")
+                    if let run = m.stepsRun, run != m.steps {
+                        LabeledContent("Steps run", value: "\(run) (Edit Picture runs Steps × Strength)")
+                    }
                     LabeledContent("CFG scale", value: GenerationController.format(m.cfgScale))
                     LabeledContent("Sampler", value: m.sampler.displayName)
                     LabeledContent("Seed", value: String(m.seed))
@@ -285,7 +290,24 @@ struct MetadataSheet: View {
                     }
                     LabeledContent("CLIP skip", value: "\(m.clipSkip)")
                     LabeledContent("Tiled VAE", value: m.tiledVAE ? "On" : "Off")
-                    LabeledContent("Time", value: formatElapsed(m.durationSeconds))
+                }
+                Section("Speed") {
+                    if let load = m.loadSeconds {
+                        LabeledContent("Model load", value: load < 0.05 ? "0 s (already in memory)" : String(format: "%.1f s", load))
+                    }
+                    if let first = m.firstStepSeconds {
+                        LabeledContent("Before first step", value: String(format: "%.1f s", first))
+                    }
+                    if let sps = m.secondsPerStep {
+                        LabeledContent("Seconds per step", value: String(format: "%.2f s", sps))
+                    }
+                    if let decode = m.decodeSeconds {
+                        LabeledContent("Image decode", value: String(format: "%.1f s", decode))
+                    }
+                    LabeledContent("Total", value: formatElapsed(m.durationSeconds))
+                    if let units = m.computeUnits {
+                        LabeledContent("Compute units", value: units)
+                    }
                 }
                 if !m.loras.isEmpty {
                     Section("LoRAs") {

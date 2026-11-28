@@ -74,6 +74,8 @@ struct GenerationRequest {
     var loras: [LoRASelection]
     var clipSkip: Int
     var tiledVAE: Bool
+    /// Send a live preview every N steps (0 = never).
+    var previewEvery: Int = 3
 }
 
 /// Progress events streamed by an engine while it works.
@@ -88,6 +90,10 @@ struct EngineModelDescriptor {
     var name: String
     var url: URL
     var engine: EngineKind
+    /// Keep every part loaded between images (fast) instead of loading each part
+    /// only while it's needed (saves memory, but reloads every time).
+    var keepResident: Bool = true
+    var compute: CoreMLCompute = .neuralEngine
 }
 
 /// Every engine (Fake, Core ML, MLX) implements this.

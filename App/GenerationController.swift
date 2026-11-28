@@ -27,11 +27,17 @@ final class GenerationController: ObservableObject {
     @Published private(set) var activeHeight: Int = 512
     @Published private(set) var statusText: String = ""
     @Published var errorMessage: String?
+    /// Background loading state of the selected model (shown next to the model chip).
+    @Published private(set) var modelState: ModelLoadState = .idle
 
     private var engine: ImageGenerationEngine?
     private var engineKind: EngineKind?
     private var loadedModelPath: String?
     private var runTask: Task<Void, Never>?
+    /// Models that already made an image this session (their first run is slower).
+    private var warmedModels: Set<String> = []
+    private var preloadTask: Task<Void, Never>?
+    private var preloadedKey: String?
 
     var visibleJobs: [GenerationJob] {
         return jobs.filter { $0.state != .done }
@@ -60,12 +66,12 @@ final class GenerationController: ObservableObject {
             s.height = locked.height
         }
         if mode == .edit, let model = model, !model.canEditPictures {
-            errorMessage = "“\(model.name)” can't edit pictures because it has no VAEEncoder. Switch to Generate, or pick a model that includes VAEEncoder.mlmodelc."
+            errorMessage = "“\(model.displayName)” can't edit pictures because it has no VAEEncoder. Switch to Generate, or pick a model that includes VAEEncoder.mlmodelc."
             return
         }
         let baseSeed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         let input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
-        let modelName = model?.name ?? "Preview"
+        let modelName = model?.displayName ?? "Preview"
 
         // LoRAs only apply to MLX models (Phase 4).
         let loraSelections: [LoRASelection] = (kind == .mlx)
@@ -79,13 +85,11 @@ final class GenerationController: ObservableObject {
         activeWidth = s.width
         activeHeight = s.height
         activeInfo = "\(modelName) · \(s.steps) steps · CFG \(GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
-        statusText = (kind == .coreML && engineKind != .coreML) ? "Loading model… the first time can take a minute" : "Loading model…"
+        statusText = kind == .coreML ? preparingText(kind: kind, modelPath: model?.url.path) : "Loading model…"
         errorMessage = nil
         isGenerating = true
 
-        let descriptor: EngineModelDescriptor? = model.map {
-            EngineModelDescriptor(name: $0.name, url: $0.url, engine: $0.engine)
-        }
+        let descriptor: EngineModelDescriptor? = model.map { GenerationController.descriptor(for: $0, settings: s) }
 
         runTask = Task { [weak self] in
             guard let self = self else { return }
@@ -117,21 +121,35 @@ final class GenerationController: ObservableObject {
                      kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String,
                      loras: [LoRASelection], gallery: GalleryStore) async {
         let engine = obtainEngine(kind: kind, modelPath: descriptor?.url.path)
+        // If the model is already in memory (kept, or preloaded in the background)
+        // this returns almost instantly; otherwise it waits for the load.
+        let loadStarted = Date()
+        if kind == .coreML { modelState = .loading(modelName) }
         do {
             try await engine.load(model: descriptor)
         } catch {
             errorMessage = error.localizedDescription
+            modelState = .failed(error.localizedDescription)
             finish(unloadEngine: true)
             return
         }
+        var loadSeconds: Double = Date().timeIntervalSince(loadStarted)
+        if kind == .coreML { modelState = .ready }
+        if let d = descriptor, kind == .coreML { preloadedKey = CoreMLEngine.loadKey(d) }
 
         let count = jobs.count
         for i in 0..<count {
             if Task.isCancelled { break }
             guard i < jobs.count else { break }
             jobs[i].state = .running
-            jobs[i].startedAt = Date()
-            statusText = "Sampling…"
+            let jobStarted = Date()
+            jobs[i].startedAt = jobStarted
+            statusText = preparingText(kind: kind, modelPath: descriptor?.url.path)
+            var firstStepAt: Date?
+            var firstStep = 0
+            var lastStepAt: Date?
+            var lastStep = 0
+            var stepsTotal = s.steps
 
             let request = GenerationRequest(
                 prompt: text,
@@ -146,10 +164,12 @@ final class GenerationController: ObservableObject {
                 inputImage: input,
                 loras: loras,
                 clipSkip: s.clipSkip,
-                tiledVAE: s.tiledVAE
+                tiledVAE: s.tiledVAE,
+                previewEvery: s.previewEvery
             )
 
             var finalImage: CGImage?
+            var finishedAt: Date?
             var failure: String?
             for await event in engine.generate(request) {
                 switch event {
@@ -157,11 +177,19 @@ final class GenerationController: ObservableObject {
                     guard i < jobs.count else { break }
                     jobs[i].step = step
                     jobs[i].total = total
+                    stepsTotal = total
+                    if step > 0 {
+                        let now = Date()
+                        if firstStepAt == nil { firstStepAt = now; firstStep = step }
+                        lastStepAt = now
+                        lastStep = step
+                    }
                     if let preview = preview {
                         jobs[i].preview = UIImage(cgImage: preview)
                     }
                 case .finished(let image):
                     finalImage = image
+                    finishedAt = Date()
                 case .failed(let message):
                     failure = message
                 }
@@ -174,6 +202,11 @@ final class GenerationController: ObservableObject {
                 break
             }
             guard let image = finalImage else { break }
+            if let path = descriptor?.url.path { warmedModels.insert(path) }
+            var secondsPerStep: Double? = nil
+            if let a = firstStepAt, let b = lastStepAt, lastStep > firstStep {
+                secondsPerStep = b.timeIntervalSince(a) / Double(lastStep - firstStep)
+            }
 
             let started = (i < jobs.count ? jobs[i].startedAt : nil) ?? Date()
             let metadata = ImageMetadata(
@@ -194,8 +227,19 @@ final class GenerationController: ObservableObject {
                 loras: loras.map { ImageMetadata.LoRAUse(name: $0.name, weight: $0.weight) },
                 createdAt: Date(),
                 durationSeconds: Date().timeIntervalSince(started),
-                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+                stepsRun: stepsTotal,
+                secondsPerStep: secondsPerStep,
+                loadSeconds: loadSeconds,
+                firstStepSeconds: firstStepAt.map { $0.timeIntervalSince(jobStarted) },
+                decodeSeconds: { () -> Double? in
+                    guard let a = lastStepAt, let b = finishedAt else { return nil }
+                    return b.timeIntervalSince(a)
+                }(),
+                computeUnits: GenerationController.computeDescription(kind: kind, settings: s)
             )
+            loadSeconds = 0 // the 2nd image of a batch reuses the loaded model
+
             do {
                 _ = try await gallery.add(image: image, metadata: metadata)
                 if i < jobs.count {
@@ -211,12 +255,23 @@ final class GenerationController: ObservableObject {
         finish(unloadEngine: !s.keepModelInMemory)
     }
 
+    /// Text shown on the card until the first step arrives.
+    private func preparingText(kind: EngineKind, modelPath: String?) -> String {
+        guard kind == .coreML else { return "Starting…" }
+        if let path = modelPath, warmedModels.contains(path) {
+            return "Preparing model…"
+        }
+        return "Preparing model… (first run takes longer)"
+    }
+
     private func finish(unloadEngine: Bool) {
         if unloadEngine {
             engine?.unload()
             engine = nil
             engineKind = nil
             loadedModelPath = nil
+            preloadedKey = nil
+            if case .failed = modelState {} else { modelState = .idle }
         }
         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
             jobs = []
@@ -229,14 +284,72 @@ final class GenerationController: ObservableObject {
     /// Frees the model from memory (Settings › Keep model in memory off, or memory warning).
     func unloadModel() {
         guard !isGenerating else { return }
+        preloadTask?.cancel()
+        preloadTask = nil
+        preloadedKey = nil
+        modelState = .idle
         engine?.unload()
         engine = nil
         engineKind = nil
         loadedModelPath = nil
     }
 
+    // MARK: Background loading
+
+    /// Starts loading the selected Core ML model in the background (when "Keep model
+    /// in memory" is on), so the first image doesn't wait for it. Safe to call often:
+    /// it does nothing if that exact model + configuration is already loaded.
+    func preload(model: ImportedModel?, settings: GenerationSettings) {
+        guard let model = model, model.engine == .coreML else {
+            if case .loading = modelState {} else { modelState = .idle }
+            return
+        }
+        guard settings.keepModelInMemory, !isGenerating else { return }
+        let descriptor = GenerationController.descriptor(for: model, settings: settings)
+        let key = CoreMLEngine.loadKey(descriptor)
+        if preloadedKey == key, case .ready = modelState { return }
+        if preloadedKey == key, case .loading = modelState { return }
+
+        let engine = obtainEngine(kind: model.engine, modelPath: model.url.path)
+        preloadedKey = key
+        modelState = .loading(model.displayName)
+        preloadTask = Task { [weak self] in
+            do {
+                try await engine.load(model: descriptor)
+                guard let self = self, self.preloadedKey == key else { return }
+                if !self.isGenerating { self.modelState = .ready }
+            } catch {
+                guard let self = self, self.preloadedKey == key else { return }
+                self.preloadedKey = nil
+                self.modelState = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    static func descriptor(for model: ImportedModel, settings: GenerationSettings) -> EngineModelDescriptor {
+        return EngineModelDescriptor(name: model.name, url: model.url, engine: model.engine,
+                                     keepResident: settings.keepModelInMemory,
+                                     compute: settings.coreMLCompute)
+    }
+
+    static func computeDescription(kind: EngineKind, settings: GenerationSettings) -> String {
+        switch kind {
+        case .coreML: return settings.coreMLCompute.displayName
+        case .mlx: return "Preview painter (MLX arrives in Phase 3)"
+        case .preview: return "CPU (preview painter)"
+        }
+    }
+
     static func format(_ value: Double) -> String {
         if value == value.rounded() { return String(Int(value)) }
         return String(format: "%.1f", value)
     }
+}
+
+/// Loading state of the selected model, shown next to the model chip.
+enum ModelLoadState: Equatable {
+    case idle
+    case loading(String)
+    case ready
+    case failed(String)
 }

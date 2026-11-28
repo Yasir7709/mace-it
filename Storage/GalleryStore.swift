@@ -22,6 +22,18 @@ struct ImageMetadata: Codable, Hashable {
     var createdAt: Date
     var durationSeconds: Double
     var appVersion: String
+    /// Denoising steps that actually ran (Edit Picture runs about Steps × Strength).
+    var stepsRun: Int? = nil
+    /// Average sampling speed, measured between the first and last step.
+    var secondsPerStep: Double? = nil
+    /// Time this image waited for the model to load (≈0 when it was kept in memory).
+    var loadSeconds: Double? = nil
+    /// From start to the first denoising step (text encoder, setup).
+    var firstStepSeconds: Double? = nil
+    /// From the last step to the finished image (VAE decoder).
+    var decodeSeconds: Double? = nil
+    /// Compute units requested, e.g. "CPU + Neural Engine".
+    var computeUnits: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String
@@ -63,11 +75,27 @@ final class GalleryStore: ObservableObject {
         for file in files where file.pathExtension.lowercased() == "png" {
             let sidecar = file.deletingPathExtension().appendingPathExtension("json")
             guard let data = try? Data(contentsOf: sidecar),
-                  let meta = try? decoder.decode(ImageMetadata.self, from: data) else { continue }
+                  var meta = try? decoder.decode(ImageMetadata.self, from: data) else { continue }
+            // Trust the PNG's real pixel size over the saved numbers, so cards and the
+            // viewer always show the true shape (e.g. a 512×512 Core ML image is square).
+            if let size = GalleryStore.pixelSize(of: file) {
+                meta.width = size.width
+                meta.height = size.height
+            }
             result.append(GalleryItem(imageURL: file, metadataURL: sidecar, metadata: meta))
         }
         result.sort { $0.metadata.createdAt > $1.metadata.createdAt }
         return result
+    }
+
+    /// Reads only the PNG header to get its width and height in pixels.
+    nonisolated static func pixelSize(of url: URL) -> (width: Int, height: Int)? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue,
+              w > 0, h > 0 else { return nil }
+        return (w, h)
     }
 
     /// Writes the PNG + JSON off the main thread, then adds it to the top of the list.

@@ -58,15 +58,23 @@ struct PillLabel: View {
     var systemImage: String?
     var highlighted: Bool = false
     var showsChevron: Bool = false
+    /// Longer text is cut with "…" so the pill never runs off screen.
+    var maxCharacters: Int = 22
+
+    static func shorten(_ text: String, to limit: Int) -> String {
+        guard text.count > limit, limit > 1 else { return text }
+        return String(text.prefix(limit - 1)).trimmingCharacters(in: .whitespaces) + "…"
+    }
 
     var body: some View {
         HStack(spacing: 6) {
             if let systemImage = systemImage {
                 Image(systemName: systemImage).font(.system(size: 13, weight: .light))
             }
-            Text(text)
+            Text(PillLabel.shorten(text, to: maxCharacters))
                 .font(.system(size: 14, weight: .medium))
                 .lineLimit(1)
+                .truncationMode(.tail)
             if showsChevron {
                 Image(systemName: "chevron.down").font(.system(size: 10, weight: .regular))
                     .opacity(0.7)

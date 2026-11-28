@@ -38,7 +38,9 @@ final class FakeEngine: ImageGenerationEngine, @unchecked Sendable {
                     try? await Task.sleep(nanoseconds: delay)
                     if Task.isCancelled { cancelled = true; break }
                     let progress = Double(step) / Double(total)
-                    let preview = renderer.render(progress: progress, scale: 0.25)
+                    let every = request.previewEvery
+                    let wantPreview = every > 0 && (step % every == 0 || step == total)
+                    let preview = wantPreview ? renderer.render(progress: progress, scale: 0.25) : nil
                     continuation.yield(.progress(step: step, total: total, preview: preview))
                 }
                 if !cancelled && !Task.isCancelled {

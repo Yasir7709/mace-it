@@ -16,6 +16,35 @@ struct ImportedModel: Codable, Identifiable, Hashable {
     var nativeHeight: Int? = nil
     /// VAEEncoder.mlmodelc present → Edit Picture works.
     var supportsEdit: Bool? = nil
+    /// Name chosen by the user in the Models screen (nil = automatic short name).
+    var customName: String? = nil
+
+    /// Short name for chips, cards and image info, e.g. "SD 1.5 (Core ML)".
+    var displayName: String {
+        if let custom = customName?.trimmingCharacters(in: .whitespacesAndNewlines), !custom.isEmpty {
+            return custom
+        }
+        return ImportedModel.autoName(fileName: name, engine: engine, architecture: architecture)
+    }
+
+    /// Builds a short readable name from a long file name.
+    static func autoName(fileName: String, engine: EngineKind, architecture: String) -> String {
+        if engine == .coreML {
+            let lower = fileName.lowercased()
+            let bits = lower.contains("palettized") ? " 6-bit" : ""
+            return "\(architecture)\(bits) (Core ML)"
+        }
+        // MLX: tidy the file name ("dreamshaper_8_pruned-fp16" → "dreamshaper 8").
+        var cleaned = fileName.replacingOccurrences(of: "_", with: " ")
+            .replacingOccurrences(of: "-", with: " ")
+        for junk in [" pruned", " fp16", " fp32", " emaonly", " safetensors", " inpainting"] {
+            cleaned = cleaned.replacingOccurrences(of: junk, with: "", options: .caseInsensitive)
+        }
+        cleaned = cleaned.split(separator: " ").joined(separator: " ")
+        if cleaned.isEmpty { cleaned = architecture }
+        if cleaned.count > 24 { cleaned = String(cleaned.prefix(23)) + "…" }
+        return cleaned
+    }
 
     var url: URL { AppPaths.modelsFolder.appendingPathComponent(relativePath) }
 
@@ -111,7 +140,7 @@ final class ModelStore: ObservableObject {
     }
 
     var activeModelName: String {
-        return selectedModel?.name ?? "Preview (no model)"
+        return selectedModel?.displayName ?? "Preview"
     }
 
     /// The only size the selected model can make (Core ML), or nil for any size.
@@ -142,6 +171,14 @@ final class ModelStore: ObservableObject {
 
     func select(_ model: ImportedModel) {
         selectedModelID = model.id
+    }
+
+    /// Renames a model (empty name = back to the automatic short name).
+    func rename(_ id: UUID, to newName: String) {
+        guard let index = models.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        models[index].customName = trimmed.isEmpty ? nil : String(trimmed.prefix(40))
+        save()
     }
 
     /// Use the built-in Preview engine (fake images, for testing).
@@ -196,7 +233,7 @@ final class ModelStore: ObservableObject {
                 case .model(let model):
                     models.append(model)
                     if selectedModelID == nil { selectedModelID = model.id }
-                    messages.append("Added model “\(model.name)”.")
+                    messages.append("Added model “\(model.displayName)”. You can rename it in Models.")
                 case .lora(let lora):
                     loras.append(lora)
                     messages.append("Added LoRA “\(lora.name)”. LoRAs work with MLX models only.")

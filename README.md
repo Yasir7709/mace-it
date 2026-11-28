@@ -138,6 +138,19 @@ created images (`Generated`), each with a `.json` file listing its settings.
   Edit (use it as the starting picture), Info (all settings). Pinch to zoom,
   swipe for the next one.
 
+### Speed tips (Core ML)
+
+- Keep **Settings › Keep model in memory** on. The model then loads once (in the
+  background as soon as you pick it or open the app; a small "Loading model…" shows
+  next to the model chip) and every later image starts right away.
+- **Core ML runs on: CPU + Neural Engine** is right for `split_einsum` models.
+  **Check where the model runs** (Settings) shows how much of the Unet really runs on
+  the Neural Engine, GPU and CPU.
+- **Live preview** can be set to Off or every 1–10 steps. Previews are made straight
+  from the sampling data, so they cost almost nothing.
+- Tap an image › **Info** › **Speed** to see model load time, time before the first
+  step, seconds per step, image decode time and compute units.
+
 ## 7. Known limits
 
 - **SD 1.5 only.** SDXL, SD 2.x, SD3 and Flux are refused.

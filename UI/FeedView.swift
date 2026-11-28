@@ -60,16 +60,19 @@ struct MasonryGrid: View {
     var body: some View {
         let cols = columns
         HStack(alignment: .top, spacing: 8) {
+            // Two equal columns, even when one is empty.
             LazyVStack(spacing: 8) {
                 ForEach(cols.0) { item in
                     FeedCard(item: item).onTapGesture { onTap(item) }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .top)
             LazyVStack(spacing: 8) {
                 ForEach(cols.1) { item in
                     FeedCard(item: item).onTapGesture { onTap(item) }
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .top)
         }
     }
 }
@@ -196,7 +199,7 @@ struct GeneratingCard: View {
         case .waiting:
             return job.index == 0 ? (status.isEmpty ? "Starting…" : status) : "Waiting…"
         case .running:
-            return job.step == 0 ? "Starting…" : "Sampling… \(job.step)/\(job.total)"
+            return job.step == 0 ? (status.isEmpty ? "Starting…" : status) : "Sampling… \(job.step)/\(job.total)"
         case .done:
             return "Done"
         case .failed:

@@ -12,6 +12,8 @@ struct ModelsView: View {
 
     @State private var showImporter = false
     @State private var showMessages = false
+    @State private var renaming: ImportedModel?
+    @State private var renameText: String = ""
 
     /// .safetensors, .zip, .mlmodelc / .mlpackage (folders) and plain files.
     private var importTypes: [UTType] {
@@ -40,6 +42,18 @@ struct ModelsView: View {
                     ForEach(models.models) { model in
                         ModelCard(model: model, selected: models.selectedModelID == model.id)
                             .contentShape(Rectangle())
+                            .contextMenu {
+                                Button {
+                                    startRename(model)
+                                } label: {
+                                    Label("Rename", systemImage: "pencil")
+                                }
+                                Button(role: .destructive) {
+                                    withAnimation { models.deleteModel(model) }
+                                } label: {
+                                    Label("Delete", systemImage: "trash")
+                                }
+                            }
                             .onTapGesture {
                                 withAnimation(appSpring) { models.select(model) }
                                 settingsStore.ensureSamplerSupported(by: model.engine)
@@ -50,6 +64,12 @@ struct ModelsView: View {
                                 } label: {
                                     Label("Delete", systemImage: "trash")
                                 }
+                                Button {
+                                    startRename(model)
+                                } label: {
+                                    Label("Rename", systemImage: "pencil")
+                                }
+                                .tint(.gray)
                             }
                     }
                 } header: {
@@ -79,6 +99,23 @@ struct ModelsView: View {
             }
             .listStyle(.insetGrouped)
             .scrollContentBackground(.hidden)
+            .alert("Rename model", isPresented: Binding(
+                get: { renaming != nil },
+                set: { if !$0 { renaming = nil } }
+            )) {
+                TextField("Name", text: $renameText)
+                Button("Save") {
+                    if let model = renaming { models.rename(model.id, to: renameText) }
+                    renaming = nil
+                }
+                Button("Use automatic name") {
+                    if let model = renaming { models.rename(model.id, to: "") }
+                    renaming = nil
+                }
+                Button("Cancel", role: .cancel) { renaming = nil }
+            } message: {
+                Text("Shown on the model chip and in image info.")
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .overlay {
@@ -115,6 +152,11 @@ struct ModelsView: View {
         } message: {
             Text(models.importMessages.joined(separator: "\n\n"))
         }
+    }
+
+    private func startRename(_ model: ImportedModel) {
+        renameText = model.customName ?? model.displayName
+        renaming = model
     }
 
     private var header: some View {
@@ -174,9 +216,15 @@ struct ModelCard: View {
                 .overlay(Image(systemName: "cube.fill").foregroundStyle(.white))
 
             VStack(alignment: .leading, spacing: 5) {
-                Text(model.name)
+                Text(model.displayName)
                     .font(.system(size: 15, weight: .semibold))
                     .lineLimit(1)
+                    .truncationMode(.tail)
+                Text(model.name)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                 HStack(spacing: 6) {
                     EngineBadge(engine: model.engine)
                     Text(model.architecture)

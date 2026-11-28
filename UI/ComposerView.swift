@@ -200,6 +200,7 @@ struct QuickChips: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var generator: GenerationController
 
     private var selectedRatio: AspectRatio? {
         AspectRatio.matching(width: settingsStore.settings.width, height: settingsStore.settings.height)
@@ -210,6 +211,7 @@ struct QuickChips: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     modelMenu
+                    modelStatus
                     if let locked = models.activeLockedSize {
                         lockedSizePill(width: locked.width, height: locked.height)
                     } else {
@@ -229,6 +231,30 @@ struct QuickChips: View {
                     proxy.scrollTo(ratio, anchor: .center)
                 }
             }
+        }
+    }
+
+    /// "Loading model…" while the selected Core ML model loads in the background.
+    @ViewBuilder
+    private var modelStatus: some View {
+        switch generator.modelState {
+        case .loading:
+            HStack(spacing: 6) {
+                ProgressView()
+                    .controlSize(.small)
+                    .tint(.white)
+                Text("Loading model…")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.75))
+            }
+            .fixedSize()
+        case .failed:
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 13, weight: .light))
+                .foregroundStyle(Color.yellow)
+                .accessibilityLabel("The model couldn't load")
+        case .ready, .idle:
+            EmptyView()
         }
     }
 
@@ -253,9 +279,9 @@ struct QuickChips: View {
                     settingsStore.ensureSamplerSupported(by: model.engine)
                 } label: {
                     if models.selectedModelID == model.id {
-                        Label("\(model.name) · \(model.engine.displayName)", systemImage: "checkmark")
+                        Label("\(model.displayName)", systemImage: "checkmark")
                     } else {
-                        Text("\(model.name) · \(model.engine.displayName)")
+                        Text("\(model.displayName)")
                     }
                 }
             }

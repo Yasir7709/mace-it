@@ -251,6 +251,8 @@ struct MachineSettingsSection: View {
     @State private var storageText: String = "Calculating…"
     @State private var confirmClear = false
     @State private var clearing = false
+    @State private var checkingCompute = false
+    @State private var computeReport: String?
 
     var body: some View {
         Section {
@@ -258,6 +260,37 @@ struct MachineSettingsSection: View {
                 .onChange(of: settingsStore.settings.keepModelInMemory) { _, keep in
                     if !keep { generator.unloadModel() }
                 }
+            Picker("Live preview", selection: $settingsStore.settings.previewEvery) {
+                ForEach(PreviewFrequency.choices, id: \.self) { every in
+                    Text(PreviewFrequency.label(every)).tag(every)
+                }
+            }
+            Picker("Core ML runs on", selection: $settingsStore.settings.coreMLCompute) {
+                ForEach(CoreMLCompute.allCases) { choice in
+                    Text(choice.displayName).tag(choice)
+                }
+            }
+            if let model = models.selectedModel, model.engine == .coreML {
+                Button {
+                    checkCompute(model)
+                } label: {
+                    if checkingCompute {
+                        HStack(spacing: 8) {
+                            ProgressView()
+                            Text("Checking… (can take a minute)")
+                        }
+                    } else {
+                        Text("Check where the model runs")
+                    }
+                }
+                .disabled(checkingCompute || generator.isGenerating)
+                if let report = computeReport {
+                    Text(report)
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
             Toggle("Prefer Core ML when available", isOn: $settingsStore.settings.preferCoreML)
             LabeledContent("Models & LoRAs", value: storageText)
             LabeledContent("Memory available to app", value: memoryText)
@@ -273,7 +306,7 @@ struct MachineSettingsSection: View {
         } header: {
             Text("Machine")
         } footer: {
-            Text("Clear cache removes temporary files only. Your models and images stay.")
+            Text("Keep model in memory: loads the model once and reuses it (much faster; uses about 1.5–3 GB). Off: loads each part only while needed, which saves memory but reloads every time.\n\nLive previews are made directly from the sampling data, not by the image decoder, so they barely affect speed. Use CPU + Neural Engine for split_einsum models.\n\nClear cache removes temporary files only. Your models and images stay.")
         }
         .task { await refreshStorage() }
         .confirmationDialog("Clear temporary files?", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -287,6 +320,18 @@ struct MachineSettingsSection: View {
                 }
             }
             Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func checkCompute(_ model: ImportedModel) {
+        checkingCompute = true
+        computeReport = nil
+        let url = model.url
+        let compute = settingsStore.settings.coreMLCompute
+        Task {
+            let report = await ComputePlanCheck.run(modelFolder: url, compute: compute)
+            computeReport = report
+            checkingCompute = false
         }
     }
 
