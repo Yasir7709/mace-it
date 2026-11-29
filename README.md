@@ -1,6 +1,6 @@
-# Lumina — offline AI images on your iPhone
+# Mace it AI Offline — offline AI images on your iPhone
 
-Lumina is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 models
+Mace it AI Offline (shown as “Mace it AI” under the icon) is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 models
 that run **100% on the phone**. Nothing is uploaded anywhere.
 
 > **Current version: Phase 4.** Real on-device generation works with **Core ML**
@@ -35,11 +35,11 @@ from Windows.
 2. Pushing to `main` starts a build automatically. You can also start one by hand:
    click **Build iOS app** on the left → **Run workflow** → **Run workflow**.
 3. Wait about 10–15 minutes until the circle turns into a green ✓.
-4. Click the finished run, scroll to **Artifacts**, and download **Lumina-ipa**.
+4. Click the finished run, scroll to **Artifacts**, and download **Mace-it-AI-Offline-ipa**.
    Unzip it. Inside are two files:
-   - `Lumina.ipa` — use this one first. Works with any Apple ID.
-   - `Lumina-memory-entitlement.ipa` — same app, but also asks iOS for extra memory.
-     Try it later; if the install fails with an "entitlement" error, use `Lumina.ipa`.
+   - `Mace-it-AI-Offline.ipa` — use this one first. Works with any Apple ID.
+   - `Mace-it-AI-Offline-memory-entitlement.ipa` — same app, but also asks iOS for extra memory.
+     Try it later; if the install fails with an "entitlement" error, use `Mace-it-AI-Offline.ipa`.
 
 If the build fails (red ✗), click the failed step to read why, or download the
 `build-log` artifact.
@@ -50,7 +50,7 @@ If the build fails (red ✗), click the failed step to read why, or download the
    (the *non*-Microsoft-Store versions if possible — Sideloadly's site links them).
 2. Download **Sideloadly** from <https://sideloadly.io> and install it.
 3. Connect the iPhone with a USB cable. Unlock it and tap **Trust this computer**.
-4. Open Sideloadly. Drag `Lumina.ipa` into the window, enter your Apple ID email,
+4. Open Sideloadly. Drag `Mace-it-AI-Offline.ipa` into the window, enter your Apple ID email,
    click **Start**, then enter your Apple ID password when asked.
    (A spare Apple ID is fine.)
 5. On the iPhone: **Settings → General → VPN & Device Management** → tap your
@@ -87,7 +87,7 @@ Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
    **.safetensors** file (fp16 "pruned" ~2 GB files import fastest; ~4 GB fp32 files
    work too). SD 1.5 **inpainting** checkpoints work too (best for painted-area edits).
    SDXL, SD 2.x, SD3 and Flux files are refused with a message.
-2. **Models → Import File →** pick the file. Lumina checks the header, then converts it
+2. **Models → Import File →** pick the file. Mace it AI checks the header, then converts it
    **once** into its own fast fp16 format (progress bar, about 1–3 minutes, needs
    ~2.5 GB free). Your original file is only read: you can delete it afterwards.
 3. MLX models work at any size that is a multiple of 64 (all aspect-ratio chips),
@@ -95,7 +95,7 @@ Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
 4. Models imported before Phase 3 show **Convert for MLX** on their card: tap it once.
 
 MLX models need the CLIP tokenizer (vocab.json + merges.txt). The GitHub build puts it
-inside the app automatically. If that download failed, Lumina uses the one inside an
+inside the app automatically. If that download failed, Mace it AI uses the one inside an
 imported Core ML model, or you can import `vocab.json` and `merges.txt` from
 <https://huggingface.co/openai/clip-vit-large-patch14> with Import File.
 
@@ -116,28 +116,28 @@ one: it's about 1 GB instead of 2.5 GB, so it fits iPhone memory more easily.
      in its name works. The non-palettized alternative is
      <https://huggingface.co/apple/coreml-stable-diffusion-v1-5/tree/main> →
      the `split_einsum` … `compiled` zip (bigger, ~2.5 GB).
-3. In Lumina: **Models → Import File →** pick the zip. Unzipping a 1–2.5 GB file takes
+3. In Mace it AI: **Models → Import File →** pick the zip. Unzipping a 1–2.5 GB file takes
      a minute and needs about twice that much free space.
 
 A Core ML model must contain `TextEncoder.mlmodelc`, `Unet.mlmodelc` (or
 `UnetChunk1.mlmodelc` + `UnetChunk2.mlmodelc`), `VAEDecoder.mlmodelc`, `vocab.json`
 and `merges.txt`. `VAEEncoder.mlmodelc` is optional but needed for **Edit Picture**.
-If something is missing, Lumina tells you which file.
+If something is missing, Mace it AI tells you which file.
 
-Never use `.ckpt` files: they can contain unsafe code, and Lumina refuses them.
+Never use `.ckpt` files: they can contain unsafe code, and Mace it AI refuses them.
 
 **Importing:**
 
 1. Download the file on your iPhone (Safari saves to **Files → Downloads**), or copy it
    from your PC to iCloud Drive.
-2. In Lumina, tap the **menu button** (top-left ☰) or the **Models** tab →
+2. In Mace it AI, tap the **menu button** (top-left ☰) or the **Models** tab →
    **Import File**, then pick the file. Several files at once work too.
-3. Lumina reads just the file's header to check it. SD 1.5 checkpoints go to
+3. Mace it AI reads just the file's header to check it. SD 1.5 checkpoints go to
    *Base Models*; SD 1.5 LoRAs go to *LoRAs*. SDXL, SD 2.x, SD3 and Flux files are
    refused with a message saying what they are.
 4. Tap a model to select it (✓). Swipe left to delete.
 
-Tip: you can copy a model into **Files → On My iPhone → Lumina** first, then pick it
+Tip: you can copy a model into **Files → On My iPhone → Mace it AI** first, then pick it
 there with **Import File** (it still has to be imported). That folder also holds your
 created images (`Generated`), each with a `.json` file listing its settings.
 
@@ -205,6 +205,36 @@ Settings › Advanced › **Hi-res fix**: makes the image at your size, enlarges
 then runs a second pass at about 50 % strength with its own steps (e.g. 512×768 →
 768×1152). It uses tiled decoding to save memory, and warns or skips if memory is too
 low. It takes roughly twice as long.
+
+### Extend picture (outpainting, MLX models)
+
+1. Attach a photo (Edit Picture) and tap **Extend**.
+2. Choose directions (up / down / left / right / all around) and how much (25 %, 50 %,
+   100 %), or pick a target shape (e.g. turn a square portrait into 2:3 to show more of
+   the body) and where the original sits. The preview shows the bigger canvas.
+3. **Use this canvas**, then describe the full scene, e.g. “full body photo of a woman
+   standing in a room”, and send. Only the new area is painted; the original stays,
+   blended softly at its edge. **Undo extend** brings back your photo.
+4. Big canvases are made at a size the model handles (longest side 768) with tiled
+   decoding. Core ML models can't extend.
+
+### Safe mode
+
+Settings › **Safe mode** (off by default). When on, it quietly adds words like “nude,
+explicit” to what the AI should avoid (they never appear in your prompt), uses a Core ML
+model's own safety checker when it includes `SafetyChecker.mlmodelc`, and blurs any image
+the iPhone's on-device check flags. (That last check only works when iOS allows it for
+this app; otherwise it's skipped.) Hidden images are saved blurred with “Hidden by Safe
+mode”; with Safe mode off you can tap **Show original** in the viewer. Info shows a
+shield on images made with Safe mode on.
+
+### Settings
+
+- **Simple**: one Quality control (Very Low → Ultra) with a single line showing steps,
+  sampler and the time measured on this phone, plus Safe mode and Hi-res fix.
+- **Advanced**: compact sections (Generation, Image, Quality extras, Performance, Storage,
+  About) that open and close. Tap the small ⓘ next to any setting for an explanation.
+- **Recommended settings** per model are now in **Models** → the model's card.
 
 ### Speed tips (Core ML)
 

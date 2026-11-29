@@ -13,6 +13,7 @@ struct ModelsView: View {
     @State private var showImporter = false
     @State private var showMessages = false
     @State private var renaming: ImportedModel?
+    @State private var recommendedFor: ImportedModel?
     @State private var renameText: String = ""
 
     /// .safetensors, .zip, .mlmodelc / .mlpackage (folders) and plain files.
@@ -40,7 +41,8 @@ struct ModelsView: View {
                             settingsStore.ensureSamplerSupported(by: .preview)
                         }
                     ForEach(models.models) { model in
-                        ModelCard(model: model, selected: models.selectedModelID == model.id)
+                        ModelCard(model: model, selected: models.selectedModelID == model.id,
+                                  onRecommended: { recommendedFor = model })
                             .contentShape(Rectangle())
                             .contextMenu {
                                 Button {
@@ -118,18 +120,24 @@ struct ModelsView: View {
             }
         }
         .background(Color.black.ignoresSafeArea())
+        .sheet(item: $recommendedFor) { model in
+            RecommendedSheet(model: model)
+                .environmentObject(models)
+                .environmentObject(settingsStore)
+                .appSheetStyle(detents: [.medium, .large])
+        }
         .overlay {
             if models.isImporting {
                 VStack(spacing: 12) {
                     if let fraction = models.importProgress {
                         ProgressView(value: fraction)
-                            .tint(.white)
+                            .tint(Theme.accent)
                             .frame(width: 200)
                         Text("\(Int((fraction * 100).rounded()))%")
                             .font(.footnote.monospacedDigit())
                             .foregroundStyle(.white)
                     } else {
-                        ProgressView().tint(.white)
+                        ProgressView().tint(Theme.accent)
                     }
                     Text(models.importStatus)
                         .font(.footnote)
@@ -217,6 +225,7 @@ struct EmptyRow: View {
 struct ModelCard: View {
     let model: ImportedModel
     let selected: Bool
+    var onRecommended: (() -> Void)? = nil
     @EnvironmentObject private var models: ModelStore
 
     var body: some View {
@@ -253,6 +262,18 @@ struct ModelCard: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
+                if model.engine != .preview, let open = onRecommended {
+                    Button(action: open) {
+                        Label(model.recommended == nil ? "Recommended settings" : "Recommended settings · saved",
+                              systemImage: "slider.horizontal.3")
+                            .font(.system(size: 12, weight: .medium))
+                            .padding(.horizontal, 10)
+                            .frame(height: 28)
+                            .background(Capsule().fill(Theme.fillStrong))
+                            .foregroundStyle(Theme.textPrimary)
+                    }
+                    .buttonStyle(.plain)
+                }
                 if let summary = models.loraSummary(for: model) {
                     Text(summary)
                         .font(.system(size: 11))
@@ -267,7 +288,7 @@ struct ModelCard: View {
                                 .font(.system(size: 12, weight: .semibold))
                         }
                         .buttonStyle(.bordered)
-                        .tint(.white)
+                        .tint(Theme.accent)
                         .disabled(models.isImporting)
                         Text("Imported before Phase 3: convert once to use it.")
                             .font(.system(size: 11))
@@ -356,7 +377,7 @@ struct LoRACard: View {
                 Slider(value: $weight, in: -1.0...2.0, step: 0.05) { editing in
                     if !editing { models.setLoRAWeight(lora.id, weight) }
                 }
-                .tint(.white)
+                .tint(Theme.accent)
                 Text(String(format: "%.2f", weight))
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .frame(width: 40, alignment: .trailing)

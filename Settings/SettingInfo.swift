@@ -2,7 +2,7 @@ import Foundation
 
 /// Plain-language explanations shown by the ⓘ buttons in Settings.
 enum SettingTopic: String, Identifiable, CaseIterable {
-    case quality, recommended
+    case quality, recommended, safeMode
     case steps, cfg, sampler, seed, size, imageCount, strength, inpaintStrength
     case negativePrompt, clipSkip, tiledVAE, hiresFix, hiresSteps, hiresStrength
     case livePreview, parallel, keepInMemory, computeUnits, preferCoreML, loraWeight
@@ -13,6 +13,7 @@ enum SettingTopic: String, Identifiable, CaseIterable {
         switch self {
         case .quality: return "Quality"
         case .recommended: return "Recommended settings"
+        case .safeMode: return "Safe mode"
         case .steps: return "Steps"
         case .cfg: return "CFG scale"
         case .sampler: return "Sampler"
@@ -42,6 +43,8 @@ enum SettingTopic: String, Identifiable, CaseIterable {
             return "One simple choice that sets steps, sampler, CFG and (for MLX models) hi-res fix for you. Higher = more detail but slower. The time shown is measured on this phone with the selected model; it says “~?” until you've made an image."
         case .recommended:
             return "Many models on Civitai list the settings they work best with (CFG, sampler, CLIP skip, steps). Save them here and the quality levels start from those values for this model."
+        case .safeMode:
+            return "Tries to prevent nude or explicit images. It quietly adds words like “nude, explicit” to what the AI should avoid, uses a model's own safety checker when it has one, and blurs any image the phone's on-device check flags. Off by default; when off, nothing is filtered."
         case .steps:
             return "How many times the AI refines the picture. More steps = more detail but slower. 20–30 is usually enough; above 40 rarely helps. Too few (under 10) looks blurry or unfinished."
         case .cfg:

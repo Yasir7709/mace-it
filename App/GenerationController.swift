@@ -198,7 +198,8 @@ final class GenerationController: ObservableObject {
 
             let request = GenerationRequest(
                 prompt: text,
-                negativePrompt: s.negativePrompt,
+                // Safe mode adds its terms here only (never shown in the prompt box).
+                negativePrompt: s.safeMode ? SafeMode.negativePrompt(adding: s.negativePrompt) : s.negativePrompt,
                 width: s.width,
                 height: s.height,
                 steps: s.steps,
@@ -215,10 +216,12 @@ final class GenerationController: ObservableObject {
                 hiresFix: kind == .mlx && s.hiresFix,
                 hiresSteps: s.hiresSteps,
                 hiresStrength: s.hiresStrength,
-                batchCount: group.count
+                batchCount: group.count,
+                safeMode: s.safeMode
             )
 
             var finished: [CGImage] = []
+            var blockedCount = 0
             var finishedAt: Date?
             var failure: String?
             for await event in engine.generate(request) {
@@ -246,6 +249,13 @@ final class GenerationController: ObservableObject {
                 case .loraReport(let name, let applied, let total):
                     loraReports[name] = (applied, total)
                     lastLoRAReports[name] = (applied, total)
+                case .blocked:
+                    blockedCount += 1
+                case .imagePreview(let k, let image):
+                    // Batch: each card gets its own image's preview.
+                    if k < group.count, group[k] < jobs.count {
+                        jobs[group[k]].preview = UIImage(cgImage: image)
+                    }
                 }
             }
 
@@ -261,6 +271,30 @@ final class GenerationController: ObservableObject {
                 errorMessage = failure
                 if first < jobs.count { jobs[first].state = .failed }
                 break
+            }
+            // Safe mode: hide images the Core ML safety checker blocked or Apple's
+            // on-device check flags (blurred copy in the gallery; original kept privately).
+            var hiddenFlags = [Bool](repeating: false, count: finished.count)
+            var originals = [CGImage?](repeating: nil, count: finished.count)
+            if s.safeMode {
+                for k in finished.indices {
+                    if await SafeMode.isSensitive(finished[k]) == true,
+                       let hidden = SafeMode.hiddenVersion(of: finished[k], width: s.width, height: s.height) {
+                        originals[k] = finished[k]
+                        finished[k] = hidden
+                        hiddenFlags[k] = true
+                    }
+                }
+                for _ in 0..<blockedCount {
+                    if let placeholder = SafeMode.hiddenVersion(of: nil, width: s.width, height: s.height) {
+                        finished.append(placeholder)
+                        hiddenFlags.append(true)
+                        originals.append(nil)
+                    }
+                }
+                if blockedCount > 0 || hiddenFlags.contains(true) {
+                    notice = "Safe mode hid an image."
+                }
             }
             if finished.isEmpty { break }
             if let path = descriptor?.url.path { warmedModels.insert(path) }
@@ -307,11 +341,14 @@ final class GenerationController: ObservableObject {
                     computeUnits: GenerationController.computeDescription(kind: kind, settings: s),
                     hiresFix: hiresRun > 0 ? true : nil,
                     paintedArea: mask != nil ? true : nil,
+                    safeMode: s.safeMode ? true : nil,
+                    safeHidden: (n < hiddenFlags.count && hiddenFlags[n]) ? true : nil,
                     hiresStepsRun: hiresRun > 0 ? hiresRun : nil
                 )
                 loadSeconds = 0 // later images reuse the loaded model
                 do {
-                    _ = try await gallery.add(image: image, metadata: metadata)
+                    _ = try await gallery.add(image: image, metadata: metadata,
+                                              original: n < originals.count ? originals[n] : nil)
                     if jobIndex < jobs.count {
                         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
                             jobs[jobIndex].state = .done
@@ -514,7 +551,8 @@ final class GenerationController: ObservableObject {
     static func descriptor(for model: ImportedModel, settings: GenerationSettings) -> EngineModelDescriptor {
         return EngineModelDescriptor(name: model.name, url: model.url, engine: model.engine,
                                      keepResident: settings.keepModelInMemory,
-                                     compute: settings.coreMLCompute)
+                                     compute: settings.coreMLCompute,
+                                     safetyChecker: settings.safeMode)
     }
 
     static func computeDescription(kind: EngineKind, settings: GenerationSettings) -> String {

@@ -82,6 +82,8 @@ struct GenerationSettings: Codable, Equatable {
     var coreMLCompute: CoreMLCompute = .neuralEngine
     /// Live preview every N steps; 0 = off.
     var previewEvery: Int = 3
+    /// Safe mode: tries to prevent nude or explicit images (off by default).
+    var safeMode: Bool = false
     /// Make several images in ONE batch instead of one by one (more memory).
     var parallelBatch: Bool = false
     /// Settings screen: Simple (quality levels) or Advanced (everything).
@@ -118,6 +120,7 @@ struct GenerationSettings: Codable, Equatable {
         coreMLCompute = (try? c.decode(CoreMLCompute.self, forKey: .coreMLCompute)) ?? defaults.coreMLCompute
         previewEvery = (try? c.decode(Int.self, forKey: .previewEvery)) ?? defaults.previewEvery
         parallelBatch = (try? c.decode(Bool.self, forKey: .parallelBatch)) ?? defaults.parallelBatch
+        safeMode = (try? c.decode(Bool.self, forKey: .safeMode)) ?? defaults.safeMode
         simpleMode = (try? c.decode(Bool.self, forKey: .simpleMode)) ?? defaults.simpleMode
         qualityLevel = (try? c.decode(QualityLevel?.self, forKey: .qualityLevel)) ?? nil
         settingsVersion = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 1

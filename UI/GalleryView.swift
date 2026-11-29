@@ -33,7 +33,7 @@ struct GalleryView: View {
                     Text("Nothing here yet")
                         .font(.headline)
                         .foregroundStyle(.white)
-                    Text("Images you create are saved here (and in the Files app under Lumina › Generated).")
+                    Text("Images you create are saved here (and in the Files app under Mace it AI › Generated).")
                         .font(.footnote)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.secondary)

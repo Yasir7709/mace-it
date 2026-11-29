@@ -27,6 +27,9 @@ final class AppState: ObservableObject {
     @Published var attachmentID = UUID()
     @Published var showMaskEditor: Bool = false
     @Published var showLoRASheet: Bool = false
+    @Published var showExtendEditor: Bool = false
+    /// The photo before Extend made the canvas bigger (to undo it). nil = not extended.
+    @Published var extendOriginal: UIImage?
     /// Brush strokes of the current mask (so it can be edited again).
     @Published var maskStrokes: [MaskEditor.Stroke] = []
 
@@ -48,6 +51,7 @@ final class AppState: ObservableObject {
             maskImage = nil
             attachmentID = UUID()
             maskStrokes = []
+            extendOriginal = nil
             mode = .edit
             tab = .imagine
         }
@@ -59,6 +63,7 @@ final class AppState: ObservableObject {
             mode = .generate
             maskImage = nil
             maskStrokes = []
+            extendOriginal = nil
         }
     }
 

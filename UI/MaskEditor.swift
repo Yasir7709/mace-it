@@ -93,7 +93,7 @@ struct MaskEditor: View {
             HStack(spacing: 10) {
                 Image(systemName: "circle.fill").font(.system(size: 8)).foregroundStyle(.white.opacity(0.7))
                 Slider(value: $brush, in: 0.015...0.2)
-                    .tint(.white)
+                    .tint(Theme.accent)
                 Image(systemName: "circle.fill").font(.system(size: 20)).foregroundStyle(.white.opacity(0.7))
             }
             HStack(spacing: 10) {

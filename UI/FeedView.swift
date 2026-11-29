@@ -180,7 +180,7 @@ struct GeneratingCard: View {
                 .opacity(0.7)
                 .lineLimit(2)
             ProgressView(value: Double(job.step), total: Double(max(1, job.total)))
-                .tint(.white)
+                .tint(Theme.accent)
                 .padding(.top, 2)
         }
         .foregroundStyle(.white)
@@ -216,7 +216,10 @@ struct EmptyFeedView: View {
         VStack(spacing: 12) {
             Image(systemName: "sparkles")
                 .font(.system(size: 34, weight: .light))
-                .foregroundStyle(Color.white.opacity(0.6))
+                .foregroundStyle(Theme.accentGradient)
+            Text(AppInfo.fullName)
+                .font(.system(size: 24, weight: .bold))
+                .foregroundStyle(Theme.accentGradient)
             Text("Type to imagine")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)

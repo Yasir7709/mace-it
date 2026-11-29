@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 @main
-struct LuminaApp: App {
+struct MaceItAIApp: App {
     @StateObject private var appState = AppState()
     @StateObject private var settingsStore = SettingsStore()
     @StateObject private var modelStore = ModelStore()
@@ -16,6 +16,7 @@ struct LuminaApp: App {
                 .withAppStores(app: appState, settings: settingsStore, models: modelStore,
                                gallery: galleryStore, photos: recentPhotos, generator: generator)
                 .preferredColorScheme(.dark)
+                .tint(Theme.accent) // no default iOS blue anywhere
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     // Free memory if iOS asks (works with or without the increased-memory entitlement).
                     generator.unloadModel()

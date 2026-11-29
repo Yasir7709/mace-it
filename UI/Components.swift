@@ -39,6 +39,8 @@ struct CircleIconLabel: View {
             }
             .overlay(Circle().stroke(Color.white.opacity(filled ? 0 : 0.12), lineWidth: 1))
             .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+            // The Generate / Stop button glows in the accent colour.
+            .shadow(color: filled ? Theme.accent.opacity(0.55) : .clear, radius: 16)
             .contentShape(Circle())
     }
 }
@@ -80,12 +82,13 @@ struct PillLabel: View {
                     .opacity(0.7)
             }
         }
-        .foregroundStyle(highlighted ? Color.black : Color.white)
-        .padding(.horizontal, 14)
-        .frame(height: 38)
+        .foregroundStyle(Theme.textPrimary)
+        .padding(.horizontal, 12)
+        .frame(height: 36)
         .background {
             if highlighted {
-                Capsule().fill(Color.white)
+                // Selected: the icon's cyan→violet gradient, softened.
+                Capsule().fill(Theme.accentGradient).opacity(0.85)
             } else {
                 Capsule().fill(.ultraThinMaterial)
             }

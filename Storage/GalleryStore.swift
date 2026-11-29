@@ -38,6 +38,10 @@ struct ImageMetadata: Codable, Hashable {
     var hiresFix: Bool? = nil
     /// Only a painted area was changed (MLX).
     var paintedArea: Bool? = nil
+    /// Made with Safe mode on.
+    var safeMode: Bool? = nil
+    /// Saved blurred by Safe mode (original kept privately; viewable only with Safe mode off).
+    var safeHidden: Bool? = nil
     /// Steps of the hi-res second pass (part of stepsRun).
     var hiresStepsRun: Int? = nil
 
@@ -108,10 +112,15 @@ final class GalleryStore: ObservableObject {
     }
 
     /// Writes the PNG + JSON off the main thread, then adds it to the top of the list.
-    func add(image: CGImage, metadata: ImageMetadata) async throws -> GalleryItem {
+    func add(image: CGImage, metadata: ImageMetadata, original: CGImage? = nil) async throws -> GalleryItem {
         let folder = AppPaths.generatedFolder
         let item = try await Task.detached(priority: .userInitiated) { () throws -> GalleryItem in
-            return try GalleryStore.write(image: image, metadata: metadata, folder: folder)
+            let written = try GalleryStore.write(image: image, metadata: metadata, folder: folder)
+            // Safe mode: the unblurred original is kept outside the gallery.
+            if let original = original, let png = UIImage(cgImage: original).pngData() {
+                try? png.write(to: SafeMode.originalURL(for: written.imageURL), options: .atomic)
+            }
+            return written
         }.value
         items.insert(item, at: 0)
         return item
@@ -140,6 +149,7 @@ final class GalleryStore: ObservableObject {
     func delete(_ item: GalleryItem) {
         try? FileManager.default.removeItem(at: item.imageURL)
         try? FileManager.default.removeItem(at: item.metadataURL)
+        try? FileManager.default.removeItem(at: SafeMode.originalURL(for: item.imageURL))
         ThumbnailCache.shared.remove(item.imageURL)
         items.removeAll { $0.id == item.id }
     }

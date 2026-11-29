@@ -542,7 +542,7 @@ fn main() -> eframe::Result<()> {
 
     // About the logical size of an iPhone 17 Pro screen.
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Lumina — desktop preview")
+        .with_title("Mace it AI Offline — desktop preview")
         .with_inner_size([402.0, 874.0])
         .with_min_inner_size([360.0, 640.0]);
 
@@ -565,7 +565,7 @@ fn main() -> eframe::Result<()> {
     options.viewport = viewport;
 
     eframe::run_native(
-        "Lumina preview",
+        "Mace it AI Offline preview",
         options,
         Box::new(move |cc| Ok(Box::new(LuminaPreview::new(cc, screenshot)))),
     )

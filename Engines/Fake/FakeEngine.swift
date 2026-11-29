@@ -40,8 +40,18 @@ final class FakeEngine: ImageGenerationEngine, @unchecked Sendable {
                     let progress = Double(step) / Double(total)
                     let every = request.previewEvery
                     let wantPreview = every > 0 && (step % every == 0 || step == total)
-                    let preview = wantPreview ? renderer.render(progress: progress, scale: 0.25) : nil
+                    let batch = max(1, min(4, request.batchCount))
+                    let preview = (wantPreview && batch == 1) ? renderer.render(progress: progress, scale: 0.25) : nil
                     continuation.yield(.progress(step: step, total: total, preview: preview))
+                    if wantPreview && batch > 1 {
+                        for k in 0..<batch {
+                            var r = request
+                            r.seed = request.seed &+ UInt32(k)
+                            if let img = FakeRenderer(request: r).render(progress: progress, scale: 0.25) {
+                                continuation.yield(.imagePreview(index: k, image: img))
+                            }
+                        }
+                    }
                 }
                 if !cancelled && !Task.isCancelled {
                     // One picture per image of the batch (seed, seed+1, …).

@@ -103,7 +103,7 @@ enum PhotoSaver {
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {
-                    completion(false, "Allow Lumina to add photos in Settings › Privacy › Photos.")
+                    completion(false, "Allow Mace it AI to add photos in Settings › Privacy › Photos.")
                 }
                 return
             }

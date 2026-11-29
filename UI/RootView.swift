@@ -40,23 +40,37 @@ struct RootView: View {
         .animation(appSpring, value: app.tab)
         .sheet(isPresented: $app.showSettings) {
             stores(SettingsSheet())
-                .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
-                .presentationCornerRadius(28)
+                .appSheetStyle(detents: [.medium, .large])
         }
         .sheet(isPresented: $app.showLoRASheet) {
             stores(LoRAQuickSheet())
-                .presentationDetents([.medium, .large])
-                .presentationBackground(.ultraThinMaterial)
-                .presentationCornerRadius(28)
+                .appSheetStyle(detents: [.medium, .large])
         }
         .sheet(isPresented: $app.showModelsSheet) {
             stores(ModelsView(isSheet: true))
-                .presentationDetents([.large])
-                .presentationCornerRadius(28)
+                .appSheetStyle(detents: [.large])
         }
         .fullScreenCover(item: $app.viewerItem) { item in
             stores(ImageViewer(start: item))
+        }
+        .sheet(isPresented: $app.showExtendEditor) {
+            if let image = app.extendOriginal ?? app.attachedImage {
+                stores(ExtendEditor(image: image) { canvas, mask, w, h in
+                    app.extendOriginal = image
+                    app.attachedImage = canvas
+                    app.maskImage = mask
+                    app.maskStrokes = []
+                    app.mode = .edit
+                    settingsStore.silently {
+                        $0.width = w
+                        $0.height = h
+                        // New area starts from blurred edges: let it change almost fully.
+                        $0.strength = 0.95
+                    }
+                    app.showToast("Canvas \(w)×\(h). Describe the full scene.")
+                })
+                .appSheetStyle(detents: [.large])
+            }
         }
         .fullScreenCover(isPresented: $app.showMaskEditor) {
             if let image = app.attachedImage {
@@ -137,6 +151,9 @@ struct RootView: View {
         }
         .onChange(of: settingsStore.settings.coreMLCompute) { _, _ in
             preloadSelectedModel()
+        }
+        .onChange(of: settingsStore.settings.safeMode) { _, _ in
+            preloadSelectedModel() // Core ML: reload with or without the safety checker
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {

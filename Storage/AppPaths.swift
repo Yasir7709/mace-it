@@ -6,6 +6,7 @@ enum AppPaths {
     static var applicationSupport: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        // Folder name kept from the first version so existing models and settings stay.
         let url = base.appendingPathComponent("Lumina", isDirectory: true)
         ensureDirectory(url)
         return url
@@ -38,6 +39,7 @@ enum AppPaths {
     static var caches: URL {
         let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        // Folder name kept from the first version so existing models and settings stay.
         let url = base.appendingPathComponent("Lumina", isDirectory: true)
         ensureDirectory(url)
         return url

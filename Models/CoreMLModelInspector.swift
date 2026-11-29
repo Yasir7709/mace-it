@@ -11,6 +11,8 @@ struct CoreMLModelInfo: Equatable {
     /// VAEEncoder.mlmodelc present → Edit Picture (image-to-image) works.
     var hasEncoder: Bool
     var chunkedUnet: Bool
+    /// SafetyChecker.mlmodelc present (used by Safe mode).
+    var hasSafetyChecker: Bool = false
 }
 
 /// Checks a folder of compiled Core ML resources (as made by apple/ml-stable-diffusion)
@@ -64,7 +66,8 @@ enum CoreMLModelInspector {
             height: (size?.height ?? 64) * 8,
             sizeWasRead: size != nil,
             hasEncoder: exists("VAEEncoder.mlmodelc", in: folder),
-            chunkedUnet: !single
+            chunkedUnet: !single,
+            hasSafetyChecker: exists("SafetyChecker.mlmodelc", in: folder)
         )
         return .valid(info)
     }

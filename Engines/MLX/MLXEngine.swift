@@ -335,10 +335,19 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             if self.isCancelled() { return false }
             let shown = stepOffset + step
             var preview: CGImage? = nil
-            if previewEvery > 0 && (shown % previewEvery == 0 || shown == totalSteps) {
-                preview = MLXImage.latentPreview(batch > 1 ? split(denoised, parts: batch, axis: 0)[0] : denoised)
+            let wantPreview = previewEvery > 0 && (shown % previewEvery == 0 || shown == totalSteps)
+            if wantPreview && batch == 1 {
+                preview = MLXImage.latentPreview(denoised)
             }
             continuation.yield(.progress(step: shown, total: totalSteps, preview: preview))
+            if wantPreview && batch > 1 {
+                // Each image of the batch gets its own preview (cheap 64×64 colour mix).
+                for (k, part) in split(denoised, parts: batch, axis: 0).enumerated() {
+                    if let img = MLXImage.latentPreview(part) {
+                        continuation.yield(.imagePreview(index: k, image: img))
+                    }
+                }
+            }
             return !self.isCancelled()
         }
         let run = initLatents == nil ? steps : GenerationSettings.stepsRun(steps: steps, strength: strength)

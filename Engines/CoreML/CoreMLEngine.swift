@@ -40,6 +40,7 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
         let key = CoreMLEngine.loadKey(model)
         let modelURL = model.url
         let keepResident = model.keepResident
+        let wantSafety = model.safetyChecker
         let compute = model.compute
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -75,7 +76,8 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                         resourcesAt: found.resourcesURL,
                         controlNet: [],
                         configuration: config,
-                        disableSafety: true,
+                        // Safe mode: use the model's own safety checker if it has one.
+                        disableSafety: !(wantSafety && found.hasSafetyChecker),
                         reduceMemory: !keepResident
                     )
                     // With reduceMemory off this loads all parts now, once.
@@ -107,7 +109,7 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     static func loadKey(_ model: EngineModelDescriptor) -> String {
-        return "\(model.url.path)|keep=\(model.keepResident)|\(model.compute.rawValue)"
+        return "\(model.url.path)|keep=\(model.keepResident)|\(model.compute.rawValue)|safe=\(model.safetyChecker)"
     }
 
     static func computeUnits(_ choice: CoreMLCompute) -> MLComputeUnits {
@@ -151,7 +153,8 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
         config.guidanceScale = Float(request.cfgScale)
         // Several images in one pipeline run when "Generate at the same time" is on.
         config.imageCount = max(1, min(4, request.batchCount))
-        config.disableSafety = true
+        let checking = request.safeMode && info.hasSafetyChecker
+        config.disableSafety = !checking
         switch request.sampler {
         case .pndm:
             config.schedulerType = .pndmScheduler
@@ -186,19 +189,30 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                 // Previews come straight from the latents (a tiny 64x64 colour mix),
                 // not from the VAE decoder, so they cost well under a millisecond.
                 let every = request.previewEvery
-                if every > 0 && (step % every == 0 || step >= total) {
-                    if let latent = progress.currentLatentSamples.first {
-                        preview = LatentPreview.image(from: latent)
-                    }
+                let wantPreview = every > 0 && (step % every == 0 || step >= total)
+                let latents = progress.currentLatentSamples
+                if wantPreview && latents.count == 1, let latent = latents.first {
+                    preview = LatentPreview.image(from: latent)
                 }
                 continuation.yield(.progress(step: min(step, total), total: total, preview: preview))
+                if wantPreview && latents.count > 1 {
+                    // Several images at once: one preview per image.
+                    for (k, latent) in latents.enumerated() {
+                        if let img = LatentPreview.image(from: latent) {
+                            continuation.yield(.imagePreview(index: k, image: img))
+                        }
+                    }
+                }
                 return !self.isCancelled()
             }
             if isCancelled() { return }
             let produced = images.compactMap { $0 }
+            // With the safety checker on, a blocked image comes back empty.
+            let blocked = checking ? images.count - produced.count : 0
+            for _ in 0..<blocked { continuation.yield(.blocked) }
             if !produced.isEmpty {
                 for image in produced { continuation.yield(.finished(image)) }
-            } else {
+            } else if blocked == 0 {
                 continuation.yield(.failed("The model finished but didn't return an image. Try again, or try a different seed."))
             }
         } catch {

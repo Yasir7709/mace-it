@@ -16,6 +16,17 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
         }
     }
 
+    /// Fits the 5-step control.
+    var shortName: String {
+        switch self {
+        case .veryLow: return "V. Low"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .ultra: return "Ultra"
+        }
+    }
+
     var blurb: String {
         switch self {
         case .veryLow: return "Quick sketch to try ideas"

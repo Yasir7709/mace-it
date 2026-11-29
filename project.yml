@@ -1,7 +1,7 @@
-# XcodeGen project description.
-# GitHub Actions runs `xcodegen generate` to turn this file into Lumina.xcodeproj.
+# XcodeGen project description for "Mace it AI Offline".
+# GitHub Actions runs `xcodegen generate` to turn this file into MaceItAI.xcodeproj.
 # You never need to open Xcode yourself.
-name: Lumina
+name: MaceItAI
 
 options:
   bundleIdPrefix: com.example
@@ -32,7 +32,7 @@ packages:
     from: "0.21.0"
 
 targets:
-  Lumina:
+  MaceItAI:
     type: application
     platform: iOS
     deploymentTarget: "18.0"
@@ -58,23 +58,25 @@ targets:
         product: MLXRandom
     settings:
       base:
-        PRODUCT_NAME: Lumina
+        PRODUCT_NAME: MaceItAI
+        # Kept from the first version on purpose: changing it would make iOS treat the
+        # app as a new one, and your imported models and images would not carry over.
         PRODUCT_BUNDLE_IDENTIFIER: com.example.lumina
         INFOPLIST_FILE: App/Info.plist
         GENERATE_INFOPLIST_FILE: NO
-        CODE_SIGN_ENTITLEMENTS: App/Lumina.entitlements
+        CODE_SIGN_ENTITLEMENTS: App/MaceItAI.entitlements
         TARGETED_DEVICE_FAMILY: "1"
-        MARKETING_VERSION: "0.1.0"
+        MARKETING_VERSION: "0.5.0"
         CURRENT_PROJECT_VERSION: "1"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ENABLE_PREVIEWS: NO
         SUPPORTS_MACCATALYST: NO
 
 schemes:
-  Lumina:
+  MaceItAI:
     build:
       targets:
-        Lumina: all
+        MaceItAI: all
     run:
       config: Debug
     archive:

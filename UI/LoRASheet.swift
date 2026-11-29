@@ -8,7 +8,8 @@ struct LoRAQuickSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        VStack(spacing: 0) {
+            SheetHeader(title: "LoRAs") { dismiss() }
             List {
                 if models.activeEngine != .mlx {
                     Section {
@@ -41,14 +42,6 @@ struct LoRAQuickSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .navigationTitle("LoRAs")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("Done") { dismiss() }
-                        .fontWeight(.semibold)
-                }
-            }
         }
     }
 }

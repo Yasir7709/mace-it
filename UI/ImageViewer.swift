@@ -13,6 +13,9 @@ struct ImageViewer: View {
     @State private var confirmDelete = false
     @State private var chromeVisible = true
     @State private var saving = false
+    @State private var copied = false
+    /// Hidden (Safe mode) images the person chose to reveal — only possible with Safe mode off.
+    @State private var revealed: Set<String> = []
 
     init(start: GalleryItem) {
         _selection = State(initialValue: start.id)
@@ -28,7 +31,7 @@ struct ImageViewer: View {
 
             TabView(selection: $selection) {
                 ForEach(gallery.items) { item in
-                    FullImage(url: item.imageURL, onSingleTap: {
+                    FullImage(url: displayURL(item), onSingleTap: {
                         withAnimation(appSpring) { chromeVisible.toggle() }
                     })
                     .tag(item.id)
@@ -52,8 +55,7 @@ struct ImageViewer: View {
             if let item = current {
                 MetadataSheet(item: item)
                     .environmentObject(app)
-                    .presentationDetents([.medium, .large])
-                    .presentationBackground(.ultraThinMaterial)
+                    .appSheetStyle(detents: [.medium, .large])
             }
         }
         .confirmationDialog("Delete this image?", isPresented: $confirmDelete, titleVisibility: .visible) {
@@ -75,7 +77,18 @@ struct ImageViewer: View {
         HStack {
             CircleIconButton(systemName: "xmark") { dismiss() }
             Spacer()
-            if let item = current {
+            if let item = current, item.metadata.safeHidden == true {
+                if settingsStore.settings.safeMode {
+                    Label("Hidden by Safe mode", systemImage: "eye.slash")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(Color.white.opacity(0.75))
+                } else if FileManager.default.fileExists(atPath: SafeMode.originalURL(for: item.imageURL).path) {
+                    AppTextButton(title: revealed.contains(item.id) ? "Hide" : "Show original",
+                                  systemImage: revealed.contains(item.id) ? "eye.slash" : "eye") {
+                        if revealed.contains(item.id) { revealed.remove(item.id) } else { revealed.insert(item.id) }
+                    }
+                }
+            } else if let item = current {
                 Text(item.metadata.createdAt.formatted(date: .abbreviated, time: .shortened))
                     .font(.system(size: 13, weight: .medium))
                     .foregroundStyle(Color.white.opacity(0.7))
@@ -97,12 +110,28 @@ struct ImageViewer: View {
 
     private func bottomBar(_ item: GalleryItem) -> some View {
         VStack(spacing: 12) {
-            Text(item.metadata.prompt)
-                .font(.system(size: 14))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 4)
+            HStack(alignment: .top, spacing: 8) {
+                Text(item.metadata.prompt)
+                    .font(.system(size: 14))
+                    .foregroundStyle(.white)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onLongPressGesture { copyPrompt(item.metadata.prompt) }
+                Button {
+                    copyPrompt(item.metadata.prompt)
+                } label: {
+                    Image(systemName: copied ? "checkmark" : "doc.on.doc")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(copied ? Theme.accent : Color.white.opacity(0.8))
+                        .frame(width: 34, height: 34)
+                        .background(Circle().fill(Theme.fillStrong))
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Copy prompt")
+            }
+            .padding(.horizontal, 4)
 
             HStack(spacing: 0) {
                 actionButton("Save", systemImage: saving ? "hourglass" : "arrow.down.to.line") {
@@ -127,6 +156,26 @@ struct ImageViewer: View {
         .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
+    }
+
+    /// The blurred copy, or the original when revealed (Safe mode off only).
+    private func displayURL(_ item: GalleryItem) -> URL {
+        if item.metadata.safeHidden == true, !settingsStore.settings.safeMode, revealed.contains(item.id) {
+            let original = SafeMode.originalURL(for: item.imageURL)
+            if FileManager.default.fileExists(atPath: original.path) { return original }
+        }
+        return item.imageURL
+    }
+
+    /// Copies the prompt with a light tap and a short "Copied" checkmark.
+    private func copyPrompt(_ prompt: String) {
+        UIPasteboard.general.string = prompt
+        Haptics.light()
+        withAnimation(appSpring) { copied = true }
+        app.showToast("Copied")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+            withAnimation(appSpring) { copied = false }
+        }
     }
 
     private func actionButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
@@ -221,7 +270,7 @@ struct FullImage: View {
             if let image = image {
                 ZoomableImage(image: image, onSingleTap: onSingleTap)
             } else {
-                ProgressView().tint(.white)
+                ProgressView().tint(Theme.accent)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -347,6 +396,7 @@ final class CenteringScrollView: UIScrollView {
 /// Every setting used for an image.
 struct MetadataSheet: View {
     let item: GalleryItem
+    @Environment(\.dismiss) private var dismiss
 
     private func loraDetail(_ lora: ImageMetadata.LoRAUse) -> String {
         let weight = String(format: "%.2f", lora.weight)
@@ -359,7 +409,8 @@ struct MetadataSheet: View {
 
     var body: some View {
         let m = item.metadata
-        NavigationStack {
+        VStack(spacing: 0) {
+            SheetHeader(title: "Info") { dismiss() }
             List {
                 Section("Prompt") {
                     Text(m.prompt).textSelection(.enabled)
@@ -368,6 +419,11 @@ struct MetadataSheet: View {
                     }
                 }
                 Section("Settings") {
+                    if m.safeMode == true {
+                        Label(m.safeHidden == true ? "Made with Safe mode · hidden" : "Made with Safe mode",
+                              systemImage: "checkmark.shield")
+                            .foregroundStyle(Theme.accent)
+                    }
                     LabeledContent("Model", value: m.modelName)
                     LabeledContent("Engine", value: m.engine.displayName)
                     LabeledContent("Mode", value: m.mode.displayName)
@@ -436,8 +492,6 @@ struct MetadataSheet: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .navigationTitle("Metadata")
-            .navigationBarTitleDisplayMode(.inline)
         }
     }
 }

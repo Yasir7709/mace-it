@@ -91,7 +91,7 @@ struct ComposerView: View {
                 .lineLimit(1...5)
                 .font(.system(size: 17))
                 .foregroundStyle(.white)
-                .tint(.white)
+                .tint(Theme.accent)
                 .focused($focused)
                 .submitLabel(.send)
                 .padding(.horizontal, 6)
@@ -141,6 +141,7 @@ struct ComposerView: View {
         Menu {
             ForEach(GenerationMode.allCases) { mode in
                 Button {
+                    Haptics.light()
                     withAnimation(appSpring) { app.mode = mode }
                     if mode == .edit && app.attachedImage == nil {
                         app.showToast("Tap + to attach the photo to edit")
@@ -166,6 +167,7 @@ struct ComposerView: View {
     private var rightButton: some View {
         if generator.isGenerating {
             CircleIconButton(systemName: "stop.fill", size: 42, filled: true) {
+                Haptics.light()
                 generator.stop()
             }
             .accessibilityLabel("Stop")
@@ -188,6 +190,7 @@ struct ComposerView: View {
     }
 
     private func send() {
+        Haptics.light()
         if needsPhoto {
             app.showToast("Attach a photo first, or switch to Generate")
             return
@@ -224,14 +227,7 @@ struct QuickChips: View {
                     modelStatus
                     loraChip
                     imagesChip
-                    if let locked = models.activeLockedSize {
-                        lockedSizePill(width: locked.width, height: locked.height)
-                    } else {
-                        ForEach(AspectRatio.allCases) { ratio in
-                            aspectPill(ratio)
-                                .id(ratio)
-                        }
-                    }
+                    aspectChip
                 }
                 .padding(.horizontal, 2)
                 .padding(.vertical, 6) // room for the soft shadow
@@ -246,6 +242,60 @@ struct QuickChips: View {
         }
     }
 
+    /// ONE aspect-ratio chip (shape icon + ratio); the menu lists each ratio with its
+    /// pixel size. Core ML models show their fixed size with an explanation.
+    private var aspectChip: some View {
+        let s = settingsStore.settings
+        let current = AspectRatio.matching(width: s.width, height: s.height)
+        let label = current?.rawValue ?? "\(s.width)×\(s.height)"
+        return Menu {
+            if let locked = models.activeLockedSize {
+                Section {
+                    Label("\(locked.width)×\(locked.height)", systemImage: "lock")
+                    Text("This Core ML model only supports \(locked.width)×\(locked.height). Use an MLX model for other shapes.")
+                }
+            } else {
+                ForEach(AspectRatio.allCases) { ratio in
+                    Button {
+                        Haptics.light()
+                        var updated = settingsStore.settings
+                        updated.width = ratio.size.width
+                        updated.height = ratio.size.height
+                        settingsStore.settings = updated
+                    } label: {
+                        Label("\(ratio.rawValue)   \(ratio.size.width)×\(ratio.size.height)",
+                              systemImage: current == ratio ? "checkmark" : (ratio.size.width == ratio.size.height ? "square" : (ratio.size.width > ratio.size.height ? "rectangle" : "rectangle.portrait")))
+                    }
+                }
+            }
+        } label: {
+            if let locked = models.activeLockedSize {
+                HStack(spacing: 5) {
+                    AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 12)
+                    Text("\(locked.width)×\(locked.height)").font(.system(size: 14, weight: .medium))
+                    Image(systemName: "lock").font(.system(size: 10))
+                }
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(Capsule().fill(.ultraThinMaterial))
+                .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+            } else {
+                HStack(spacing: 5) {
+                    AspectShapeIcon(width: CGFloat(s.width), height: CGFloat(s.height), maxSide: 12)
+                    Text(label).font(.system(size: 14, weight: .medium))
+                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .regular)).opacity(0.7)
+                }
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(Capsule().fill(.ultraThinMaterial))
+                .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+            }
+        }
+        .accessibilityLabel("Aspect ratio \(label)")
+    }
+
     /// "Images · 2": how many images one Send makes (1–4).
     private var imagesChip: some View {
         let s = settingsStore.settings
@@ -254,6 +304,7 @@ struct QuickChips: View {
             ForEach(1...4, id: \.self) { n in
                 let locked = s.parallelBatch && n > maxTogether
                 Button {
+                    Haptics.light()
                     settingsStore.settings.batchSize = n
                 } label: {
                     if s.batchSize == n {
@@ -282,6 +333,7 @@ struct QuickChips: View {
         let active = models.enabledLoRAs.count
         let usable = models.activeEngine == .mlx
         return Button {
+            Haptics.light()
             app.showLoRASheet = true
         } label: {
             PillLabel(text: active > 0 ? "LoRA · \(active)" : "LoRA",
@@ -311,7 +363,7 @@ struct QuickChips: View {
             HStack(spacing: 6) {
                 ProgressView()
                     .controlSize(.small)
-                    .tint(.white)
+                    .tint(Theme.accent)
                 Text("Loading model…")
                     .font(.system(size: 12))
                     .foregroundStyle(Color.white.opacity(0.75))
@@ -344,6 +396,7 @@ struct QuickChips: View {
             }
             ForEach(models.models) { model in
                 Button {
+                    Haptics.light()
                     models.select(model)
                     settingsStore.ensureSamplerSupported(by: model.engine)
                 } label: {
@@ -368,7 +421,7 @@ struct QuickChips: View {
                 Label("Models & LoRAs…", systemImage: "square.stack.3d.up")
             }
         } label: {
-            PillLabel(text: models.activeModelName, systemImage: "cube", showsChevron: true)
+            PillLabel(text: models.activeModelName, systemImage: "cube", showsChevron: true, maxCharacters: 14)
         }
         .accessibilityLabel("Model")
     }
@@ -508,43 +561,61 @@ struct AttachmentRow: View {
                     }
                     .foregroundStyle(.white)
                     Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
-                        .tint(.white)
+                        .tint(Theme.accent)
                     Text("Will run \(GenerationSettings.stepsRun(steps: settingsStore.settings.steps, strength: settingsStore.settings.strength)) of \(settingsStore.settings.steps) steps · 100% ignores the photo")
                         .font(.system(size: 10).monospacedDigit())
                         .foregroundStyle(Color.white.opacity(0.7))
                 }
             }
 
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Button {
                     app.showMaskEditor = true
                 } label: {
-                    Label(app.maskImage == nil ? "Paint area" : "Edit painted area", systemImage: "paintbrush.pointed")
+                    Label(app.maskImage == nil ? "Paint area" : (app.extendOriginal != nil ? "Repaint" : "Edit area"),
+                          systemImage: "paintbrush.pointed")
                         .font(.system(size: 13, weight: .medium))
-                        .padding(.horizontal, 12)
-                        .frame(height: 36)
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
                         .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
                         .foregroundStyle(Color.white.opacity(canPaint ? 1 : 0.4))
                 }
                 .buttonStyle(PressableStyle())
-                .disabled(!canPaint)
+                .disabled(!canPaint || app.extendOriginal != nil)
+                Button {
+                    app.showExtendEditor = true
+                } label: {
+                    Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 11)
+                        .frame(height: 34)
+                        .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
+                        .foregroundStyle(Color.white.opacity(canPaint ? 1 : 0.4))
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(!canPaint || app.extendOriginal != nil)
                 if app.maskImage != nil {
                     Button {
+                        // Removing an extension also brings back the original photo.
+                        if let original = app.extendOriginal { app.attachedImage = original }
+                        app.extendOriginal = nil
                         app.maskImage = nil
                         app.maskStrokes = []
                     } label: {
-                        Text("Remove area")
+                        Text(app.extendOriginal != nil ? "Undo extend" : "Remove area")
                             .font(.system(size: 12))
-                            .foregroundStyle(Color.white.opacity(0.7))
-                            .frame(height: 36)
+                            .foregroundStyle(Theme.textSecondary)
+                            .frame(height: 34)
                     }
                     .buttonStyle(.plain)
                 }
                 Spacer(minLength: 0)
             }
-            Text(canPaint
-                 ? "Describe the whole result you want, not the change."
-                 : "Describe the whole result you want, not the change. Painting an area (inpainting) needs an MLX model.")
+            Text(!canPaint
+                 ? "Describe the whole result you want, not the change. Paint area and Extend need an MLX model."
+                 : (app.extendOriginal != nil
+                    ? "Describe the full scene, e.g. “full body photo of a woman standing in a room”."
+                    : "Describe the whole result you want, not the change."))
                 .font(.system(size: 10))
                 .foregroundStyle(Color.white.opacity(0.55))
         }

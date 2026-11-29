@@ -19,8 +19,10 @@ jobs:
       # If the exact version is missing, the build prints what is installed
       # and falls back to the runner's default Xcode instead of failing.
       XCODE_VERSION: "16.4"
-      APP_NAME: Lumina
-      SCHEME: Lumina
+      APP_NAME: MaceItAI
+      SCHEME: MaceItAI
+      # File name of the .ipa you download
+      IPA_NAME: Mace-it-AI-Offline
 
     steps:
       - name: Check out the code
@@ -110,15 +112,15 @@ jobs:
           # 1) Plain unsigned .ipa (no entitlements). Works with every Apple ID.
           rm -rf Payload && mkdir Payload
           cp -R "$APP_PATH" Payload/
-          zip -qry "output/${APP_NAME}.ipa" Payload
+          zip -qry "output/${IPA_NAME}.ipa" Payload
 
           # 2) Same app, ad-hoc signed with the increased-memory entitlement embedded,
           #    so Sideloadly/AltStore can carry it over when your Apple ID allows it.
           #    If this step fails it is skipped; the plain .ipa above is still produced.
           rm -rf Payload && mkdir Payload
           cp -R "$APP_PATH" Payload/
-          if codesign --force --sign - --entitlements App/Lumina.entitlements "Payload/${APP_NAME}.app"; then
-            zip -qry "output/${APP_NAME}-memory-entitlement.ipa" Payload
+          if codesign --force --sign - --entitlements App/MaceItAI.entitlements "Payload/${APP_NAME}.app"; then
+            zip -qry "output/${IPA_NAME}-memory-entitlement.ipa" Payload
           else
             echo "::warning::Could not embed entitlements; only the plain .ipa was made."
           fi
@@ -128,7 +130,7 @@ jobs:
       - name: Upload .ipa
         uses: actions/upload-artifact@v4
         with:
-          name: Lumina-ipa
+          name: Mace-it-AI-Offline-ipa
           path: output/*.ipa
           if-no-files-found: error
 

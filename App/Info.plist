@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>en</string>
 	<key>CFBundleDisplayName</key>
-	<string>Lumina</string>
+	<string>Mace it AI</string>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -13,7 +13,7 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>$(PRODUCT_NAME)</string>
+	<string>Mace it AI Offline</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
@@ -44,11 +44,11 @@
 
 	<!-- Photo Library: read (recent photos strip) and add-only (Save to Photos) -->
 	<key>NSPhotoLibraryUsageDescription</key>
-	<string>Lumina shows your recent photos so you can pick one to edit. Photos never leave your iPhone.</string>
+	<string>Mace it AI shows your recent photos so you can pick one to edit. Photos never leave your iPhone.</string>
 	<key>NSPhotoLibraryAddUsageDescription</key>
-	<string>Lumina saves the images you create to your photo library.</string>
+	<string>Mace it AI saves the images you create to your photo library.</string>
 	<key>NSCameraUsageDescription</key>
-	<string>Lumina can take a photo to use as the starting picture for an edit.</string>
+	<string>Mace it AI can take a photo to use as the starting picture for an edit.</string>
 
 	<!-- Let the Files app see the app's Documents folder, so models can be dropped in -->
 	<key>UIFileSharingEnabled</key>

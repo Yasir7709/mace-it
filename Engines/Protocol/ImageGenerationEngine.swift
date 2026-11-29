@@ -84,6 +84,8 @@ struct GenerationRequest {
     var hiresStrength: Double = 0.5
     /// Images to make in ONE batch ("Generate at the same time"). 1 = one image.
     var batchCount: Int = 1
+    /// Safe mode on: Core ML models use their safety checker when they have one.
+    var safeMode: Bool = false
 }
 
 /// Progress events streamed by an engine while it works.
@@ -95,6 +97,10 @@ enum GenerationEvent {
     case notice(String)
     /// How many layers of a LoRA were applied (MLX).
     case loraReport(name: String, applied: Int, total: Int)
+    /// Live preview of ONE image of a batch (index 0…n-1).
+    case imagePreview(index: Int, image: CGImage)
+    /// The model's own safety checker hid an image (Safe mode).
+    case blocked
 }
 
 /// Description of the model an engine should load.
@@ -106,6 +112,8 @@ struct EngineModelDescriptor {
     /// only while it's needed (saves memory, but reloads every time).
     var keepResident: Bool = true
     var compute: CoreMLCompute = .neuralEngine
+    /// Load the Core ML safety checker (Safe mode on and SafetyChecker.mlmodelc present).
+    var safetyChecker: Bool = false
 }
 
 /// Every engine (Fake, Core ML, MLX) implements this.
