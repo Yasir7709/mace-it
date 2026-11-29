@@ -61,12 +61,17 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
         } else {
             s.sampler = kind == .coreML ? .dpmpp2m : .dpmpp2mKarras
         }
-        if let clip = rec?.clipSkip { s.clipSkip = clip }
+        if let clip = rec?.clipSkip {
+            s.clipSkip = clip
+        } else if model?.looksAnime == true {
+            s.clipSkip = 2 // built-in default for anime-style models
+        }
         // Hi-res fix only exists for MLX models.
         s.hiresFix = (kind == .mlx && self == .ultra)
         s.hiresSteps = 15
         s.hiresStrength = 0.5
         s.qualityLevel = self
+        s.presetName = nil
         s.clamp()
         return s
     }
@@ -78,6 +83,12 @@ struct RecommendedSettings: Codable, Hashable {
     var cfg: Double?
     var sampler: Sampler?
     var clipSkip: Int?
+    /// From Civitai: trigger words, a suggested negative prompt, the usual size, and where it came from.
+    var trainedWords: [String]? = nil
+    var negativePrompt: String? = nil
+    var width: Int? = nil
+    var height: Int? = nil
+    var source: String? = nil
 
     var isEmpty: Bool { steps == nil && cfg == nil && sampler == nil && clipSkip == nil }
 }

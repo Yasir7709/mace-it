@@ -84,8 +84,12 @@ struct GenerationRequest {
     var hiresStrength: Double = 0.5
     /// Images to make in ONE batch ("Generate at the same time"). 1 = one image.
     var batchCount: Int = 1
+    /// Core ML: fit the photo with padding (true) or crop it (false).
+    var photoPad: Bool = true
     /// Safe mode on: Core ML models use their safety checker when they have one.
     var safeMode: Bool = false
+    /// Extend Picture: match colours at the seam and run a light second pass along it (MLX).
+    var isExtend: Bool = false
 }
 
 /// Progress events streamed by an engine while it works.

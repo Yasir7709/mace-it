@@ -3,7 +3,7 @@ import UIKit
 import CoreImage
 
 /// Extend Picture (outpainting): make the canvas bigger and let an MLX model paint only
-/// the new area. The original stays unchanged except a soft ~32 px blend at its edge.
+/// the new area. The original stays unchanged except a soft ~56 px blend at its edge.
 struct ExtendEditor: View {
     enum Mode: String, CaseIterable, Identifiable {
         case directions = "Directions"
@@ -124,7 +124,7 @@ struct ExtendEditor: View {
                     }
 
                     let g = generationSize
-                    Text("Made at \(g.0)×\(g.1). Describe the full scene, e.g. “full body photo of a woman standing in a room”.")
+                    Text("Made at \(g.0)×\(g.1). Leave the prompt empty for an automatic one, or describe the full scene.")
                         .font(Theme.caption)
                         .foregroundStyle(Theme.textSecondary)
 
@@ -214,7 +214,7 @@ struct ExtendEditor: View {
 }
 
 /// Builds the enlarged canvas (new area = blurred, stretched edges + light noise) and
-/// the mask (white = new area, reaching ~32 px into the original with a soft edge).
+/// the mask (white = new area, reaching ~56 px into the original with a soft edge).
 enum ExtendCanvas {
     static func make(image: UIImage, extra: (CGFloat, CGFloat, CGFloat, CGFloat)) -> (canvas: UIImage, mask: UIImage)? {
         guard let cg = image.cgImage else { return nil }
@@ -254,8 +254,9 @@ enum ExtendCanvas {
             image.draw(in: originRect)
         }
 
-        // Mask: white = paint (new area + ~32 px into the original), soft edge.
-        let overlap: CGFloat = 32 * down
+        // Mask: white = paint (new area + ~56 px of the generated image into the
+        // original), soft edge. Measured at the generation size (longest side ~768).
+        let overlap: CGFloat = 56 * max(cw, ch) / 768
         let keep = originRect.insetBy(dx: overlap, dy: overlap)
         let sharpMask = UIGraphicsImageRenderer(size: size, format: format).image { ctx in
             UIColor.white.setFill()

@@ -20,6 +20,12 @@ enum SDOps {
     /// (important on iPhone: a 64×64 latent has 4096 positions).
     static func attention(q: MLXArray, k: MLXArray, v: MLXArray, heads: Int,
                           mask: MLXArray? = nil, maxChunk: Int = 1024) -> MLXArray {
+        // Keep each chunk's score matrix (batch × heads × chunk × keys) to about 32 M
+        // values (~64 MB in fp16), so big images (hi-res fix) don't run out of memory.
+        let scoreBudget = 32 * 1024 * 1024
+        let perQuery = max(1, q.dim(0) * heads * k.dim(1))
+        let budgetChunk = max(64, scoreBudget / perQuery)
+        let maxChunk = min(maxChunk, budgetChunk)
         let b = q.dim(0), nq = q.dim(1), c = q.dim(2)
         let nk = k.dim(1)
         let d = c / heads
@@ -36,7 +42,11 @@ enum SDOps {
             var scores = matmul(chunk, kt)
             if let mask = mask { scores = scores + mask }
             let weights = MLX.softmax(scores, axis: -1)
-            outputs.append(matmul(weights, vh))
+            let out = matmul(weights, vh)
+            // With many chunks, finish each one before the next so only one score
+            // matrix is in memory at a time.
+            if chunks.count > 4 { eval(out) }
+            outputs.append(out)
         }
         let out = outputs.count == 1 ? outputs[0] : concatenated(outputs, axis: 2)
         return transposed(out, axes: [0, 2, 1, 3]).reshaped([b, nq, c])

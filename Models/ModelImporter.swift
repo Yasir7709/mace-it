@@ -94,9 +94,13 @@ enum ModelImporter {
                 break
             }
             _ = size
-            let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+            // Fingerprint of the original file, for the optional Civitai lookup.
+            progress?(1, "Fingerprinting the file…")
+            let fingerprint = Civitai.sha256(of: source)
+            var model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
                                       engine: .mlx, sizeBytes: AppPaths.sizeOfItem(at: dest),
                                       architecture: inpainting ? "SD 1.5 Inpainting" : "SD 1.5", importedAt: Date())
+            model.sha256 = fingerprint
             return .model(model)
 
         case .sd15LoRA:

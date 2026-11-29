@@ -154,6 +154,60 @@ extension MLXImage {
         return out
     }
 
+    /// Extend: shifts the generated image's colour and brightness so it matches the
+    /// original in the soft band where both meet (mask between 0.15 and 0.85).
+    static func matchSeamColours(_ generated: CGImage, original: [Float], mask: [Float],
+                                 width: Int, height: Int) -> CGImage? {
+        guard var gen = toFloats(generated, width: width, height: height),
+              original.count == gen.count, mask.count == width * height else { return nil }
+        var sum: [Double] = [0, 0, 0]
+        var n = 0
+        for i in 0..<(width * height) where mask[i] > 0.15 && mask[i] < 0.85 {
+            for k in 0..<3 { sum[k] += Double(original[i * 3 + k] - gen[i * 3 + k]) }
+            n += 1
+        }
+        guard n > 200 else { return nil }
+        // At most a 12 % shift, so a wrong guess can't ruin the picture.
+        let shift = sum.map { Float(max(-0.24, min(0.24, $0 / Double(n)))) }
+        for i in 0..<(width * height) {
+            for k in 0..<3 { gen[i * 3 + k] = max(-1, min(1, gen[i * 3 + k] + shift[k])) }
+        }
+        return toCGImage(pixels: gen, width: width, height: height)
+    }
+
+    /// Extend: 1 along the seam (where the soft mask changes from keep to new), widened
+    /// by one cell, at width × height (latent size). nil when there is no seam.
+    static func seamBand(mask: CGImage, width: Int, height: Int) -> [Float]? {
+        guard let m = maskValues(mask, width: width, height: height) else { return nil }
+        var band = m.map { ($0 > 0.08 && $0 < 0.92) ? Float(1) : Float(0) }
+        var grown = band
+        for y in 0..<height {
+            for x in 0..<width where band[y * width + x] == 0 {
+                var near = false
+                for dy in -1...1 {
+                    for dx in -1...1 {
+                        let yy = y + dy, xx = x + dx
+                        if yy >= 0, yy < height, xx >= 0, xx < width, band[yy * width + xx] > 0 { near = true }
+                    }
+                }
+                if near { grown[y * width + x] = 1 }
+            }
+        }
+        band = grown
+        return band.contains(1) ? band : nil
+    }
+
+    /// 0…1 values → a grey CGImage (white = 1).
+    static func grayImage(values: [Float], width: Int, height: Int) -> CGImage? {
+        guard values.count == width * height else { return nil }
+        var bytes = [UInt8](repeating: 255, count: width * height * 4)
+        for i in 0..<(width * height) {
+            let v = UInt8(max(0, min(255, (values[i] * 255).rounded())))
+            bytes[i * 4] = v; bytes[i * 4 + 1] = v; bytes[i * 4 + 2] = v
+        }
+        return makeImage(pixels: bytes, width: width, height: height)
+    }
+
     /// Pastes `generated` onto the original through a feathered mask, so only the painted
     /// area changes and its edges blend in naturally.
     static func composite(generated: CGImage, original: CGImage, mask: CGImage, feather: Double) -> CGImage? {

@@ -22,6 +22,14 @@ struct ImportedModel: Codable, Identifiable, Hashable {
     var recommended: RecommendedSettings? = nil
     /// Base family ("sd15", "sdxl", …) — used for LoRA compatibility.
     var family: String? = nil
+    /// SHA-256 of the original file (for the optional Civitai lookup), computed once.
+    var sha256: String? = nil
+
+    /// Anime-style models usually want CLIP skip 2 (used when nothing is saved).
+    var looksAnime: Bool {
+        let n = (name + " " + (customName ?? "")).lowercased()
+        return ["anime", "meina", "counterfeit", "anything", "mix"].contains { n.contains($0) }
+    }
 
     var familyValue: ModelFamily { ModelFamily(rawValue: family ?? "") ?? .sd15 }
 
@@ -269,6 +277,12 @@ final class ModelStore: ObservableObject {
         save()
     }
 
+    func setSHA256(_ id: UUID, _ hash: String) {
+        guard let index = models.firstIndex(where: { $0.id == id }) else { return }
+        models[index].sha256 = hash
+        save()
+    }
+
     func setRecommended(_ id: UUID, _ rec: RecommendedSettings?) {
         guard let index = models.firstIndex(where: { $0.id == id }) else { return }
         models[index].recommended = (rec?.isEmpty ?? true) ? nil : rec
@@ -424,7 +438,9 @@ final class ModelStore: ObservableObject {
         }.value
         switch result {
         case .success:
+            let fingerprint = await Task.detached(priority: .utility) { Civitai.sha256(of: source) }.value
             if let index = models.firstIndex(where: { $0.id == model.id }) {
+                models[index].sha256 = fingerprint
                 try? FileManager.default.removeItem(at: source) // the app's own copy only
                 models[index].relativePath = dest.lastPathComponent
                 models[index].sizeBytes = AppPaths.sizeOfItem(at: dest)

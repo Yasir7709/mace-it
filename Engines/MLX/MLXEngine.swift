@@ -88,6 +88,13 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         GPU.clearCache()
     }
 
+    /// Rough memory needed for a hi-res pass at this size (UNet activations with
+    /// guidance, bounded attention chunks, tiled VAE) plus a safety margin.
+    static func hiresMemoryNeeded(width: Int, height: Int) -> Double {
+        let scale = Double(width * height) / Double(512 * 512)
+        return 0.55e9 * scale + 0.6e9
+    }
+
     static func configureMemory() {
         // Keep MLX's buffer cache small so freed memory goes back to iOS quickly.
         GPU.set(cacheLimit: 256 * 1024 * 1024)
@@ -167,12 +174,13 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
 
             // 1) Prompt → text embeddings (text encoder freed right after).
             let tokenizer = try loadTokenizer()
-            let cond = tokenizer.encode(request.prompt)
-            let uncond = tokenizer.encode(request.negativePrompt)
-            if cond.truncated {
-                continuation.yield(.notice("Your prompt is longer than 77 tokens, so the end was cut off."))
-            }
-            let context = try encodeText(ids: uncond.ids + cond.ids, folder: folder, clipSkip: request.clipSkip,
+            // Long prompts: 75-token chunks (BREAK starts a new one), (word:1.2) weights.
+            var cond = PromptChunks.make(request.prompt, tokenizer: tokenizer)
+            var uncond = PromptChunks.make(request.negativePrompt, tokenizer: tokenizer)
+            let chunkCount = max(cond.ids.count, uncond.ids.count)
+            cond.pad(to: chunkCount)
+            uncond.pad(to: chunkCount)
+            let context = try encodeText(uncond: uncond, cond: cond, folder: folder, clipSkip: request.clipSkip,
                                          loras: request.loras, continuation: continuation)
             if isCancelled() { return }
 
@@ -224,7 +232,11 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             let doHires = request.hiresFix && latentMask == nil
             let hiresStrength = min(0.8, max(0.2, request.hiresStrength))
             let run2 = doHires ? GenerationSettings.stepsRun(steps: request.hiresSteps, strength: hiresStrength) : 0
-            let totalSteps = run1 + run2
+            // Extend: a light (30 %) second pass along the seam, plain UNets only.
+            let doSeam = request.isExtend && latentMask != nil && !isInpaintModel && count == 1
+            let seamStrength = 0.3
+            let run3 = doSeam ? GenerationSettings.stepsRun(steps: request.steps, strength: seamStrength) : 0
+            let totalSteps = run1 + run2 + run3
             continuation.yield(.progress(step: 0, total: totalSteps, preview: nil))
 
             // 4) First pass.
@@ -263,19 +275,31 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             }
             var image = decodeLatents(latents, vae: vae, tiled: request.tiledVAE || bigImage)
 
-            // 6) Hi-res fix: upscale 1.5×, then img2img at ~50 % with its own steps.
+            // 6) Hi-res fix: enlarge (1.5×, or 1.25× when memory is tight; longest side at
+            //    most 1024), then img2img at ~50 % with its own steps. Tiled VAE always.
             if doHires, let base = image {
-                let available = os_proc_available_memory()
-                if available > 0 && available < 1_200_000_000 {
-                    continuation.yield(.notice("Memory is too low for hi-res fix right now, so the normal-size image was kept."))
-                } else {
-                    if available > 0 && available < 2_500_000_000 {
-                        continuation.yield(.notice("Memory looks low; hi-res fix may fail. Try 512×512 if the app closes."))
+                // Free everything the first pass left in MLX's buffer cache.
+                GPU.clearCache()
+                var target: (Int, Int)? = nil
+                var usedFactor = 1.5
+                let available = Double(os_proc_available_memory())
+                for factor in [1.5, 1.25] {
+                    let size = GenerationSettings.hiresSize(width: width, height: height, factor: factor)
+                    guard size.0 > width || size.1 > height else { continue }
+                    if available <= 0 || MLXEngine.hiresMemoryNeeded(width: size.0, height: size.1) < available {
+                        target = size
+                        usedFactor = factor
+                        break
                     }
-                    let w2 = max(64, Int((Double(width) * 1.5 / 64).rounded()) * 64)
-                    let h2 = max(64, Int((Double(height) * 1.5 / 64).rounded()) * 64)
+                }
+                if let (w2, h2) = target {
+                    if usedFactor < 1.5 {
+                        continuation.yield(.notice("Memory is tight, so hi-res fix used 1.25× (\(w2)×\(h2))."))
+                    }
                     if let up = MLXImage.toFloats(base, width: w2, height: h2) {
                         let upLatents = VAETiler.encode(up, width: w2, height: h2, vae: vae)
+                        eval(upLatents)
+                        GPU.clearCache()
                         let noise2 = SD15Sampler.noise(shape: [1, h2 / 8, w2 / 8, SD15.latentChannels], seed: seed &+ 1).asType(.float16)
                         var extras2: MLXArray? = nil
                         if isInpaintModel {
@@ -291,8 +315,11 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                                         previewEvery: request.previewEvery, continuation: continuation)
                         else { return }
                         if isCancelled() { return }
+                        GPU.clearCache()
                         image = decodeLatents(latents2, vae: vae, tiled: true)
                     }
+                } else {
+                    continuation.yield(.notice("Not enough free memory for hi-res fix right now, so the normal-size image was kept."))
                 }
             } else if request.hiresFix && latentMask != nil {
                 continuation.yield(.notice("Hi-res fix is skipped for painted-area edits."))
@@ -304,9 +331,39 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             }
 
             // 7) Painted area: paste the result onto the original with soft edges.
-            if latentMask != nil, let mask = request.mask, let original = request.inputImage,
-               let merged = MLXImage.composite(generated: result, original: original, mask: mask, feather: 6) {
-                result = merged
+            if latentMask != nil, let mask = request.mask, let original = request.inputImage {
+                var generated = result
+                // Extend: match the new area's colour and brightness to the original at the seam.
+                if request.isExtend, let pm = pixelMask, let orig = originalPixels,
+                   let matched = MLXImage.matchSeamColours(generated, original: orig, mask: pm,
+                                                           width: width, height: height) {
+                    generated = matched
+                }
+                if let merged = MLXImage.composite(generated: generated, original: original, mask: mask, feather: 6) {
+                    result = merged
+                }
+                // Extend: redo only the band around the seam at low strength so it blends.
+                if doSeam, let seamValues = MLXImage.seamBand(mask: mask, width: lw, height: lh),
+                   let seamImage = MLXImage.grayImage(values: seamValues, width: lw, height: lh),
+                   let px = MLXImage.toFloats(result, width: width, height: height) {
+                    if isCancelled() { return }
+                    GPU.clearCache()
+                    let x0 = encodePixels(px, width: width, height: height, vae: vae, tiled: request.tiledVAE || bigImage)
+                    let seamMask = MLXArray(seamValues, [1, lh, lw, 1]).asType(.float16)
+                    let noise3 = SD15Sampler.noise(shape: [1, lh, lw, SD15.latentChannels], seed: seed &+ 2).asType(.float16)
+                    guard let latents3 = samplePass(unet: unet, context: context, extras: nil,
+                                                    sampler: request.sampler, steps: request.steps,
+                                                    strength: seamStrength, initLatents: x0, noise: noise3,
+                                                    seed: seed &+ 2, cfg: Float(request.cfgScale), mask: seamMask,
+                                                    stepOffset: run1 + run2, totalSteps: totalSteps,
+                                                    previewEvery: request.previewEvery, continuation: continuation)
+                    else { return }
+                    if isCancelled() { return }
+                    if let seamed = decodeLatents(latents3, vae: vae, tiled: request.tiledVAE || bigImage),
+                       let merged = MLXImage.composite(generated: seamed, original: result, mask: seamImage, feather: 8) {
+                        result = merged
+                    }
+                }
             }
             continuation.yield(.finished(result))
         } catch {
@@ -476,7 +533,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     /// Loads the text encoder (with text LoRAs merged), encodes [uncond, cond], frees it.
-    private func encodeText(ids: [Int32], folder: URL, clipSkip: Int,
+    private func encodeText(uncond: PromptChunks, cond: PromptChunks, folder: URL, clipSkip: Int,
                             loras: [LoRASelection],
                             continuation: AsyncStream<GenerationEvent>.Continuation) throws -> MLXArray {
         let url = folder.appendingPathComponent(SD15.textFile)
@@ -494,8 +551,28 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             try MLXEngine.loadWeights(into: encoder, from: url, what: "text encoder") { weights in
                 if !sets.isEmpty { textReports = SD15LoRA.merge(sets, into: &weights, part: .text) }
             }
-            let input = MLXArray(ids, [2, SD15.maxTokens])
-            context = encoder(input, clipSkip: clipSkip)
+            // One batch: all negative chunks, all prompt chunks, plus an empty chunk
+            // when weights are used (weights move each token away from "empty").
+            let n = cond.ids.count
+            let weighted = cond.hasWeights || uncond.hasWeights
+            var allIds: [Int32] = []
+            for chunk in uncond.ids + cond.ids { allIds.append(contentsOf: chunk) }
+            if weighted { allIds.append(contentsOf: PromptChunks.emptyChunk.0) }
+            let batch = 2 * n + (weighted ? 1 : 0)
+            let hidden = encoder(MLXArray(allIds, [batch, SD15.maxTokens]), clipSkip: clipSkip)
+            var parts = batch == 1 ? [hidden] : split(hidden, parts: batch, axis: 0)
+            if weighted {
+                let empty = parts[batch - 1]
+                let allWeights = uncond.weights + cond.weights
+                for k in 0..<(2 * n) where allWeights[k].contains(where: { abs($0 - 1) > 0.001 }) {
+                    let w = MLXArray(allWeights[k], [1, SD15.maxTokens, 1]).asType(parts[k].dtype)
+                    parts[k] = empty + (parts[k] - empty) * w
+                }
+            }
+            // Join the chunks along the token axis: [1, 77·n, 768] each.
+            let u = n == 1 ? parts[0] : concatenated(Array(parts[0..<n]), axis: 1)
+            let c = n == 1 ? parts[n] : concatenated(Array(parts[n..<(2 * n)]), axis: 1)
+            context = concatenated([u, c], axis: 0)
             eval(context)
         }
         GPU.clearCache()

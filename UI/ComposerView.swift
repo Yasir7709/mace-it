@@ -21,6 +21,11 @@ struct ComposerView: View {
         app.mode == .edit && app.attachedImage == nil
     }
 
+    /// Editing a photo with an empty box: an automatic prompt is used.
+    private var usesAutoPrompt: Bool {
+        app.mode == .edit && app.attachedImage != nil && !hasText
+    }
+
     var body: some View {
         VStack(spacing: 10) {
             QuickChips()
@@ -110,6 +115,27 @@ struct ComposerView: View {
                     if typedReturn { focused = false }
                 }
 
+            if usesAutoPrompt {
+                // Tap to put the automatic prompt in the box and change it.
+                Button {
+                    Haptics.light()
+                    app.prompt = app.autoPromptText
+                    focused = true
+                } label: {
+                    Text("Auto prompt: " + app.autoPromptText)
+                        .font(.system(size: 12))
+                        .foregroundStyle(Theme.textTertiary)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .padding(.horizontal, 6)
+                .accessibilityHint("Tap to edit the automatic prompt")
+                .transition(.opacity)
+            }
+
             HStack(spacing: 8) {
                 AttachMenu {
                     Image(systemName: "plus")
@@ -124,6 +150,15 @@ struct ComposerView: View {
                 modeMenu
 
                 Spacer(minLength: 0)
+
+                if models.activeEngine == .coreML, !app.prompt.isEmpty,
+                   let n = TokenCounter.shared.count(app.prompt) {
+                    // Core ML text encoders stop at 77 tokens: show how many are used.
+                    Text("\(n)/77")
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .foregroundStyle(n > 77 ? Color.orange : Theme.textTertiary)
+                        .accessibilityLabel(n > 77 ? "\(n) of 77 tokens, the end will be cut" : "\(n) of 77 tokens")
+                }
 
                 rightButton
             }
@@ -172,7 +207,7 @@ struct ComposerView: View {
             }
             .accessibilityLabel("Stop")
             .transition(.scale.combined(with: .opacity))
-        } else if hasText {
+        } else if hasText || usesAutoPrompt {
             CircleIconButton(systemName: "arrow.up", size: 42, filled: true) {
                 send()
             }
@@ -196,14 +231,17 @@ struct ComposerView: View {
             return
         }
         focused = false
-        generator.start(prompt: app.prompt,
+        let auto = usesAutoPrompt
+        generator.start(prompt: auto ? app.autoPromptText : app.prompt,
                         mode: app.mode,
                         inputImage: app.attachedImage,
                         mask: app.maskImage,
                         settings: settingsStore.settings,
                         model: models.selectedModel,
                         loras: models.enabledLoRAs,
-                        gallery: gallery)
+                        gallery: gallery,
+                        hiddenSuffix: auto ? AutoPrompt.continuation : nil,
+                        isExtend: app.extendOriginal != nil)
     }
 }
 
@@ -226,8 +264,8 @@ struct QuickChips: View {
                     modelMenu
                     modelStatus
                     loraChip
-                    imagesChip
-                    aspectChip
+                    ImagesChipView()
+                    AspectChipView()
                 }
                 .padding(.horizontal, 2)
                 .padding(.vertical, 6) // room for the soft shadow
@@ -575,6 +613,8 @@ struct AttachmentRow: View {
                     Label(app.maskImage == nil ? "Paint area" : (app.extendOriginal != nil ? "Repaint" : "Edit area"),
                           systemImage: "paintbrush.pointed")
                         .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 11)
                         .frame(height: 34)
                         .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
@@ -587,6 +627,8 @@ struct AttachmentRow: View {
                 } label: {
                     Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(.system(size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .fixedSize()
                         .padding(.horizontal, 11)
                         .frame(height: 34)
                         .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
@@ -604,6 +646,8 @@ struct AttachmentRow: View {
                     } label: {
                         Text(app.extendOriginal != nil ? "Undo extend" : "Remove area")
                             .font(.system(size: 12))
+                            .lineLimit(1)
+                            .fixedSize()
                             .foregroundStyle(Theme.textSecondary)
                             .frame(height: 34)
                     }
@@ -614,8 +658,8 @@ struct AttachmentRow: View {
             Text(!canPaint
                  ? "Describe the whole result you want, not the change. Paint area and Extend need an MLX model."
                  : (app.extendOriginal != nil
-                    ? "Describe the full scene, e.g. “full body photo of a woman standing in a room”."
-                    : "Describe the whole result you want, not the change."))
+                    ? "Leave the box empty for an automatic prompt, or describe the full scene."
+                    : "Describe the whole result you want, or leave it empty for an automatic prompt."))
                 .font(.system(size: 10))
                 .foregroundStyle(Color.white.opacity(0.55))
         }

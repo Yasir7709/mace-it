@@ -8,9 +8,11 @@ final class SettingsStore: ObservableObject {
         didSet {
             guard settings != oldValue else { return }
             // Changing a quality-related value by hand turns the level into "Custom".
-            if !suppressCustom, settings.qualityLevel != nil, settings.qualityLevel == oldValue.qualityLevel,
+            if !suppressCustom, settings.qualityLevel != nil || settings.presetName != nil,
+               settings.qualityLevel == oldValue.qualityLevel, settings.presetName == oldValue.presetName,
                GenerationSettings.qualityFieldsDiffer(settings, oldValue) {
                 settings.qualityLevel = nil // (does not re-run didSet; saved below)
+                settings.presetName = nil
             }
             save()
         }
@@ -24,6 +26,23 @@ final class SettingsStore: ObservableObject {
         suppressCustom = true
         settings = level.apply(to: settings, model: model)
         suppressCustom = false
+    }
+
+    /// Uses a model's saved recommended settings: through the quality level when one is
+    /// chosen, otherwise directly (steps, CFG, sampler, CLIP skip).
+    func applyRecommended(for model: ImportedModel) {
+        if let level = settings.qualityLevel {
+            applyQuality(level, model: model)
+            return
+        }
+        let rec = model.recommended
+        silently { s in
+            if let v = rec?.steps { s.steps = v }
+            if let v = rec?.cfg { s.cfgScale = v }
+            if let v = rec?.sampler, model.engine.supportedSamplers.contains(v) { s.sampler = v }
+            if let v = rec?.clipSkip { s.clipSkip = v } else if model.looksAnime { s.clipSkip = 2 }
+            s.clamp()
+        }
     }
 
     /// Changes made by the app (not the person) that must not switch to "Custom".

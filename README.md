@@ -204,7 +204,8 @@ created images (`Generated`), each with a `.json` file listing its settings.
 Settings › Advanced › **Hi-res fix**: makes the image at your size, enlarges it 1.5×,
 then runs a second pass at about 50 % strength with its own steps (e.g. 512×768 →
 768×1152). It uses tiled decoding to save memory, and warns or skips if memory is too
-low. It takes roughly twice as long.
+low. It takes roughly twice as long. The bigger side is capped at 1024 px; memory is
+freed first, and if there still isn't enough it uses 1.25× or skips the pass with a note.
 
 ### Extend picture (outpainting, MLX models)
 
@@ -212,11 +213,34 @@ low. It takes roughly twice as long.
 2. Choose directions (up / down / left / right / all around) and how much (25 %, 50 %,
    100 %), or pick a target shape (e.g. turn a square portrait into 2:3 to show more of
    the body) and where the original sits. The preview shows the bigger canvas.
-3. **Use this canvas**, then describe the full scene, e.g. “full body photo of a woman
-   standing in a room”, and send. Only the new area is painted; the original stays,
-   blended softly at its edge. **Undo extend** brings back your photo.
+3. **Use this canvas**, then send. Leave the box empty for an automatic prompt (shown in
+   small grey text; tap it to edit), or describe the full scene. Only the new area is
+   painted; the original stays, blended over ~56 px with matched colour and a light
+   second pass along the seam. **Undo extend** brings back your photo.
 4. Big canvases are made at a size the model handles (longest side 768) with tiled
    decoding. Core ML models can't extend.
+
+### Phase A additions
+
+- **Edit and Extend keep the photo's shape.** MLX works at longest side 768 (512 when
+  memory is low). Core ML models are fixed at 512×512, so the photo is fitted with padding
+  or cropped (Settings › Size › "Photos for Core ML"). The size chip shows "Photo · W×H".
+- **Empty prompt while editing**: the prompt of the gallery image is used, or what the
+  iPhone recognises in an outside photo. No negative prompt is added; only the words in
+  your own negative prompt box are used.
+- **Long prompts (MLX)**: no 77-token limit. Use `BREAK` to start a new part, and
+  `(word:1.2)`, `(word)` (= 1.1) or `[word]` (= 0.9) to weight words. Core ML models
+  show a live "used/77" counter that turns orange when the end will be cut.
+- **Recommended settings from Civitai** (Models › model card): the file's fingerprint is
+  looked up online once, then you review and **Apply & save**. Trigger words and the
+  suggested negative prompt are saved with insert buttons. Works offline afterwards.
+- **Presets** (Settings › Presets): save, apply, rename, update, duplicate and delete your
+  settings; link a preset to models so it applies when you pick them ("Auto-apply linked
+  presets", on by default).
+- **Menus**: frosted size and image-count menus; the viewer's "…" menu (and long-press on
+  any image) has Copy seed, Use for Edit, Extend, Show in Gallery and Delete. Info has
+  copy buttons next to the prompt and the seed.
+
 
 ### Safe mode
 

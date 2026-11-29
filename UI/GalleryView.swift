@@ -149,13 +149,7 @@ struct GalleryView: View {
                 }
             }
             .contextMenu {
-                if !selecting {
-                    Button(role: .destructive) {
-                        withAnimation(appSpring) { gallery.delete(item) }
-                    } label: {
-                        Label("Delete", systemImage: "trash")
-                    }
-                }
+                if !selecting { ImageContextMenuItems(item: item) }
             }
     }
 

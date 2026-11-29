@@ -168,7 +168,7 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                 continuation.yield(.failed("This model can't edit pictures because it has no VAEEncoder. Switch to Generate, or use a model that includes VAEEncoder.mlmodelc."))
                 return
             }
-            guard let fitted = CoreMLEngine.fit(input, width: info.width, height: info.height) else {
+            guard let fitted = CoreMLEngine.fit(input, width: info.width, height: info.height, pad: request.photoPad) else {
                 continuation.yield(.failed("Couldn't prepare the photo for editing."))
                 return
             }
@@ -254,14 +254,19 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     /// Aspect-fills the photo into exactly width × height (the model's only size).
-    static func fit(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+    /// pad = true: the whole photo fits inside, with dark bars; false: centre crop.
+    static func fit(_ image: CGImage, width: Int, height: Int, pad: Bool = false) -> CGImage? {
         let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
                                   bytesPerRow: width * 4, space: space,
                                   bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         let iw = CGFloat(image.width), ih = CGFloat(image.height)
-        let scale = max(CGFloat(width) / iw, CGFloat(height) / ih)
+        let scale = pad ? min(CGFloat(width) / iw, CGFloat(height) / ih) : max(CGFloat(width) / iw, CGFloat(height) / ih)
         let dw = iw * scale, dh = ih * scale
+        if pad {
+            ctx.setFillColor(CGColor(red: 0.06, green: 0.06, blue: 0.08, alpha: 1))
+            ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        }
         ctx.interpolationQuality = .high
         ctx.draw(image, in: CGRect(x: (CGFloat(width) - dw) / 2, y: (CGFloat(height) - dh) / 2, width: dw, height: dh))
         return ctx.makeImage()

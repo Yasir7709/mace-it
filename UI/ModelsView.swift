@@ -8,6 +8,7 @@ struct ModelsView: View {
 
     @EnvironmentObject private var models: ModelStore
     @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
 
     @State private var showImporter = false
@@ -124,6 +125,7 @@ struct ModelsView: View {
             RecommendedSheet(model: model)
                 .environmentObject(models)
                 .environmentObject(settingsStore)
+                .environmentObject(app)
                 .appSheetStyle(detents: [.medium, .large])
         }
         .overlay {

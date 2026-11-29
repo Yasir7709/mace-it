@@ -61,9 +61,9 @@ struct RootView: View {
                     app.maskImage = mask
                     app.maskStrokes = []
                     app.mode = .edit
+                    // The canvas's own shape is used while it is attached; your chosen
+                    // aspect ratio stays for normal images.
                     settingsStore.silently {
-                        $0.width = w
-                        $0.height = h
                         // New area starts from blurred edges: let it change almost fully.
                         $0.strength = 0.95
                     }
@@ -118,6 +118,18 @@ struct RootView: View {
                 }
             }
         }
+        .confirmationDialog("Delete this image?", isPresented: Binding(
+            get: { app.pendingDelete != nil },
+            set: { if !$0 { app.pendingDelete = nil } }
+        ), titleVisibility: .visible) {
+            Button("Delete", role: .destructive) {
+                if let item = app.pendingDelete {
+                    withAnimation(appSpring) { gallery.delete(item) }
+                }
+                app.pendingDelete = nil
+            }
+            Button("Cancel", role: .cancel) { app.pendingDelete = nil }
+        }
         .onChange(of: models.loraNote) { _, note in
             if let note = note {
                 app.showToast(note)
@@ -140,10 +152,7 @@ struct RootView: View {
         }
         .onChange(of: models.selectedModelID) { _, _ in
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
-            // Simple mode: adapt the chosen quality level to the new model type.
-            if let level = settingsStore.settings.qualityLevel {
-                settingsStore.applyQuality(level, model: models.selectedModel)
-            }
+            applySettingsForSelectedModel(announce: true)
             preloadSelectedModel()
         }
         .onChange(of: settingsStore.settings.keepModelInMemory) { _, keep in
@@ -167,6 +176,26 @@ struct RootView: View {
                 settingsStore.applyQuality(level, model: models.selectedModel)
             }
             preloadSelectedModel()
+        }
+    }
+
+    /// On a model switch: its linked preset (if auto-apply is on), otherwise its saved
+    /// recommended settings, otherwise the chosen quality level adapted to the model.
+    private func applySettingsForSelectedModel(announce: Bool) {
+        let model = models.selectedModel
+        if settingsStore.settings.autoApplyLinkedPresets,
+           let preset = PresetStore.shared.preset(forModel: model?.id) {
+            settingsStore.applyPreset(preset, models: models)
+            if announce { app.showToast("Applied preset: \(preset.name)") }
+            return
+        }
+        if let model = model, model.recommended != nil || model.looksAnime {
+            settingsStore.applyRecommended(for: model)
+            if announce, model.recommended != nil { app.showToast("Using \(model.displayName)'s recommended settings") }
+            return
+        }
+        if let level = settingsStore.settings.qualityLevel {
+            settingsStore.applyQuality(level, model: model)
         }
     }
 

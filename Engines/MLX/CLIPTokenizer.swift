@@ -50,7 +50,8 @@ final class CLIPTokenizer {
         regex = try NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
     }
 
-    func encode(_ text: String) -> Output {
+    /// Token ids of the text (no start/end tokens, no length limit).
+    func tokens(_ text: String) -> [Int] {
         let cleaned = text.lowercased()
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
@@ -68,6 +69,11 @@ final class CLIPTokenizer {
                 if let id = vocab[piece] { tokens.append(id) }
             }
         }
+        return tokens
+    }
+
+    func encode(_ text: String) -> Output {
+        var tokens = self.tokens(text)
         let room = SD15.maxTokens - 2
         let truncated = tokens.count > room
         if truncated { tokens = Array(tokens.prefix(room)) }
@@ -186,5 +192,29 @@ enum TokenizerLocator {
             }
         }
         return nil
+    }
+}
+
+/// Counts prompt tokens for the composer (Core ML models are limited to 77).
+@MainActor
+final class TokenCounter {
+    static let shared = TokenCounter()
+    private var tokenizer: CLIPTokenizer?
+    private var triedLoading = false
+    private var cache: (String, Int)?
+
+    /// Tokens including the start and end token, or nil if the tokenizer isn't available.
+    func count(_ text: String) -> Int? {
+        if let c = cache, c.0 == text { return c.1 }
+        if tokenizer == nil && !triedLoading {
+            triedLoading = true
+            if let files = TokenizerLocator.find() {
+                tokenizer = try? CLIPTokenizer(vocabURL: files.vocab, mergesURL: files.merges)
+            }
+        }
+        guard let t = tokenizer else { return nil }
+        let n = t.tokens(text).count + 2
+        cache = (text, n)
+        return n
     }
 }

@@ -240,7 +240,13 @@ struct SimpleSettings: View {
                 Text("Quality").font(Theme.body)
                 InfoPopoverButton(topic: .quality)
                 Spacer()
-                if s.qualityLevel == nil {
+                if let preset = s.presetName {
+                    Text(preset)
+                        .font(.system(size: 11, weight: .bold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Theme.accentGradient).opacity(0.7))
+                } else if s.qualityLevel == nil {
                     Text("Custom")
                         .font(.system(size: 11, weight: .bold))
                         .padding(.horizontal, 8).padding(.vertical, 3)
@@ -312,6 +318,7 @@ struct AdvancedSettings: View {
     @State private var openImage = false
     @State private var openQuality = false
     @State private var openPerformance = false
+    @State private var openPresets = false
     @State private var openStorage = false
     @State private var openAbout = false
 
@@ -392,7 +399,17 @@ struct AdvancedSettings: View {
         }
 
         CollapsibleSection(title: "Image", systemImage: "aspectratio", open: $openImage) {
-            CompactRow(title: "Size", topic: .size) { sizeControl }
+            CompactRow(title: "Size", topic: .size) { AspectChipView() }
+            if models.activeEngine == .coreML {
+                CompactRow(title: "Photos for Core ML", topic: .size) {
+                    Picker("Photos for Core ML", selection: $settingsStore.settings.coreMLPhotoPad) {
+                        Text("Fit").tag(true)
+                        Text("Crop").tag(false)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 120)
+                }
+            }
             CompactRow(title: "Images", topic: .imageCount) {
                 Text("\(s.batchSize) · set with the Images chip").font(Theme.caption).foregroundStyle(Theme.textSecondary)
             }
@@ -437,6 +454,10 @@ struct AdvancedSettings: View {
                 Text("CLIP skip, hi-res fix, Paint area and Extend need an MLX model.")
                     .font(Theme.caption).foregroundStyle(Theme.textTertiary)
             }
+        }
+
+        CollapsibleSection(title: "Presets", systemImage: "bookmark", open: $openPresets) {
+            PresetsSection()
         }
 
         CollapsibleSection(title: "Performance", systemImage: "speedometer", open: $openPerformance) {

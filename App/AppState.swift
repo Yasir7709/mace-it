@@ -28,6 +28,12 @@ final class AppState: ObservableObject {
     @Published var showMaskEditor: Bool = false
     @Published var showLoRASheet: Bool = false
     @Published var showExtendEditor: Bool = false
+    /// Prompt of the gallery image being edited (used for the automatic prompt).
+    @Published var attachedSourcePrompt: String?
+    /// What Apple Vision sees in the attached photo (for the automatic prompt).
+    @Published var autoPromptLabels: [String] = []
+    /// Image waiting for delete confirmation (from a long-press menu).
+    @Published var pendingDelete: GalleryItem?
     /// The photo before Extend made the canvas bigger (to undo it). nil = not extended.
     @Published var extendOriginal: UIImage?
     /// Brush strokes of the current mask (so it can be edited again).
@@ -48,6 +54,7 @@ final class AppState: ObservableObject {
         let normalized = image.normalizedForGeneration(maxSide: 1024)
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             attachedImage = normalized
+            attachedSourcePrompt = nil
             maskImage = nil
             attachmentID = UUID()
             maskStrokes = []
@@ -55,6 +62,18 @@ final class AppState: ObservableObject {
             mode = .edit
             tab = .imagine
         }
+        autoPromptLabels = []
+        let id = attachmentID
+        Task { [weak self] in
+            let labels = await AutoPrompt.labels(for: normalized)
+            guard let self = self, self.attachmentID == id else { return }
+            self.autoPromptLabels = labels
+        }
+    }
+
+    /// The prompt used when the box is empty while editing a photo.
+    var autoPromptText: String {
+        AutoPrompt.visible(sourcePrompt: attachedSourcePrompt, labels: autoPromptLabels)
     }
 
     func removeAttachment() {

@@ -1,4 +1,6 @@
 import Foundation
+import CoreGraphics
+import os
 import SwiftUI
 
 /// Image sizes offered in the settings sheet.
@@ -82,12 +84,18 @@ struct GenerationSettings: Codable, Equatable {
     var coreMLCompute: CoreMLCompute = .neuralEngine
     /// Live preview every N steps; 0 = off.
     var previewEvery: Int = 3
+    /// Core ML (fixed size) edits: true = fit the whole photo with padding, false = centre crop.
+    var coreMLPhotoPad: Bool = true
     /// Safe mode: tries to prevent nude or explicit images (off by default).
     var safeMode: Bool = false
     /// Make several images in ONE batch instead of one by one (more memory).
     var parallelBatch: Bool = false
     /// Settings screen: Simple (quality levels) or Advanced (everything).
     var simpleMode: Bool = true
+    /// Name of the preset that was applied last (shown instead of "Custom").
+    var presetName: String? = nil
+    /// Switching to a model applies the preset linked to it.
+    var autoApplyLinkedPresets: Bool = true
     /// Chosen quality level; nil = "Custom" (changed by hand).
     var qualityLevel: QualityLevel? = .medium
 
@@ -121,8 +129,11 @@ struct GenerationSettings: Codable, Equatable {
         previewEvery = (try? c.decode(Int.self, forKey: .previewEvery)) ?? defaults.previewEvery
         parallelBatch = (try? c.decode(Bool.self, forKey: .parallelBatch)) ?? defaults.parallelBatch
         safeMode = (try? c.decode(Bool.self, forKey: .safeMode)) ?? defaults.safeMode
+        coreMLPhotoPad = (try? c.decode(Bool.self, forKey: .coreMLPhotoPad)) ?? defaults.coreMLPhotoPad
         simpleMode = (try? c.decode(Bool.self, forKey: .simpleMode)) ?? defaults.simpleMode
         qualityLevel = (try? c.decode(QualityLevel?.self, forKey: .qualityLevel)) ?? nil
+        presetName = (try? c.decode(String?.self, forKey: .presetName)) ?? nil
+        autoApplyLinkedPresets = (try? c.decode(Bool.self, forKey: .autoApplyLinkedPresets)) ?? defaults.autoApplyLinkedPresets
         settingsVersion = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 1
     }
 
@@ -131,11 +142,20 @@ struct GenerationSettings: Codable, Equatable {
         return a.steps != b.steps || a.cfgScale != b.cfgScale || a.sampler != b.sampler
             || a.hiresFix != b.hiresFix || a.hiresSteps != b.hiresSteps
             || a.hiresStrength != b.hiresStrength || a.clipSkip != b.clipSkip
+            || a.negativePrompt != b.negativePrompt
     }
 
     /// Edit Picture runs Steps × Strength denoising steps (rounded, at least 1).
     static func stepsRun(steps: Int, strength: Double) -> Int {
         return max(1, Int((Double(steps) * min(1, max(0, strength))).rounded()))
+    }
+
+    /// Hi-res fix size: factor × size, longest side at most 1024, multiples of 64.
+    static func hiresSize(width: Int, height: Int, factor: Double = 1.5) -> (Int, Int) {
+        let s = min(factor, 1024.0 / Double(max(width, height)))
+        let w = max(64, Int((Double(width) * s / 64).rounded(.down)) * 64)
+        let h = max(64, Int((Double(height) * s / 64).rounded(.down)) * 64)
+        return (w, h)
     }
 
     /// Default strength for Edit Picture, and when a painted mask is used.
@@ -187,5 +207,26 @@ enum PreviewFrequency {
         case 1: return "Every step"
         default: return "Every \(every) steps"
         }
+    }
+}
+
+/// Size used for Edit Picture / Extend: the photo's own shape instead of the aspect chip.
+enum EditSizing {
+    /// MLX / Preview: longest side 768 (512 when memory is low), multiples of 64.
+    /// Core ML: the model's fixed size (the photo is padded or cropped to fit).
+    static func size(forPhoto photo: CGSize, model: ImportedModel?, lowMemory: Bool) -> (Int, Int) {
+        if let locked = model?.lockedSize { return (locked.width, locked.height) }
+        let w = max(1, photo.width), h = max(1, photo.height)
+        let longest = lowMemory ? 512.0 : 768.0
+        let scale = longest / Double(max(w, h))
+        let sw = max(256, Int((Double(w) * scale / 64).rounded()) * 64)
+        let sh = max(256, Int((Double(h) * scale / 64).rounded()) * 64)
+        return (sw, sh)
+    }
+
+    /// True when the app has little memory left (then edits use 512 instead of 768).
+    static var lowMemory: Bool {
+        let available = os_proc_available_memory()
+        return available > 0 && available < 2_500_000_000
     }
 }

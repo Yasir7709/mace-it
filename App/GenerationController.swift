@@ -55,10 +55,14 @@ final class GenerationController: ObservableObject {
                settings: GenerationSettings,
                model: ImportedModel?,
                loras: [ImportedLoRA],
-               gallery: GalleryStore) {
+               gallery: GalleryStore,
+               hiddenSuffix: String? = nil,
+               isExtend: Bool = false) {
         guard !isGenerating else { return }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
+        // Automatic prompts get extra wording for the engine only (never shown or saved).
+        let engineText = hiddenSuffix.map { text + ", " + $0 } ?? text
 
         var s = settings
         s.clamp()
@@ -81,6 +85,18 @@ final class GenerationController: ObservableObject {
         }
         let baseSeed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         let input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
+        // Edit Picture / Extend use the photo's own shape, not the aspect-ratio chip.
+        if let photo = inputImage, mode == .edit {
+            let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+            let size = EditSizing.size(forPhoto: px, model: model, lowMemory: EditSizing.lowMemory)
+            s.width = size.0
+            s.height = size.1
+            if kind == .coreML, abs(px.width / max(1, px.height) - 1) > 0.02 {
+                notice = s.coreMLPhotoPad
+                    ? "Core ML models work at \(size.0)×\(size.1), so your photo was fitted with padding."
+                    : "Core ML models work at \(size.0)×\(size.1), so your photo was cropped to fit."
+            }
+        }
         // Painted area and hi-res fix are MLX features.
         let maskImage: CGImage? = (kind == .mlx && input != nil) ? mask?.cgImage : nil
         if mask != nil && input != nil && kind == .coreML {
@@ -118,7 +134,7 @@ final class GenerationController: ObservableObject {
 
         runTask = Task { [weak self] in
             guard let self = self else { return }
-            await self.run(text: text, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
+            await self.run(text: text, engineText: engineText, isExtend: isExtend && kind == .mlx, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
                            descriptor: descriptor, modelName: modelName,
                            modelKey: model?.id.uuidString ?? "preview",
                            loras: loraSelections, gallery: gallery)
@@ -143,7 +159,7 @@ final class GenerationController: ObservableObject {
         return fresh
     }
 
-    private func run(text: String, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
+    private func run(text: String, engineText: String, isExtend: Bool, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
                      kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String, modelKey: String,
                      loras: [LoRASelection], gallery: GalleryStore) async {
         let engine = obtainEngine(kind: kind, modelPath: descriptor?.url.path)
@@ -197,7 +213,7 @@ final class GenerationController: ObservableObject {
             var loraReports: [String: (Int, Int)] = [:]
 
             let request = GenerationRequest(
-                prompt: text,
+                prompt: engineText,
                 // Safe mode adds its terms here only (never shown in the prompt box).
                 negativePrompt: s.safeMode ? SafeMode.negativePrompt(adding: s.negativePrompt) : s.negativePrompt,
                 width: s.width,
@@ -217,7 +233,9 @@ final class GenerationController: ObservableObject {
                 hiresSteps: s.hiresSteps,
                 hiresStrength: s.hiresStrength,
                 batchCount: group.count,
-                safeMode: s.safeMode
+                photoPad: s.coreMLPhotoPad,
+                safeMode: s.safeMode,
+                isExtend: isExtend && mask != nil
             )
 
             var finished: [CGImage] = []

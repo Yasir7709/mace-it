@@ -2,7 +2,7 @@ import Foundation
 
 /// Plain-language explanations shown by the ⓘ buttons in Settings.
 enum SettingTopic: String, Identifiable, CaseIterable {
-    case quality, recommended, safeMode
+    case quality, recommended, safeMode, presets
     case steps, cfg, sampler, seed, size, imageCount, strength, inpaintStrength
     case negativePrompt, clipSkip, tiledVAE, hiresFix, hiresSteps, hiresStrength
     case livePreview, parallel, keepInMemory, computeUnits, preferCoreML, loraWeight
@@ -14,6 +14,7 @@ enum SettingTopic: String, Identifiable, CaseIterable {
         case .quality: return "Quality"
         case .recommended: return "Recommended settings"
         case .safeMode: return "Safe mode"
+        case .presets: return "Presets"
         case .steps: return "Steps"
         case .cfg: return "CFG scale"
         case .sampler: return "Sampler"
@@ -43,6 +44,8 @@ enum SettingTopic: String, Identifiable, CaseIterable {
             return "One simple choice that sets steps, sampler, CFG and (for MLX models) hi-res fix for you. Higher = more detail but slower. The time shown is measured on this phone with the selected model; it says “~?” until you've made an image."
         case .recommended:
             return "Many models on Civitai list the settings they work best with (CFG, sampler, CLIP skip, steps). Save them here and the quality levels start from those values for this model."
+        case .presets:
+            return "Save your favourite settings (steps, CFG, sampler, size, CLIP skip, hi-res, negative prompt, LoRAs, Safe mode) under a name. Link a preset to models and it is applied automatically when you switch to them."
         case .safeMode:
             return "Tries to prevent nude or explicit images. It quietly adds words like “nude, explicit” to what the AI should avoid, uses a model's own safety checker when it has one, and blurs any image the phone's on-device check flags. Off by default; when off, nothing is filtered."
         case .steps:

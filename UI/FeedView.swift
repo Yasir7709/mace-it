@@ -63,13 +63,17 @@ struct MasonryGrid: View {
             // Two equal columns, even when one is empty.
             LazyVStack(spacing: 8) {
                 ForEach(cols.0) { item in
-                    FeedCard(item: item).onTapGesture { onTap(item) }
+                    FeedCard(item: item)
+                        .onTapGesture { onTap(item) }
+                        .contextMenu { ImageContextMenuItems(item: item) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .top)
             LazyVStack(spacing: 8) {
                 ForEach(cols.1) { item in
-                    FeedCard(item: item).onTapGesture { onTap(item) }
+                    FeedCard(item: item)
+                        .onTapGesture { onTap(item) }
+                        .contextMenu { ImageContextMenuItems(item: item) }
                 }
             }
             .frame(maxWidth: .infinity, alignment: .top)

@@ -94,14 +94,18 @@ struct ImageViewer: View {
                     .foregroundStyle(Color.white.opacity(0.7))
             }
             Spacer()
-            Menu {
-                Button(role: .destructive) {
-                    confirmDelete = true
-                } label: {
-                    Label("Delete", systemImage: "trash")
-                }
-            } label: {
-                CircleIconLabel(systemName: "ellipsis")
+            if let item = current {
+                ViewerMoreMenu(item: item,
+                               onUseForEdit: { edit(item) },
+                               onExtend: {
+                                   dismiss()
+                                   ImageActions.extend(item, app: app)
+                               },
+                               onShowInGallery: {
+                                   dismiss()
+                                   ImageActions.showInGallery(app: app)
+                               },
+                               onDelete: { confirmDelete = true })
             }
         }
         .padding(.horizontal, 16)
@@ -109,11 +113,12 @@ struct ImageViewer: View {
     }
 
     private func bottomBar(_ item: GalleryItem) -> some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 10) {
+            // Prompt with a copy button (long-press the text to copy too).
             HStack(alignment: .top, spacing: 8) {
                 Text(item.metadata.prompt)
                     .font(.system(size: 14))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(Theme.textPrimary)
                     .lineLimit(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .contentShape(Rectangle())
@@ -122,40 +127,60 @@ struct ImageViewer: View {
                     copyPrompt(item.metadata.prompt)
                 } label: {
                     Image(systemName: copied ? "checkmark" : "doc.on.doc")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundStyle(copied ? Theme.accent : Color.white.opacity(0.8))
-                        .frame(width: 34, height: 34)
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(copied ? Theme.accent : Theme.textSecondary)
+                        .frame(width: 30, height: 30)
                         .background(Circle().fill(Theme.fillStrong))
                         .contentTransition(.symbolEffect(.replace))
                 }
                 .buttonStyle(PressableStyle())
                 .accessibilityLabel("Copy prompt")
             }
-            .padding(.horizontal, 4)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: Theme.radius, style: .continuous))
 
+            // Actions: one frosted pill, evenly spaced, same icon size and weight.
             HStack(spacing: 0) {
-                actionButton("Save", systemImage: saving ? "hourglass" : "arrow.down.to.line") {
-                    save(item)
-                }
+                barButton("Save", saving ? "hourglass" : "square.and.arrow.down") { save(item) }
                 ShareLink(item: item.imageURL) {
-                    actionLabel("Share", systemImage: "square.and.arrow.up")
+                    barLabel("Share", "square.and.arrow.up")
                 }
-                .buttonStyle(PressableStyle())
-                actionButton("Remix", systemImage: "arrow.triangle.2.circlepath") {
-                    remix(item)
-                }
-                actionButton("Edit", systemImage: "wand.and.rays") {
-                    edit(item)
-                }
-                actionButton("Info", systemImage: "info.circle") {
-                    showMetadata = true
-                }
+                .buttonStyle(BarButtonStyle())
+                barButton("Remix", "arrow.triangle.2.circlepath") { remix(item) }
+                barButton("Edit", "wand.and.rays") { edit(item) }
+                barButton("Info", "info.circle") { showMetadata = true }
             }
+            .padding(.vertical, 6)
+            .background(.ultraThinMaterial, in: Capsule())
+            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
         }
-        .padding(14)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
-        .padding(.horizontal, 12)
+        .padding(.horizontal, 14)
         .padding(.bottom, 8)
+    }
+
+    private func barButton(_ title: String, _ systemImage: String, action: @escaping () -> Void) -> some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            barLabel(title, systemImage)
+        }
+        .buttonStyle(BarButtonStyle())
+    }
+
+    private func barLabel(_ title: String, _ systemImage: String) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: systemImage)
+                .font(.system(size: 18, weight: .regular))
+                .frame(height: 22)
+            Text(title)
+                .font(.system(size: 10, weight: .medium))
+                .lineLimit(1)
+        }
+        .foregroundStyle(Theme.textPrimary)
+        .frame(maxWidth: .infinity, minHeight: 50)
+        .contentShape(Rectangle())
     }
 
     /// The blurred copy, or the original when revealed (Safe mode off only).
@@ -238,6 +263,7 @@ struct ImageViewer: View {
     private func edit(_ item: GalleryItem) {
         if let image = UIImage(contentsOfFile: item.imageURL.path) {
             app.attach(image)
+            app.attachedSourcePrompt = item.metadata.prompt
             app.prompt = ""
             dismiss()
             app.focusRequest += 1
@@ -413,7 +439,11 @@ struct MetadataSheet: View {
             SheetHeader(title: "Info") { dismiss() }
             List {
                 Section("Prompt") {
-                    Text(m.prompt).textSelection(.enabled)
+                    HStack(alignment: .top, spacing: 8) {
+                        Text(m.prompt).textSelection(.enabled)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        CopyIconButton(text: m.prompt, label: "Copy prompt")
+                    }
                     if !m.negativePrompt.isEmpty {
                         LabeledContent("Negative", value: m.negativePrompt)
                     }
@@ -438,7 +468,12 @@ struct MetadataSheet: View {
                     }
                     LabeledContent("CFG scale", value: GenerationController.format(m.cfgScale))
                     LabeledContent("Sampler", value: m.sampler.displayName)
-                    LabeledContent("Seed", value: String(m.seed))
+                    HStack {
+                        Text("Seed")
+                        Spacer()
+                        Text(String(m.seed)).foregroundStyle(.secondary).monospacedDigit()
+                        CopyIconButton(text: String(m.seed), label: "Copy seed")
+                    }
                     if let strength = m.strength {
                         LabeledContent("Strength", value: "\(Int((strength * 100).rounded()))%")
                     }
@@ -474,20 +509,6 @@ struct MetadataSheet: View {
                         ForEach(m.loras, id: \.self) { lora in
                             LabeledContent(lora.name, value: loraDetail(lora))
                         }
-                    }
-                }
-                Section {
-                    Button {
-                        UIPasteboard.general.string = m.prompt
-                        app.showToast("Prompt copied")
-                    } label: {
-                        Label("Copy prompt", systemImage: "doc.on.doc")
-                    }
-                    Button {
-                        UIPasteboard.general.string = String(m.seed)
-                        app.showToast("Seed copied")
-                    } label: {
-                        Label("Copy seed", systemImage: "number")
                     }
                 }
             }
