@@ -121,12 +121,23 @@ struct ModelsView: View {
         .overlay {
             if models.isImporting {
                 VStack(spacing: 12) {
-                    ProgressView().tint(.white)
+                    if let fraction = models.importProgress {
+                        ProgressView(value: fraction)
+                            .tint(.white)
+                            .frame(width: 200)
+                        Text("\(Int((fraction * 100).rounded()))%")
+                            .font(.footnote.monospacedDigit())
+                            .foregroundStyle(.white)
+                    } else {
+                        ProgressView().tint(.white)
+                    }
                     Text(models.importStatus)
                         .font(.footnote)
                         .multilineTextAlignment(.center)
                         .foregroundStyle(.white)
-                    Text("Big models can take a minute to copy.")
+                    Text(models.importProgress == nil
+                         ? "Big models can take a minute to copy."
+                         : "Converting for MLX happens once. Keep the app open (about 1–3 minutes).")
                         .font(.caption)
                         .foregroundStyle(Color.white.opacity(0.6))
                 }
@@ -206,6 +217,7 @@ struct EmptyRow: View {
 struct ModelCard: View {
     let model: ImportedModel
     let selected: Bool
+    @EnvironmentObject private var models: ModelStore
 
     var body: some View {
         HStack(spacing: 12) {
@@ -240,6 +252,26 @@ struct ModelCard: View {
                          : "\(locked.width)×\(locked.height) only · no Edit Picture (no VAEEncoder)")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                }
+                if model.engine == .mlx {
+                    if model.needsConversion {
+                        Button {
+                            Task { await models.convert(model) }
+                        } label: {
+                            Label("Convert for MLX", systemImage: "arrow.triangle.2.circlepath")
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        .buttonStyle(.bordered)
+                        .tint(.white)
+                        .disabled(models.isImporting)
+                        Text("Imported before Phase 3: convert once to use it.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    } else {
+                        Text("Any size (multiples of 64) · Edit Picture supported")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
             Spacer()

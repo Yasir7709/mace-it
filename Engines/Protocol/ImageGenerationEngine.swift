@@ -83,6 +83,8 @@ enum GenerationEvent {
     case progress(step: Int, total: Int, preview: CGImage?)
     case finished(CGImage)
     case failed(String)
+    /// A short message for the person (e.g. "prompt was cut at 77 tokens").
+    case notice(String)
 }
 
 /// Description of the model an engine should load.

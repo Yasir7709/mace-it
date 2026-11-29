@@ -37,6 +37,27 @@ jobs:
           fi
           xcodebuild -version
 
+      - name: Metal toolchain (needed by MLX on Xcode 26 and newer)
+        run: |
+          # Xcode 26+ ships the Metal compiler as a separate download. Older Xcode
+          # versions have it built in, so a failure here is harmless.
+          xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already included"
+
+      - name: Bundle the CLIP tokenizer (vocab.json + merges.txt)
+        run: |
+          # MLX models (single .safetensors files) don't include a tokenizer, so the
+          # standard CLIP ViT-L/14 one is downloaded here and built into the app.
+          # If you commit these two files yourself, the download is skipped.
+          mkdir -p App/Resources/Tokenizer
+          cd App/Resources/Tokenizer
+          for f in vocab.json merges.txt; do
+            if [ ! -s "$f" ]; then
+              curl -fL --retry 3 -o "$f" "https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/$f" \
+                || { rm -f "$f"; echo "::warning::Could not download $f. The app will use the tokenizer of an imported Core ML model instead."; }
+            fi
+          done
+          ls -la
+
       - name: Install XcodeGen
         run: brew install xcodegen
 
@@ -56,6 +77,7 @@ jobs:
           xcodebuild -resolvePackageDependencies \
             -project "${APP_NAME}.xcodeproj" \
             -scheme "${SCHEME}" \
+            -skipPackagePluginValidation -skipMacroValidation \
             -clonedSourcePackagesDirPath SourcePackages
 
       - name: Build (Release, unsigned)
@@ -68,6 +90,7 @@ jobs:
             -destination 'generic/platform=iOS' \
             -derivedDataPath DerivedData \
             -clonedSourcePackagesDirPath SourcePackages \
+            -skipPackagePluginValidation -skipMacroValidation \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \

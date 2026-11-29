@@ -24,7 +24,12 @@ packages:
   StableDiffusion:
     url: https://github.com/apple/ml-stable-diffusion.git
     from: "1.0.0"
-  # Phase 3 will add: https://github.com/ml-explore/mlx-swift (+ mlx-swift-examples)
+  # MLX Swift (Phase 3): runs single-file SD 1.5 .safetensors models on the GPU.
+  # The Stable Diffusion model code lives in Engines/MLX (adapted for SD 1.5), so
+  # mlx-swift-examples is NOT a dependency.
+  MLXSwift:
+    url: https://github.com/ml-explore/mlx-swift.git
+    from: "0.21.0"
 
 targets:
   Lumina:
@@ -45,6 +50,12 @@ targets:
       - package: ZIPFoundation
       - package: StableDiffusion
         product: StableDiffusion
+      - package: MLXSwift
+        product: MLX
+      - package: MLXSwift
+        product: MLXNN
+      - package: MLXSwift
+        product: MLXRandom
     settings:
       base:
         PRODUCT_NAME: Lumina

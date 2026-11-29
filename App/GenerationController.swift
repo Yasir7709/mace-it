@@ -27,6 +27,8 @@ final class GenerationController: ObservableObject {
     @Published private(set) var activeHeight: Int = 512
     @Published private(set) var statusText: String = ""
     @Published var errorMessage: String?
+    /// Short messages for a toast (e.g. the prompt was cut at 77 tokens).
+    @Published var notice: String?
     /// Background loading state of the selected model (shown next to the model chip).
     @Published private(set) var modelState: ModelLoadState = .idle
 
@@ -65,6 +67,10 @@ final class GenerationController: ObservableObject {
             s.width = locked.width
             s.height = locked.height
         }
+        if let model = model, model.needsConversion {
+            errorMessage = "“\(model.displayName)” needs to be converted for MLX once. Open Models and tap “Convert for MLX”."
+            return
+        }
         if mode == .edit, let model = model, !model.canEditPictures {
             errorMessage = "“\(model.displayName)” can't edit pictures because it has no VAEEncoder. Switch to Generate, or pick a model that includes VAEEncoder.mlmodelc."
             return
@@ -85,7 +91,7 @@ final class GenerationController: ObservableObject {
         activeWidth = s.width
         activeHeight = s.height
         activeInfo = "\(modelName) · \(s.steps) steps · CFG \(GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
-        statusText = kind == .coreML ? preparingText(kind: kind, modelPath: model?.url.path) : "Loading model…"
+        statusText = kind == .preview ? "Loading model…" : preparingText(kind: kind, modelPath: model?.url.path)
         errorMessage = nil
         isGenerating = true
 
@@ -124,7 +130,7 @@ final class GenerationController: ObservableObject {
         // If the model is already in memory (kept, or preloaded in the background)
         // this returns almost instantly; otherwise it waits for the load.
         let loadStarted = Date()
-        if kind == .coreML { modelState = .loading(modelName) }
+        if kind != .preview { modelState = .loading(modelName) }
         do {
             try await engine.load(model: descriptor)
         } catch {
@@ -134,8 +140,9 @@ final class GenerationController: ObservableObject {
             return
         }
         var loadSeconds: Double = Date().timeIntervalSince(loadStarted)
-        if kind == .coreML { modelState = .ready }
+        if kind != .preview { modelState = .ready }
         if let d = descriptor, kind == .coreML { preloadedKey = CoreMLEngine.loadKey(d) }
+        if let d = descriptor, kind == .mlx { preloadedKey = CoreMLEngine.loadKey(d) }
 
         let count = jobs.count
         for i in 0..<count {
@@ -192,6 +199,8 @@ final class GenerationController: ObservableObject {
                     finishedAt = Date()
                 case .failed(let message):
                     failure = message
+                case .notice(let message):
+                    notice = message
                 }
             }
 
@@ -257,7 +266,7 @@ final class GenerationController: ObservableObject {
 
     /// Text shown on the card until the first step arrives.
     private func preparingText(kind: EngineKind, modelPath: String?) -> String {
-        guard kind == .coreML else { return "Starting…" }
+        guard kind != .preview else { return "Starting…" }
         if let path = modelPath, warmedModels.contains(path) {
             return "Preparing model…"
         }
@@ -300,7 +309,7 @@ final class GenerationController: ObservableObject {
     /// in memory" is on), so the first image doesn't wait for it. Safe to call often:
     /// it does nothing if that exact model + configuration is already loaded.
     func preload(model: ImportedModel?, settings: GenerationSettings) {
-        guard let model = model, model.engine == .coreML else {
+        guard let model = model, model.engine == .coreML || (model.engine == .mlx && model.isConvertedMLX) else {
             if case .loading = modelState {} else { modelState = .idle }
             return
         }
@@ -335,7 +344,7 @@ final class GenerationController: ObservableObject {
     static func computeDescription(kind: EngineKind, settings: GenerationSettings) -> String {
         switch kind {
         case .coreML: return settings.coreMLCompute.displayName
-        case .mlx: return "Preview painter (MLX arrives in Phase 3)"
+        case .mlx: return "GPU (MLX)"
         case .preview: return "CPU (preview painter)"
         }
     }

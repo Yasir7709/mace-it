@@ -1,0 +1,3 @@
+The GitHub build downloads the CLIP ViT-L/14 tokenizer here:
+  vocab.json and merges.txt from https://huggingface.co/openai/clip-vit-large-patch14
+They are used by MLX (.safetensors) models. You can also commit the two files yourself.

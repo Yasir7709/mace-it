@@ -3,9 +3,9 @@
 Lumina is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 models
 that run **100% on the phone**. Nothing is uploaded anywhere.
 
-> **Current version: Phase 2.** Real on-device generation works with **Core ML**
-> models (text-to-image and Edit Picture). Single-file `.safetensors` (MLX) models
-> can be imported but still make placeholder images until Phase 3. The built-in
+> **Current version: Phase 3.** Real on-device generation works with **Core ML**
+> models and with single-file SD 1.5 **`.safetensors`** checkpoints (run with MLX on
+> the GPU): text-to-image and Edit Picture. LoRAs come in Phase 4. The built-in
 > **Preview** engine (test images, no model) is still there for testing.
 
 You don't need a Mac. GitHub builds the app for you in the cloud, and you install it
@@ -78,7 +78,25 @@ Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
   type *Checkpoint* (for models) or *LoRA*. Download the **.safetensors** version
   ("pruned fp16" files of ~2 GB are best for phones).
 - **Hugging Face** — <https://huggingface.co>. Search for "stable diffusion 1.5".
-  Download single-file `.safetensors` checkpoints (for MLX, Phase 3).
+  Download single-file `.safetensors` checkpoints (they run with MLX).
+
+### Single-file SD 1.5 checkpoints (MLX)
+
+1. On Civitai, filter **Base model: SD 1.5**, type **Checkpoint**, and download the
+   **.safetensors** file (fp16 "pruned" ~2 GB files import fastest; ~4 GB fp32 files
+   work too). Inpainting, SDXL, SD 2.x, SD3 and Flux files are refused with a message.
+2. **Models → Import File →** pick the file. Lumina checks the header, then converts it
+   **once** into its own fast fp16 format (progress bar, about 1–3 minutes, needs
+   ~2.5 GB free). Your original file is only read: you can delete it afterwards.
+3. MLX models work at any size that is a multiple of 64 (all aspect-ratio chips),
+   with Euler A, Euler, DDIM, DPM++ 2M and DPM++ 2M Karras, and CLIP skip 1–2.
+4. Models imported before Phase 3 show **Convert for MLX** on their card: tap it once.
+
+MLX models need the CLIP tokenizer (vocab.json + merges.txt). The GitHub build puts it
+inside the app automatically. If that download failed, Lumina uses the one inside an
+imported Core ML model, or you can import `vocab.json` and `merges.txt` from
+<https://huggingface.co/openai/clip-vit-large-patch14> with Import File.
+
 
 ### Core ML model to test Phase 2 (recommended)
 
@@ -159,7 +177,10 @@ created images (`Generated`), each with a `.json` file listing its settings.
 - **Core ML models make one size only** (the size they were built for, usually
   512×512), and only offer the DPM++ 2M and PNDM samplers. The first image after
   loading a Core ML model can take a minute while iOS prepares it for the Neural Engine.
-- **MLX (.safetensors) models still make placeholder images** until Phase 3.
+- **MLX models** use more memory than Core ML (about 2 GB for the model plus working
+  memory). If iOS closes the app, use 512×512, close other apps, or install the
+  extra-memory version of the .ipa. Prompts longer than 77 tokens are cut (you'll see
+  a short message).
 - **Expected speed (Phases 2–3, iPhone 17 Pro, 512×512, 20 steps):** roughly
   10–30 seconds per image on Core ML, a bit slower on MLX. The first image after
   opening the app is slower because the model has to load.
@@ -178,7 +199,7 @@ UI/                          all screens (feed, composer, viewer, settings, mode
 Engines/Protocol/            the ImageGenerationEngine protocol + request/progress types
 Engines/Fake/                Preview engine (test images, no model)
 Engines/CoreML/              Core ML engine (apple/ml-stable-diffusion)
-Engines/MLX/                 placeholder for Phase 3
+Engines/MLX/                 MLX engine: SD 1.5 text encoder, UNet, VAE, samplers, tokenizer, converter
 Models/                      model library, importer (with unzip), .safetensors + Core ML checkers
 Settings/                    settings (saved as JSON)
 Storage/                     folders, gallery (PNG + JSON sidecar), photo library helpers

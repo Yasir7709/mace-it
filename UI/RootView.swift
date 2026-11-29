@@ -84,6 +84,12 @@ struct RootView: View {
                 }
             }
         }
+        .onChange(of: generator.notice) { _, message in
+            if let message = message {
+                app.showToast(message)
+                generator.notice = nil
+            }
+        }
         .onChange(of: generator.errorMessage) { _, message in
             showError = message != nil
         }

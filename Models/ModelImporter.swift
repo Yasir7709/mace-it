@@ -9,9 +9,13 @@ enum ModelImporter {
         case model(ImportedModel)
         case lora(ImportedLoRA)
         case rejected(fileName: String, reason: String)
+        case info(String)
     }
 
-    static func importItem(at source: URL) -> [Outcome] {
+    /// Reports conversion progress (0…1) and a short status line. Called on a background thread.
+    typealias ProgressHandler = (_ fraction: Double, _ message: String) -> Void
+
+    static func importItem(at source: URL, progress: ProgressHandler? = nil) -> [Outcome] {
         let fileName = source.lastPathComponent
         let ext = source.pathExtension.lowercased()
         var isDir: ObjCBool = false
@@ -20,11 +24,23 @@ enum ModelImporter {
             return [.rejected(fileName: fileName, reason: "The file couldn't be opened. If it's in iCloud, download it first in the Files app.")]
         }
 
+        // The CLIP tokenizer files (used by MLX models).
+        if fileName == "vocab.json" || fileName == "merges.txt" {
+            let dest = TokenizerLocator.importedFolder.appendingPathComponent(fileName)
+            try? FileManager.default.removeItem(at: dest)
+            do {
+                try FileManager.default.copyItem(at: source, to: dest)
+                return [.info("Added the tokenizer file \(fileName).")]
+            } catch {
+                return [.rejected(fileName: fileName, reason: "Couldn't copy it: \(error.localizedDescription)")]
+            }
+        }
+
         switch ext {
         case "safetensors":
-            return [importSafetensors(at: source, move: false)]
+            return [importSafetensors(at: source, move: false, progress: progress)]
         case "zip":
-            return importZip(at: source)
+            return importZip(at: source, progress: progress)
         case "mlpackage":
             return [.rejected(fileName: fileName, reason: "A single .mlpackage can't be used. Please import the compiled Core ML model instead: a .zip or folder containing TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json and merges.txt.")]
         case "mlmodelc":
@@ -51,7 +67,7 @@ enum ModelImporter {
 
     // MARK: safetensors
 
-    static func importSafetensors(at source: URL, move: Bool) -> Outcome {
+    static func importSafetensors(at source: URL, move: Bool, progress: ProgressHandler? = nil) -> Outcome {
         let fileName = source.lastPathComponent
         let result = SafetensorsInspector.inspect(url: source)
         let name = source.deletingPathExtension().lastPathComponent
@@ -62,16 +78,22 @@ enum ModelImporter {
             return .rejected(fileName: fileName, reason: reason)
 
         case .sd15Checkpoint(let inpainting):
-            let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: fileName)
-            do {
-                try transfer(source, to: dest, move: move)
-            } catch {
-                return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+            if inpainting {
+                return .rejected(fileName: fileName, reason: "This is an SD 1.5 inpainting model. Inpainting models aren't supported by the MLX engine yet; please use a normal SD 1.5 checkpoint.")
             }
+            // Convert once into our fast-loading fp16 MLX format. The original file is
+            // only read; nothing of it is copied, changed or deleted.
+            let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: name + "-mlx")
+            switch convertCheckpoint(source: source, to: dest, progress: progress) {
+            case .failure(let message):
+                return .rejected(fileName: fileName, reason: message)
+            case .success:
+                break
+            }
+            _ = size
             let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
-                                      engine: .mlx, sizeBytes: size,
-                                      architecture: inpainting ? "SD 1.5 Inpainting" : "SD 1.5",
-                                      importedAt: Date())
+                                      engine: .mlx, sizeBytes: AppPaths.sizeOfItem(at: dest),
+                                      architecture: "SD 1.5", importedAt: Date())
             return .model(model)
 
         case .sd15LoRA:
@@ -84,6 +106,30 @@ enum ModelImporter {
             let lora = ImportedLoRA(id: UUID(), name: name, relativePath: dest.lastPathComponent,
                                     sizeBytes: size, enabled: false, weight: 0.8, importedAt: Date())
             return .lora(lora)
+        }
+    }
+
+    enum ConvertResult {
+        case success
+        case failure(String)
+    }
+
+    /// Runs the SD 1.5 → MLX conversion; on any failure the partial folder is removed.
+    static func convertCheckpoint(source: URL, to dest: URL, progress: ProgressHandler?) -> ConvertResult {
+        let free = (try? URL(fileURLWithPath: NSHomeDirectory())
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? 0
+        if free > 0 && free < 2_600_000_000 {
+            return .failure("Not enough free space: converting needs about 2.5 GB, and only \(AppPaths.formatBytes(free)) is free.")
+        }
+        do {
+            try SD15Converter.convert(source: source, to: dest) { fraction, message in
+                progress?(fraction, message)
+            }
+            return .success
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            return .failure(error.localizedDescription)
         }
     }
 
@@ -151,7 +197,7 @@ enum ModelImporter {
 
     // MARK: zip
 
-    static func importZip(at source: URL) -> [Outcome] {
+    static func importZip(at source: URL, progress: ProgressHandler? = nil) -> [Outcome] {
         let fileName = source.lastPathComponent
         let scratch = AppPaths.importScratch.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? FileManager.default.removeItem(at: scratch) }
@@ -181,7 +227,7 @@ enum ModelImporter {
         if found.isEmpty {
             return [.rejected(fileName: fileName, reason: "No model was found inside this zip.")]
         }
-        return found.map { importSafetensors(at: $0, move: true) }
+        return found.map { importSafetensors(at: $0, move: true, progress: progress) }
     }
 
     /// The zip's root itself holds the .mlmodelc items: move them into a new folder.

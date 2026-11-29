@@ -54,6 +54,16 @@ struct ImportedModel: Codable, Identifiable, Hashable {
         return (nativeWidth ?? 512, nativeHeight ?? 512)
     }
 
+    /// MLX models are converted once at import into a folder of fp16 files. Models
+    /// imported before Phase 3 are a plain .safetensors copy and need converting.
+    var isConvertedMLX: Bool {
+        return engine == .mlx && !relativePath.lowercased().hasSuffix(".safetensors")
+    }
+
+    var needsConversion: Bool {
+        return engine == .mlx && !isConvertedMLX
+    }
+
     /// Core ML models without VAEEncoder can't do Edit Picture.
     var canEditPictures: Bool {
         return engine != .coreML || (supportsEdit ?? false)
@@ -92,6 +102,8 @@ final class ModelStore: ObservableObject {
 
     @Published private(set) var isImporting: Bool = false
     @Published private(set) var importStatus: String = ""
+    /// 0…1 while an MLX conversion runs (nil = no progress bar).
+    @Published private(set) var importProgress: Double?
     /// Friendly messages to show in an alert after an import.
     @Published var importMessages: [String] = []
 
@@ -223,9 +235,16 @@ final class ModelStore: ObservableObject {
         for url in urls {
             importStatus = "Importing \(url.lastPathComponent)…"
             let accessed = url.startAccessingSecurityScopedResource()
+            let fileName = url.lastPathComponent
             let outcomes = await Task.detached(priority: .userInitiated) { () -> [ModelImporter.Outcome] in
-                return ModelImporter.importItem(at: url)
+                return ModelImporter.importItem(at: url, progress: { fraction, message in
+                    DispatchQueue.main.async {
+                        self.importProgress = fraction
+                        self.importStatus = "\(message)\n\(fileName)"
+                    }
+                })
             }.value
+            importProgress = nil
             if accessed { url.stopAccessingSecurityScopedResource() }
 
             for outcome in outcomes {
@@ -239,13 +258,51 @@ final class ModelStore: ObservableObject {
                     messages.append("Added LoRA “\(lora.name)”. LoRAs work with MLX models only.")
                 case .rejected(let fileName, let reason):
                     messages.append("\(fileName): \(reason)")
+                case .info(let text):
+                    messages.append(text)
                 }
             }
         }
         save()
         isImporting = false
         importStatus = ""
+        importProgress = nil
         importMessages = messages
+    }
+
+    /// Converts an MLX model that was imported before Phase 3 (a plain .safetensors copy
+    /// inside the app) into the fast-loading format, then removes the app's copy.
+    func convert(_ model: ImportedModel) async {
+        guard model.needsConversion, !isImporting else { return }
+        isImporting = true
+        importStatus = "Converting \(model.displayName)…"
+        importProgress = 0
+        let source = model.url
+        let dest = ModelImporter.uniqueURL(in: AppPaths.modelsFolder, fileName: model.name + "-mlx")
+        let name = model.displayName
+        let result = await Task.detached(priority: .userInitiated) { () -> ModelImporter.ConvertResult in
+            return ModelImporter.convertCheckpoint(source: source, to: dest, progress: { fraction, message in
+                DispatchQueue.main.async {
+                    self.importProgress = fraction
+                    self.importStatus = "\(message)\n\(name)"
+                }
+            })
+        }.value
+        switch result {
+        case .success:
+            if let index = models.firstIndex(where: { $0.id == model.id }) {
+                try? FileManager.default.removeItem(at: source) // the app's own copy only
+                models[index].relativePath = dest.lastPathComponent
+                models[index].sizeBytes = AppPaths.sizeOfItem(at: dest)
+            }
+            importMessages = ["“\(name)” is ready for MLX."]
+        case .failure(let message):
+            importMessages = ["\(name): \(message)"]
+        }
+        save()
+        isImporting = false
+        importStatus = ""
+        importProgress = nil
     }
 
     // MARK: Storage
