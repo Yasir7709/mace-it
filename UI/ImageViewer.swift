@@ -290,6 +290,12 @@ struct MetadataSheet: View {
                     }
                     LabeledContent("CLIP skip", value: "\(m.clipSkip)")
                     LabeledContent("Tiled VAE", value: m.tiledVAE ? "On" : "Off")
+                    if m.paintedArea == true {
+                        LabeledContent("Edit", value: "Painted area only")
+                    }
+                    if m.hiresFix == true {
+                        LabeledContent("Hi-res fix", value: "On (1.5×)")
+                    }
                 }
                 Section("Speed") {
                     if let load = m.loadSeconds {

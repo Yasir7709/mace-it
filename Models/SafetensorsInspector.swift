@@ -209,3 +209,38 @@ enum SafetensorsInspector {
         return nil
     }
 }
+
+extension SafetensorsInspector {
+    /// Trigger words from a LoRA's metadata (header only): "modelspec.trigger_phrase",
+    /// "trigger_words", or the most frequent training tags in "ss_tag_frequency".
+    static func triggerWords(url: URL, limit: Int = 8) -> [String] {
+        guard let header = readHeader(url: url),
+              let meta = header["__metadata__"] as? [String: Any] else { return [] }
+        var words: [String] = []
+        func addList(_ text: String) {
+            for part in text.split(whereSeparator: { $0 == "," || $0 == "\n" }) {
+                let w = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !w.isEmpty && !words.contains(w) { words.append(w) }
+            }
+        }
+        for key in ["modelspec.trigger_phrase", "trigger_words", "ss_trigger_words", "activation_text"] {
+            if let text = meta[key] as? String { addList(text) }
+        }
+        if words.count < limit, let freqText = meta["ss_tag_frequency"] as? String,
+           let data = freqText.data(using: .utf8),
+           let freq = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var counts: [String: Int] = [:]
+            for (_, value) in freq {
+                guard let tags = value as? [String: Any] else { continue }
+                for (tag, n) in tags {
+                    let t = tag.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !t.isEmpty { counts[t, default: 0] += (n as? NSNumber)?.intValue ?? 0 }
+                }
+            }
+            for (tag, _) in counts.sorted(by: { $0.value > $1.value }) where words.count < limit {
+                if !words.contains(tag) { words.append(tag) }
+            }
+        }
+        return Array(words.prefix(limit))
+    }
+}

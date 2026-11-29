@@ -46,6 +46,10 @@ struct ComposerView: View {
         .onChange(of: app.focusRequest) { _, _ in
             focused = true
         }
+        .onChange(of: app.attachmentID) { _, _ in
+            // New photo: start from the Edit Picture default strength (65 %).
+            settingsStore.settings.strength = GenerationSettings.editStrengthDefault
+        }
     }
 
     // MARK: Pieces
@@ -187,6 +191,7 @@ struct ComposerView: View {
         generator.start(prompt: app.prompt,
                         mode: app.mode,
                         inputImage: app.attachedImage,
+                        mask: app.maskImage,
                         settings: settingsStore.settings,
                         model: models.selectedModel,
                         loras: models.enabledLoRAs,
@@ -212,6 +217,7 @@ struct QuickChips: View {
                 HStack(spacing: 8) {
                     modelMenu
                     modelStatus
+                    loraChip
                     if let locked = models.activeLockedSize {
                         lockedSizePill(width: locked.width, height: locked.height)
                     } else {
@@ -232,6 +238,22 @@ struct QuickChips: View {
                 }
             }
         }
+    }
+
+    /// "LoRA · 2" when LoRAs are on; opens the quick LoRA sheet.
+    private var loraChip: some View {
+        let active = models.enabledLoRAs.count
+        let usable = models.activeEngine == .mlx
+        return Button {
+            app.showLoRASheet = true
+        } label: {
+            PillLabel(text: active > 0 ? "LoRA · \(active)" : "LoRA",
+                      systemImage: "slider.horizontal.below.square.filled.and.square",
+                      highlighted: active > 0 && usable)
+                .opacity(usable || active > 0 ? 1 : 0.6)
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(active > 0 ? "\(active) LoRAs active" : "LoRAs")
     }
 
     /// "Loading model…" while the selected Core ML model loads in the background.
@@ -386,46 +408,91 @@ struct AspectShapeIcon: View {
 struct AttachmentRow: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
     let image: UIImage
 
+    private var canPaint: Bool { models.activeEngine == .mlx }
+
     var body: some View {
-        HStack(spacing: 12) {
-            ZStack(alignment: .topTrailing) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 12) {
+                ZStack(alignment: .topTrailing) {
+                    ZStack {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                        if let mask = app.maskImage {
+                            // Show the painted area in red on the thumbnail.
+                            Color.red.opacity(0.55)
+                                .mask(Image(uiImage: mask).resizable().scaledToFill().luminanceToAlpha())
+                        }
+                    }
                     .frame(width: 58, height: 58)
                     .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                Button {
-                    app.removeAttachment()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .frame(width: 22, height: 22)
-                        .background(Circle().fill(Color.white))
-                        .frame(width: 34, height: 34) // bigger touch target
-                        .contentShape(Rectangle())
+                    Button {
+                        app.removeAttachment()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(.black)
+                            .frame(width: 22, height: 22)
+                            .background(Circle().fill(Color.white))
+                            .frame(width: 34, height: 34) // bigger touch target
+                            .contentShape(Rectangle())
+                    }
+                    .offset(x: 12, y: -12)
+                    .accessibilityLabel("Remove photo")
                 }
-                .offset(x: 12, y: -12)
-                .accessibilityLabel("Remove photo")
+
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack {
+                        Text(app.maskImage == nil ? "Strength" : "Strength (painted area)")
+                            .font(.system(size: 13, weight: .medium))
+                        Spacer()
+                        Text("\(Int((settingsStore.settings.strength * 100).rounded()))%")
+                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                    }
+                    .foregroundStyle(.white)
+                    Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
+                        .tint(.white)
+                    Text("Will run \(GenerationSettings.stepsRun(steps: settingsStore.settings.steps, strength: settingsStore.settings.strength)) of \(settingsStore.settings.steps) steps · 100% ignores the photo")
+                        .font(.system(size: 10).monospacedDigit())
+                        .foregroundStyle(Color.white.opacity(0.7))
+                }
             }
 
-            VStack(alignment: .leading, spacing: 2) {
-                HStack {
-                    Text("Strength")
+            HStack(spacing: 8) {
+                Button {
+                    app.showMaskEditor = true
+                } label: {
+                    Label(app.maskImage == nil ? "Paint area" : "Edit painted area", systemImage: "paintbrush.pointed")
                         .font(.system(size: 13, weight: .medium))
-                    Spacer()
-                    Text("\(Int((settingsStore.settings.strength * 100).rounded()))%")
-                        .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        .padding(.horizontal, 12)
+                        .frame(height: 36)
+                        .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
+                        .foregroundStyle(Color.white.opacity(canPaint ? 1 : 0.4))
                 }
-                .foregroundStyle(.white)
-                Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
-                    .tint(.white)
-                Text("100% ignores the photo · lower keeps more of it")
-                    .font(.system(size: 10))
-                    .foregroundStyle(Color.white.opacity(0.55))
+                .buttonStyle(PressableStyle())
+                .disabled(!canPaint)
+                if app.maskImage != nil {
+                    Button {
+                        app.maskImage = nil
+                        app.maskStrokes = []
+                    } label: {
+                        Text("Remove area")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Color.white.opacity(0.7))
+                            .frame(height: 36)
+                    }
+                    .buttonStyle(.plain)
+                }
+                Spacer(minLength: 0)
             }
+            Text(canPaint
+                 ? "Describe the whole result you want, not the change."
+                 : "Describe the whole result you want, not the change. Painting an area (inpainting) needs an MLX model.")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.white.opacity(0.55))
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)

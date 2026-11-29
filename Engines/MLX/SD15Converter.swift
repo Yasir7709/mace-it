@@ -33,7 +33,7 @@ enum SD15Converter {
     // MARK: Expected parameters
 
     /// Every parameter name → shape the MLX model needs, per file.
-    static func expectedShapes() -> [SD15KeyMap.Part: [String: [Int]]] {
+    static func expectedShapes(unetInChannels: Int = SD15.latentChannels) -> [SD15KeyMap.Part: [String: [Int]]] {
         func shapes(_ module: Module) -> [String: [Int]] {
             var result: [String: [Int]] = [:]
             for (name, array) in module.parameters().flattened() {
@@ -42,7 +42,7 @@ enum SD15Converter {
             return result
         }
         return [
-            .unet: shapes(SD15UNet()),
+            .unet: shapes(SD15UNet(inChannels: unetInChannels)),
             .text: shapes(CLIPTextModel()),
             .vae: shapes(SD15VAE())
         ]
@@ -53,7 +53,12 @@ enum SD15Converter {
     static func convert(source: URL, to folder: URL, progress: Progress) throws {
         progress(0, "Reading the model header…")
         let (tensors, dataStart) = try readHeader(source)
-        let plan = try makePlan(tensors: tensors, expected: expectedShapes())
+        // 4 input channels = normal model, 9 = inpainting model.
+        let inChannels = unetInputChannels(tensors)
+        guard inChannels == 4 || inChannels == 9 else {
+            throw ConversionError.message("This model's UNet takes \(inChannels) input channels; only normal (4) and inpainting (9) SD 1.5 models are supported.")
+        }
+        let plan = try makePlan(tensors: tensors, expected: expectedShapes(unetInChannels: inChannels))
 
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let totalBytes = Double(plan.values.flatMap { $0.values }.reduce(0) { $0 + $1.source.length })
@@ -74,7 +79,8 @@ enum SD15Converter {
         }
 
         let info: [String: Any] = ["format": "lumina-mlx-sd15", "version": 1,
-                                   "source": source.lastPathComponent, "dtype": "float16"]
+                                   "source": source.lastPathComponent, "dtype": "float16",
+                                   "unet_in_channels": inChannels]
         let data = try JSONSerialization.data(withJSONObject: info, options: [.prettyPrinted])
         try data.write(to: folder.appendingPathComponent(SD15.infoFile), options: .atomic)
         progress(1, "Done")
@@ -120,6 +126,21 @@ enum SD15Converter {
             }
         }
         return plan
+    }
+
+    static func unetInputChannels(_ tensors: [SourceTensor]) -> Int {
+        if let t = tensors.first(where: { $0.key == "model.diffusion_model.input_blocks.0.0.weight" }), t.shape.count == 4 {
+            return t.shape[1]
+        }
+        return SD15.latentChannels
+    }
+
+    /// Reads "unet_in_channels" from a converted model folder (4 when missing).
+    static func storedInChannels(folder: URL) -> Int {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent(SD15.infoFile)),
+              let dict = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let n = (dict["unet_in_channels"] as? NSNumber)?.intValue else { return SD15.latentChannels }
+        return n
     }
 
     static func partName(_ part: SD15KeyMap.Part) -> String {

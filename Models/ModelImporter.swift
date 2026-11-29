@@ -78,9 +78,6 @@ enum ModelImporter {
             return .rejected(fileName: fileName, reason: reason)
 
         case .sd15Checkpoint(let inpainting):
-            if inpainting {
-                return .rejected(fileName: fileName, reason: "This is an SD 1.5 inpainting model. Inpainting models aren't supported by the MLX engine yet; please use a normal SD 1.5 checkpoint.")
-            }
             // Convert once into our fast-loading fp16 MLX format. The original file is
             // only read; nothing of it is copied, changed or deleted.
             let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: name + "-mlx")
@@ -93,7 +90,7 @@ enum ModelImporter {
             _ = size
             let model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
                                       engine: .mlx, sizeBytes: AppPaths.sizeOfItem(at: dest),
-                                      architecture: "SD 1.5", importedAt: Date())
+                                      architecture: inpainting ? "SD 1.5 Inpainting" : "SD 1.5", importedAt: Date())
             return .model(model)
 
         case .sd15LoRA:
@@ -103,8 +100,9 @@ enum ModelImporter {
             } catch {
                 return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
             }
-            let lora = ImportedLoRA(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+            var lora = ImportedLoRA(id: UUID(), name: name, relativePath: dest.lastPathComponent,
                                     sizeBytes: size, enabled: false, weight: 0.8, importedAt: Date())
+            lora.triggerWords = SafetensorsInspector.triggerWords(url: dest)
             return .lora(lora)
         }
     }

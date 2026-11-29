@@ -21,6 +21,14 @@ final class AppState: ObservableObject {
     @Published var mode: GenerationMode = .generate
     /// Photo used as the img2img input (already upright and ≤ 1024 px).
     @Published var attachedImage: UIImage?
+    /// Painted area for Edit Picture (white = change), same pixel size as attachedImage.
+    @Published var maskImage: UIImage?
+    /// Changes every time a new photo is attached (resets strength and mask).
+    @Published var attachmentID = UUID()
+    @Published var showMaskEditor: Bool = false
+    @Published var showLoRASheet: Bool = false
+    /// Brush strokes of the current mask (so it can be edited again).
+    @Published var maskStrokes: [MaskEditor.Stroke] = []
 
     @Published var viewerItem: GalleryItem?
     @Published var showSettings: Bool = false
@@ -37,6 +45,9 @@ final class AppState: ObservableObject {
         let normalized = image.normalizedForGeneration(maxSide: 1024)
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             attachedImage = normalized
+            maskImage = nil
+            attachmentID = UUID()
+            maskStrokes = []
             mode = .edit
             tab = .imagine
         }
@@ -46,6 +57,8 @@ final class AppState: ObservableObject {
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             attachedImage = nil
             mode = .generate
+            maskImage = nil
+            maskStrokes = []
         }
     }
 

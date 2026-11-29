@@ -3,6 +3,7 @@ import CoreGraphics
 import MLX
 import MLXNN
 import MLXRandom
+import os
 
 /// MLX Swift engine (Phase 3) for single-file SD 1.5 checkpoints converted at import.
 ///
@@ -22,6 +23,9 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     private var loadedKey: String?
     private var cancelRequested = false
     private var tokenizer: CLIPTokenizer?
+    /// LoRAs currently merged into the UNet ("" = clean weights) and their tensors.
+    private var appliedLoRAKey: String = ""
+    private var loraArrays: [String: [String: MLXArray]] = [:]
     private let schedule = SD15Schedule()
 
     var isLoaded: Bool {
@@ -50,11 +54,13 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                     guard fm.fileExists(atPath: unetURL.path), fm.fileExists(atPath: vaeURL.path) else {
                         throw MLXEngineError.friendly("This model hasn't been converted yet. Open Models and tap “Convert” on it.")
                     }
-                    let unet = SD15UNet()
+                    let unet = SD15UNet(inChannels: SD15Converter.storedInChannels(folder: modelFolder))
                     try MLXEngine.loadWeights(into: unet, from: unetURL, what: "UNet")
                     let vae = SD15VAE()
                     try MLXEngine.loadWeights(into: vae, from: vaeURL, what: "VAE")
                     self.store(unet: unet, vae: vae, folder: modelFolder, key: key)
+                    self.appliedLoRAKey = ""
+                    self.loraArrays = [:]
                     continuation.resume()
                 } catch {
                     self.unloadOnQueue()
@@ -71,6 +77,8 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     private func unloadOnQueue() {
         lock.lock()
         unet = nil
+        appliedLoRAKey = ""
+        loraArrays = [:]
         vae = nil
         folder = nil
         loadedKey = nil
@@ -122,7 +130,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     private func run(_ request: GenerationRequest, continuation: AsyncStream<GenerationEvent>.Continuation) {
-        guard let (unet, vae, folder) = current() else {
+        guard let (_, vae, folder) = current() else {
             continuation.yield(.failed("The MLX model isn't loaded. Please try again."))
             return
         }
@@ -133,7 +141,11 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         }
 
         do {
-            // 1) Prompt → text embeddings (text encoder is freed right after).
+            // 0) LoRAs: merged into clean UNet weights, only when the LoRA set changes.
+            let unet = try prepareUNet(loras: request.loras, continuation: continuation)
+            if isCancelled() { return }
+
+            // 1) Prompt → text embeddings (text encoder freed right after).
             let tokenizer = try loadTokenizer()
             let cond = tokenizer.encode(request.prompt)
             let uncond = tokenizer.encode(request.negativePrompt)
@@ -143,96 +155,274 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             let context = try encodeText(ids: uncond.ids + cond.ids, folder: folder, clipSkip: request.clipSkip)
             if isCancelled() { return }
 
-            // 2) Starting latents.
+            // 2) Inputs for Edit Picture / painted mask / inpainting models.
             let lh = height / 8, lw = width / 8
-            let shape = [1, lh, lw, SD15.latentChannels]
             let seed = UInt64(request.seed)
-            let noise = SD15Sampler.noise(shape: shape, seed: seed).asType(.float16)
+            let isInpaintModel = unet.inChannels == 9
+            let bigImage = width * height > 512 * 768
+            var originalPixels: [Float]? = nil
             var initLatents: MLXArray? = nil
             if let input = request.inputImage {
-                guard let pixels = MLXImage.toArray(input, width: width, height: height) else {
+                guard let pixels = MLXImage.toFloats(input, width: width, height: height) else {
                     continuation.yield(.failed("Couldn't prepare the photo for editing."))
                     return
                 }
-                let encoded = vae.encode(pixels.asType(.float16))
-                eval(encoded)
-                initLatents = encoded
+                originalPixels = pixels
+                initLatents = encodePixels(pixels, width: width, height: height, vae: vae, tiled: request.tiledVAE || bigImage)
             }
-            let strength = request.inputImage == nil ? 1.0 : min(1.0, max(0.05, request.strength))
-            let cfg = Float(request.cfgScale)
-            let every = request.previewEvery
-
-            // Classifier-free guidance: run uncond + cond together in one batch.
-            func eps(_ x: MLXArray, _ t: Double) -> MLXArray {
-                let both = concatenated([x, x], axis: 0)
-                let out = unet(both, timestep: t, context: context)
-                let parts = split(out, parts: 2, axis: 0)
-                return parts[0] + (parts[1] - parts[0]) * cfg
+            var pixelMask: [Float]? = nil
+            var latentMask: MLXArray? = nil
+            if let mask = request.mask, request.inputImage != nil,
+               let pm = MLXImage.maskValues(mask, width: width, height: height),
+               let lm = MLXImage.maskValues(mask, width: lw, height: lh) {
+                pixelMask = pm
+                // Grow the latent mask a little so the edit has room at its edges.
+                latentMask = MLXArray(lm.map { $0 > 0.02 ? Float(1) : Float(0) }, [1, lh, lw, 1]).asType(.float16)
             }
 
-            let onStep: SD15Sampler.StepCallback = { step, total, denoised in
-                if self.isCancelled() { return false }
-                var preview: CGImage? = nil
-                if every > 0 && (step % every == 0 || step == total) {
-                    preview = MLXImage.latentPreview(denoised)
+            // Inpainting models get [latents, mask, masked-image latents] as input.
+            var inpaintExtras: MLXArray? = nil
+            if isInpaintModel {
+                let ones = [Float](repeating: 1, count: lw * lh)
+                let maskL = latentMask ?? MLXArray(ones, [1, lh, lw, 1]).asType(.float16)
+                var masked = [Float](repeating: 0, count: width * height * 3)
+                if let px = originalPixels {
+                    for i in 0..<(width * height) {
+                        let keep: Float = (pixelMask.map { $0[i] < 0.5 } ?? false) ? 1 : 0
+                        for k in 0..<3 { masked[i * 3 + k] = px[i * 3 + k] * keep }
+                    }
                 }
-                continuation.yield(.progress(step: step, total: total, preview: preview))
-                return !self.isCancelled()
+                let maskedLatents = encodePixels(masked, width: width, height: height, vae: vae, tiled: request.tiledVAE || bigImage)
+                inpaintExtras = concatenated([maskL, maskedLatents], axis: -1)
             }
 
-            continuation.yield(.progress(step: 0, total: request.steps, preview: nil))
-            var result: MLXArray?
+            // 3) Steps for every pass (shown as one counter).
+            let editing = request.inputImage != nil
+            let strength = editing ? min(1.0, max(0.05, request.strength)) : 1.0
+            let run1 = editing ? GenerationSettings.stepsRun(steps: request.steps, strength: strength) : request.steps
+            let doHires = request.hiresFix && latentMask == nil
+            let hiresStrength = min(0.8, max(0.2, request.hiresStrength))
+            let run2 = doHires ? GenerationSettings.stepsRun(steps: request.hiresSteps, strength: hiresStrength) : 0
+            let totalSteps = run1 + run2
+            continuation.yield(.progress(step: 0, total: totalSteps, preview: nil))
 
-            if request.sampler == .ddim {
-                var timesteps = SD15Sampler.ddimTimesteps(steps: request.steps)
-                var x = noise
-                if let x0 = initLatents {
-                    let keep = max(1, Int((Double(timesteps.count) * strength).rounded()))
-                    timesteps = Array(timesteps.suffix(keep))
-                    let a = schedule.alphasCumprod[timesteps[0]]
-                    x = x0 * Float(a.squareRoot()) + noise * Float((1 - a).squareRoot())
+            // 4) First pass.
+            let noise1 = SD15Sampler.noise(shape: [1, lh, lw, SD15.latentChannels], seed: seed).asType(.float16)
+            let blend: MLXArray? = (isInpaintModel ? nil : latentMask)
+            guard let latents = samplePass(unet: unet, context: context, extras: inpaintExtras,
+                                           sampler: request.sampler, steps: request.steps, strength: strength,
+                                           initLatents: initLatents, noise: noise1, seed: seed,
+                                           cfg: Float(request.cfgScale), mask: blend,
+                                           stepOffset: 0, totalSteps: totalSteps,
+                                           previewEvery: request.previewEvery, continuation: continuation)
+            else { return }
+            if isCancelled() { return }
+
+            // 5) Decode (tiled when asked, or when the image is large).
+            var image = decodeLatents(latents, vae: vae, tiled: request.tiledVAE || bigImage)
+
+            // 6) Hi-res fix: upscale 1.5×, then img2img at ~50 % with its own steps.
+            if doHires, let base = image {
+                let available = os_proc_available_memory()
+                if available > 0 && available < 1_200_000_000 {
+                    continuation.yield(.notice("Memory is too low for hi-res fix right now, so the normal-size image was kept."))
+                } else {
+                    if available > 0 && available < 2_500_000_000 {
+                        continuation.yield(.notice("Memory looks low; hi-res fix may fail. Try 512×512 if the app closes."))
+                    }
+                    let w2 = max(64, Int((Double(width) * 1.5 / 64).rounded()) * 64)
+                    let h2 = max(64, Int((Double(height) * 1.5 / 64).rounded()) * 64)
+                    if let up = MLXImage.toFloats(base, width: w2, height: h2) {
+                        let upLatents = VAETiler.encode(up, width: w2, height: h2, vae: vae)
+                        let noise2 = SD15Sampler.noise(shape: [1, h2 / 8, w2 / 8, SD15.latentChannels], seed: seed &+ 1).asType(.float16)
+                        var extras2: MLXArray? = nil
+                        if isInpaintModel {
+                            let ones = MLXArray([Float](repeating: 1, count: (w2 / 8) * (h2 / 8)), [1, h2 / 8, w2 / 8, 1]).asType(.float16)
+                            let zeros = VAETiler.encode([Float](repeating: 0, count: w2 * h2 * 3), width: w2, height: h2, vae: vae)
+                            extras2 = concatenated([ones, zeros], axis: -1)
+                        }
+                        guard let latents2 = samplePass(unet: unet, context: context, extras: extras2,
+                                                        sampler: request.sampler, steps: request.hiresSteps,
+                                                        strength: hiresStrength, initLatents: upLatents, noise: noise2,
+                                                        seed: seed &+ 1, cfg: Float(request.cfgScale), mask: nil,
+                                                        stepOffset: run1, totalSteps: totalSteps,
+                                                        previewEvery: request.previewEvery, continuation: continuation)
+                        else { return }
+                        if isCancelled() { return }
+                        image = decodeLatents(latents2, vae: vae, tiled: true)
+                    }
                 }
-                result = SD15Sampler.runDDIM(x: x, timesteps: timesteps, schedule: schedule,
-                                             predictNoise: { x, t in eps(x, Double(t)) },
-                                             onStep: onStep)
-            } else {
-                var sigmas = request.sampler == .dpmpp2mKarras
-                    ? schedule.karrasSigmas(steps: request.steps)
-                    : schedule.normalSigmas(steps: request.steps)
-                var x = noise * Float(sigmas[0])
-                if let x0 = initLatents {
-                    let run = max(1, Int((Double(request.steps) * strength).rounded()))
-                    sigmas = Array(sigmas.suffix(run + 1))
-                    x = x0 + noise * Float(sigmas[0])
-                }
-                let schedule = self.schedule
-                result = SD15Sampler.runK(sampler: request.sampler, x: x, sigmas: sigmas, seed: seed,
-                                          denoise: { x, sigma in
-                                              let cIn = Float(1 / (sigma * sigma + 1).squareRoot())
-                                              let t = schedule.timestep(forSigma: sigma)
-                                              let e = eps(x * cIn, t)
-                                              return x - e * Float(sigma)
-                                          },
-                                          onStep: onStep)
+            } else if request.hiresFix && latentMask != nil {
+                continuation.yield(.notice("Hi-res fix is skipped for painted-area edits."))
             }
 
-            guard let latents = result, !isCancelled() else { return }
-
-            // 3) Decode.
-            let image = vae.decode(latents)
-            eval(image)
-            guard let cg = MLXImage.toCGImage(image) else {
+            guard var result = image else {
                 continuation.yield(.failed("Couldn't turn the result into an image."))
                 return
             }
-            continuation.yield(.finished(cg))
+
+            // 7) Painted area: paste the result onto the original with soft edges.
+            if latentMask != nil, let mask = request.mask, let original = request.inputImage,
+               let merged = MLXImage.composite(generated: result, original: original, mask: mask, feather: 6) {
+                result = merged
+            }
+            continuation.yield(.finished(result))
         } catch {
             if isCancelled() { return }
             continuation.yield(.failed(MLXEngineError.wrap(error).localizedDescription))
         }
     }
 
-    /// Loads the text encoder, encodes [uncond, cond], and frees it again.
+    /// One denoising pass. Returns nil when stopped.
+    private func samplePass(unet: SD15UNet, context: MLXArray, extras: MLXArray?, sampler: Sampler,
+                            steps: Int, strength: Double, initLatents: MLXArray?, noise: MLXArray,
+                            seed: UInt64, cfg: Float, mask: MLXArray?, stepOffset: Int, totalSteps: Int,
+                            previewEvery: Int,
+                            continuation: AsyncStream<GenerationEvent>.Continuation) -> MLXArray? {
+        // Classifier-free guidance: uncond + cond in one batch.
+        func eps(_ x: MLXArray, _ t: Double) -> MLXArray {
+            var input = x
+            if let extras = extras { input = concatenated([x, extras], axis: -1) }
+            let both = concatenated([input, input], axis: 0)
+            let out = unet(both, timestep: t, context: context)
+            let parts = split(out, parts: 2, axis: 0)
+            return parts[0] + (parts[1] - parts[0]) * cfg
+        }
+        let onStep: SD15Sampler.StepCallback = { step, _, denoised in
+            if self.isCancelled() { return false }
+            let shown = stepOffset + step
+            var preview: CGImage? = nil
+            if previewEvery > 0 && (shown % previewEvery == 0 || shown == totalSteps) {
+                preview = MLXImage.latentPreview(denoised)
+            }
+            continuation.yield(.progress(step: shown, total: totalSteps, preview: preview))
+            return !self.isCancelled()
+        }
+        let run = initLatents == nil ? steps : GenerationSettings.stepsRun(steps: steps, strength: strength)
+
+        if sampler == .ddim {
+            var timesteps = SD15Sampler.ddimTimesteps(steps: steps)
+            var x = noise
+            if let x0 = initLatents {
+                timesteps = Array(timesteps.suffix(run))
+                let a = schedule.alphasCumprod[timesteps[0]]
+                x = x0 * Float(a.squareRoot()) + noise * Float((1 - a).squareRoot())
+            }
+            let ts = timesteps
+            let schedule = self.schedule
+            var hook: ((MLXArray, Int) -> MLXArray)? = nil
+            if let m = mask, let x0 = initLatents {
+                hook = { x, i in
+                    let prevT = i + 1 < ts.count ? ts[i + 1] : -1
+                    if prevT < 0 { return x * m + x0 * (Float(1) - m) }
+                    let a = schedule.alphasCumprod[prevT]
+                    let orig = x0 * Float(a.squareRoot()) + noise * Float((1 - a).squareRoot())
+                    return x * m + orig * (Float(1) - m)
+                }
+            }
+            return SD15Sampler.runDDIM(x: x, timesteps: timesteps, schedule: schedule,
+                                       predictNoise: { x, t in eps(x, Double(t)) },
+                                       onStep: onStep, afterStep: hook)
+        }
+
+        var sigmas = sampler == .dpmpp2mKarras
+            ? schedule.karrasSigmas(steps: steps)
+            : schedule.normalSigmas(steps: steps)
+        var x = noise * Float(sigmas[0])
+        if let x0 = initLatents {
+            sigmas = Array(sigmas.suffix(run + 1))
+            x = x0 + noise * Float(sigmas[0])
+        }
+        let sig = sigmas
+        var hook: ((MLXArray, Int) -> MLXArray)? = nil
+        if let m = mask, let x0 = initLatents {
+            // Outside the painted area, put back the original noised to the next level.
+            hook = { x, i in
+                let next = sig[i + 1]
+                let orig = next > 0 ? x0 + noise * Float(next) : x0
+                return x * m + orig * (Float(1) - m)
+            }
+        }
+        let schedule = self.schedule
+        return SD15Sampler.runK(sampler: sampler, x: x, sigmas: sigmas, seed: seed,
+                                denoise: { x, sigma in
+                                    let cIn = Float(1 / (sigma * sigma + 1).squareRoot())
+                                    let t = schedule.timestep(forSigma: sigma)
+                                    let e = eps(x * cIn, t)
+                                    return x - e * Float(sigma)
+                                },
+                                onStep: onStep, afterStep: hook)
+    }
+
+    private func encodePixels(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE, tiled: Bool) -> MLXArray {
+        if tiled { return VAETiler.encode(pixels, width: width, height: height, vae: vae) }
+        let encoded = vae.encode(MLXArray(pixels, [1, height, width, 3]).asType(.float16))
+        eval(encoded)
+        return encoded
+    }
+
+    private func decodeLatents(_ latents: MLXArray, vae: SD15VAE, tiled: Bool) -> CGImage? {
+        if tiled {
+            let out = VAETiler.decode(latents, vae: vae)
+            return MLXImage.toCGImage(pixels: out.pixels, width: out.width, height: out.height)
+        }
+        let image = vae.decode(latents)
+        eval(image)
+        return MLXImage.toCGImage(image)
+    }
+
+    // MARK: LoRAs
+
+    /// Returns a UNet with exactly the requested LoRAs merged. Reloads clean weights from
+    /// disk only when a different LoRA set had been merged before.
+    private func prepareUNet(loras: [LoRASelection], continuation: AsyncStream<GenerationEvent>.Continuation) throws -> SD15UNet {
+        guard let (unet, _, folder) = current() else { throw MLXEngineError.friendly("The MLX model isn't loaded.") }
+        let key = loras.map { "\($0.fileURL.path)#\($0.weight)" }.sorted().joined(separator: "|")
+        if key == appliedLoRAKey { return unet }
+
+        var target = unet
+        if !appliedLoRAKey.isEmpty {
+            // The current UNet has another LoRA set merged: start again from clean weights.
+            replaceUNet(nil)
+            GPU.clearCache()
+            let fresh = SD15UNet(inChannels: SD15Converter.storedInChannels(folder: folder))
+            try MLXEngine.loadWeights(into: fresh, from: folder.appendingPathComponent(SD15.unetFile), what: "UNet")
+            replaceUNet(fresh)
+            target = fresh
+        }
+        loraArrays = [:]
+        appliedLoRAKey = ""
+        if loras.isEmpty { return target }
+
+        var loaded: [(name: String, arrays: [String: MLXArray], weight: Double)] = []
+        for lora in loras {
+            do {
+                let arrays = try loadArrays(url: lora.fileURL)
+                loraArrays[lora.fileURL.path] = arrays
+                loaded.append((lora.name, arrays, lora.weight))
+            } catch {
+                continuation.yield(.notice("LoRA “\(lora.name)” couldn't be read and was skipped."))
+            }
+        }
+        let reports = try SD15LoRA.apply(loaded, to: target, part: .unet)
+        appliedLoRAKey = key
+        for r in reports {
+            if r.applied == 0 {
+                continuation.yield(.notice("LoRA “\(r.name)” didn't match this model's UNet (it may be for another base model)."))
+            } else if r.skipped > 0 {
+                continuation.yield(.notice("LoRA “\(r.name)”: applied \(r.applied) layers, skipped \(r.skipped) it can't use (e.g. LyCORIS)."))
+            }
+        }
+        return target
+    }
+
+    private func replaceUNet(_ newUNet: SD15UNet?) {
+        lock.lock()
+        unet = newUNet
+        lock.unlock()
+    }
+
+    /// Loads the text encoder, merges text LoRAs, encodes [uncond, cond], frees it again.
     private func encodeText(ids: [Int32], folder: URL, clipSkip: Int) throws -> MLXArray {
         let url = folder.appendingPathComponent(SD15.textFile)
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -242,13 +432,30 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         do {
             let encoder = CLIPTextModel()
             try MLXEngine.loadWeights(into: encoder, from: url, what: "text encoder")
+            if !loraArrays.isEmpty {
+                let weights = currentLoRAWeights()
+                let sets = loraArrays.compactMap { (path, arrays) -> (name: String, arrays: [String: MLXArray], weight: Double)? in
+                    guard let w = weights[path] else { return nil }
+                    return (URL(fileURLWithPath: path).lastPathComponent, arrays, w)
+                }
+                _ = try SD15LoRA.apply(sets, to: encoder, part: .text)
+            }
             let input = MLXArray(ids, [2, SD15.maxTokens])
             context = encoder(input, clipSkip: clipSkip)
             eval(context)
         }
-        // `encoder` is out of scope here: its weights can be freed.
         GPU.clearCache()
         return context
+    }
+
+    /// path → weight of the LoRAs merged right now (parsed back from the key).
+    private func currentLoRAWeights() -> [String: Double] {
+        var result: [String: Double] = [:]
+        for part in appliedLoRAKey.split(separator: "|") {
+            let bits = part.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
+            if bits.count == 2, let w = Double(bits[1]) { result[String(bits[0])] = w }
+        }
+        return result
     }
 
     private func loadTokenizer() throws -> CLIPTokenizer {

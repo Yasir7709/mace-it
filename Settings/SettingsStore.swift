@@ -21,8 +21,12 @@ final class SettingsStore: ObservableObject {
                 // Version 1 could leave a very low step count saved (e.g. 7), which makes
                 // poor Core ML images. Reset steps to the default of 20 once.
                 s.steps = GenerationSettings().steps
-                s.settingsVersion = GenerationSettings.currentVersion
             }
+            if s.settingsVersion < 3 {
+                // Phase 4: Edit Picture strength now defaults to 65 %.
+                s.strength = GenerationSettings.editStrengthDefault
+            }
+            s.settingsVersion = GenerationSettings.currentVersion
             s.clamp()
             settings = s
         } else {

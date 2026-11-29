@@ -34,6 +34,10 @@ struct ImageMetadata: Codable, Hashable {
     var decodeSeconds: Double? = nil
     /// Compute units requested, e.g. "CPU + Neural Engine".
     var computeUnits: String? = nil
+    /// Hi-res fix second pass was used (MLX).
+    var hiresFix: Bool? = nil
+    /// Only a painted area was changed (MLX).
+    var paintedArea: Bool? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

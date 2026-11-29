@@ -223,9 +223,18 @@ final class SD15UNet: Module {
     @ModuleInfo(key: "conv_norm_out") var convNormOut: GroupNorm
     @ModuleInfo(key: "conv_out") var convOut: Conv2d
 
-    override init() {
+    /// Input channels: 4 for normal models, 9 for inpainting models
+    /// (latents + mask + masked-image latents).
+    let inChannels: Int
+
+    convenience override init() {
+        self.init(inChannels: SD15.latentChannels)
+    }
+
+    init(inChannels: Int) {
+        self.inChannels = inChannels
         let ch = SD15.blockChannels
-        self._convIn.wrappedValue = Conv2d(inputChannels: SD15.latentChannels, outputChannels: ch[0], kernelSize: 3, stride: 1, padding: 1)
+        self._convIn.wrappedValue = Conv2d(inputChannels: inChannels, outputChannels: ch[0], kernelSize: 3, stride: 1, padding: 1)
         self._timeEmbedding.wrappedValue = TimestepEmbedding(inChannels: ch[0], dims: SD15.timeEmbedDim)
 
         var downs: [UNetDownBlock] = []

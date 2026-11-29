@@ -3,10 +3,11 @@
 Lumina is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 models
 that run **100% on the phone**. Nothing is uploaded anywhere.
 
-> **Current version: Phase 3.** Real on-device generation works with **Core ML**
+> **Current version: Phase 4.** Real on-device generation works with **Core ML**
 > models and with single-file SD 1.5 **`.safetensors`** checkpoints (run with MLX on
-> the GPU): text-to-image and Edit Picture. LoRAs come in Phase 4. The built-in
-> **Preview** engine (test images, no model) is still there for testing.
+> the GPU): text-to-image and Edit Picture. MLX models also get **LoRAs**,
+> **painted-area edits (inpainting)** and **hi-res fix**. The built-in **Preview**
+> engine (test images, no model) is still there for testing.
 
 You don't need a Mac. GitHub builds the app for you in the cloud, and you install it
 from Windows.
@@ -84,7 +85,8 @@ Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
 
 1. On Civitai, filter **Base model: SD 1.5**, type **Checkpoint**, and download the
    **.safetensors** file (fp16 "pruned" ~2 GB files import fastest; ~4 GB fp32 files
-   work too). Inpainting, SDXL, SD 2.x, SD3 and Flux files are refused with a message.
+   work too). SD 1.5 **inpainting** checkpoints work too (best for painted-area edits).
+   SDXL, SD 2.x, SD3 and Flux files are refused with a message.
 2. **Models → Import File →** pick the file. Lumina checks the header, then converts it
    **once** into its own fast fp16 format (progress bar, about 1–3 minutes, needs
    ~2.5 GB free). Your original file is only read: you can delete it afterwards.
@@ -156,6 +158,36 @@ created images (`Generated`), each with a `.json` file listing its settings.
   Edit (use it as the starting picture), Info (all settings). Pinch to zoom,
   swipe for the next one.
 
+### LoRAs (MLX models)
+
+- Import SD 1.5 LoRA `.safetensors` files with **Import File** (Kohya `lora_unet_…` /
+  `lora_te_…` files and diffusers/PEFT `lora_A`/`lora_B` files). SDXL and other LoRAs
+  are refused with a message.
+- Tap the **LoRA** chip above the text box: switch LoRAs on/off and set each weight
+  (-1.0 to 2.0, start with 0.8). Several can be on at once.
+- **Trigger words** from the LoRA file are shown on its card; tap one to add it to your
+  prompt.
+- Changing LoRAs or weights takes a few seconds before the next image (the model is
+  reloaded clean, then the LoRAs are mixed in), so the base model never gets damaged.
+- Linear layers, 1×1 and 3×3 convolutions (LoCon) are applied. LyCORIS LoHa/LoKr parts
+  are skipped, and a message tells you how many.
+
+### Paint area (inpainting, MLX models)
+
+1. In **Edit Picture**, tap **Paint area** under the photo.
+2. Paint the part that should change (red). Use the slider for brush size, Eraser,
+   Undo or Clear, then **Done**.
+3. Describe the whole picture you want and send. Only the painted area changes, with
+   soft edges. Strength (75 % by default with a painted area) applies to that area.
+4. SD 1.5 inpainting checkpoints give the cleanest results; normal models work too.
+
+### Hi-res fix (MLX models)
+
+Settings › Advanced › **Hi-res fix**: makes the image at your size, enlarges it 1.5×,
+then runs a second pass at about 50 % strength with its own steps (e.g. 512×768 →
+768×1152). It uses tiled decoding to save memory, and warns or skips if memory is too
+low. It takes roughly twice as long.
+
 ### Speed tips (Core ML)
 
 - Keep **Settings › Keep model in memory** on. The model then loads once (in the
@@ -173,7 +205,9 @@ created images (`Generated`), each with a `.json` file listing its settings.
 
 - **SD 1.5 only.** SDXL, SD 2.x, SD3 and Flux are refused.
 - **LoRAs only work with MLX models** (single `.safetensors` checkpoints),
-  not Core ML models. (Applied in Phase 4.)
+  not Core ML models. Painted-area edits and hi-res fix are MLX-only too.
+- **Edit Picture runs Steps × Strength steps** (e.g. 25 steps at 50 % = 13 steps);
+  the number is shown under the Strength slider.
 - **Core ML models make one size only** (the size they were built for, usually
   512×512), and only offer the DPM++ 2M and PNDM samplers. The first image after
   loading a Core ML model can take a minute while iOS prepares it for the Neural Engine.

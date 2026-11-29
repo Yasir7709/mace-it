@@ -44,6 +44,12 @@ struct RootView: View {
                 .presentationBackground(.ultraThinMaterial)
                 .presentationCornerRadius(28)
         }
+        .sheet(isPresented: $app.showLoRASheet) {
+            stores(LoRAQuickSheet())
+                .presentationDetents([.medium, .large])
+                .presentationBackground(.ultraThinMaterial)
+                .presentationCornerRadius(28)
+        }
         .sheet(isPresented: $app.showModelsSheet) {
             stores(ModelsView(isSheet: true))
                 .presentationDetents([.large])
@@ -51,6 +57,20 @@ struct RootView: View {
         }
         .fullScreenCover(item: $app.viewerItem) { item in
             stores(ImageViewer(start: item))
+        }
+        .fullScreenCover(isPresented: $app.showMaskEditor) {
+            if let image = app.attachedImage {
+                MaskEditor(image: image, initialStrokes: app.maskStrokes) { mask, strokes in
+                    let hadMask = app.maskImage != nil
+                    app.maskImage = mask
+                    app.maskStrokes = strokes
+                    if mask != nil && !hadMask {
+                        // Painted edits default to 75 % strength.
+                        settingsStore.settings.strength = GenerationSettings.maskStrengthDefault
+                    }
+                }
+                .preferredColorScheme(.dark)
+            }
         }
         .fullScreenCover(isPresented: $app.showCamera) {
             CameraPicker { image in

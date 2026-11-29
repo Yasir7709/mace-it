@@ -71,6 +71,9 @@ struct GenerationSettings: Codable, Equatable {
     var clipSkip: Int = 1
     var tiledVAE: Bool = false
     var hiresFix: Bool = false
+    /// Hi-res fix second pass (MLX): its own step count and strength.
+    var hiresSteps: Int = 15
+    var hiresStrength: Double = 0.5
 
     // Machine
     var keepModelInMemory: Bool = true
@@ -81,7 +84,7 @@ struct GenerationSettings: Codable, Equatable {
     var previewEvery: Int = 3
 
     /// Bumped when defaults change, so old saved files can be updated once.
-    static let currentVersion = 2
+    static let currentVersion = 3
     var settingsVersion: Int = GenerationSettings.currentVersion
 
     init() {}
@@ -102,12 +105,23 @@ struct GenerationSettings: Codable, Equatable {
         clipSkip = (try? c.decode(Int.self, forKey: .clipSkip)) ?? defaults.clipSkip
         tiledVAE = (try? c.decode(Bool.self, forKey: .tiledVAE)) ?? defaults.tiledVAE
         hiresFix = (try? c.decode(Bool.self, forKey: .hiresFix)) ?? defaults.hiresFix
+        hiresSteps = (try? c.decode(Int.self, forKey: .hiresSteps)) ?? defaults.hiresSteps
+        hiresStrength = (try? c.decode(Double.self, forKey: .hiresStrength)) ?? defaults.hiresStrength
         keepModelInMemory = (try? c.decode(Bool.self, forKey: .keepModelInMemory)) ?? defaults.keepModelInMemory
         preferCoreML = (try? c.decode(Bool.self, forKey: .preferCoreML)) ?? defaults.preferCoreML
         coreMLCompute = (try? c.decode(CoreMLCompute.self, forKey: .coreMLCompute)) ?? defaults.coreMLCompute
         previewEvery = (try? c.decode(Int.self, forKey: .previewEvery)) ?? defaults.previewEvery
         settingsVersion = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 1
     }
+
+    /// Edit Picture runs Steps × Strength denoising steps (rounded, at least 1).
+    static func stepsRun(steps: Int, strength: Double) -> Int {
+        return max(1, Int((Double(steps) * min(1, max(0, strength))).rounded()))
+    }
+
+    /// Default strength for Edit Picture, and when a painted mask is used.
+    static let editStrengthDefault = 0.65
+    static let maskStrengthDefault = 0.75
 
     /// Keeps every value inside its allowed range.
     mutating func clamp() {
@@ -117,6 +131,8 @@ struct GenerationSettings: Codable, Equatable {
         batchSize = min(2, max(1, batchSize))
         clipSkip = min(2, max(1, clipSkip))
         previewEvery = min(10, max(0, previewEvery))
+        hiresSteps = min(40, max(5, hiresSteps))
+        hiresStrength = min(0.8, max(0.2, hiresStrength))
         if seed < -1 { seed = -1 }
         if seed > Int(UInt32.max) { seed = Int(UInt32.max) }
     }

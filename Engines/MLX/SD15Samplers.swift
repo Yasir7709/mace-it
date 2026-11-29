@@ -93,8 +93,11 @@ enum SD15Sampler {
 
     /// k-diffusion samplers (Euler A, Euler, DPM++ 2M, DPM++ 2M Karras).
     /// `sigmas` is the full schedule ending in 0; `x` already includes the starting noise.
+    /// `afterStep(x, i)` (optional) can change the latents after step i; used for
+    /// masked edits to put the (noised) original back outside the painted area.
     static func runK(sampler: Sampler, x start: MLXArray, sigmas: [Double], seed: UInt64,
-                     denoise: Denoiser, onStep: StepCallback) -> MLXArray? {
+                     denoise: Denoiser, onStep: StepCallback,
+                     afterStep: ((MLXArray, Int) -> MLXArray)? = nil) -> MLXArray? {
         var x = start
         let total = sigmas.count - 1
         var oldDenoised: MLXArray? = nil
@@ -144,6 +147,7 @@ enum SD15Sampler {
                 oldDenoised = denoised
             }
 
+            if let hook = afterStep { x = hook(x, i) }
             eval(x)
             if !onStep(i + 1, total, denoised) { return nil }
         }
@@ -154,7 +158,8 @@ enum SD15Sampler {
     /// `predictNoise(x, t)` returns the UNet's epsilon for latents x at integer timestep t.
     static func runDDIM(x start: MLXArray, timesteps: [Int], schedule: SD15Schedule,
                         predictNoise: (_ x: MLXArray, _ t: Int) -> MLXArray,
-                        onStep: StepCallback) -> MLXArray? {
+                        onStep: StepCallback,
+                        afterStep: ((MLXArray, Int) -> MLXArray)? = nil) -> MLXArray? {
         var x = start
         let total = timesteps.count
         for (i, t) in timesteps.enumerated() {
@@ -164,6 +169,7 @@ enum SD15Sampler {
             let eps = predictNoise(x, t)
             let predX0 = (x - eps * Float((1 - a).squareRoot())) / Float(a.squareRoot())
             x = predX0 * Float(aPrev.squareRoot()) + eps * Float((1 - aPrev).squareRoot())
+            if let hook = afterStep { x = hook(x, i) }
             eval(x)
             if !onStep(i + 1, total, predX0) { return nil }
         }

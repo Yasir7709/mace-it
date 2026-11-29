@@ -81,7 +81,7 @@ struct BasicSettingsSection: View {
             if app.mode == .edit {
                 SliderRow(title: "Strength", value: $settingsStore.settings.strength, range: 0...1, step: 0.01,
                           valueText: "\(Int((settingsStore.settings.strength * 100).rounded()))%",
-                          footnote: "100% ignores the photo · lower keeps more of it")
+                          footnote: "Will run \(GenerationSettings.stepsRun(steps: settingsStore.settings.steps, strength: settingsStore.settings.strength)) of \(settingsStore.settings.steps) steps · 100% ignores the photo.\nDescribe the whole result you want, not the change.")
             }
         } header: {
             Text("Generation")
@@ -212,20 +212,50 @@ struct AdvancedSettingsSection: View {
         .onAppear { seedText = String(settingsStore.settings.seed) }
 
         Section {
-            Picker("CLIP skip", selection: $settingsStore.settings.clipSkip) {
-                Text("1").tag(1)
-                Text("2").tag(2)
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("CLIP skip")
+                    Spacer()
+                    Picker("CLIP skip", selection: $settingsStore.settings.clipSkip) {
+                        Text("1").tag(1)
+                        Text("2").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 120)
+                    .labelsHidden()
+                }
+                Text("2 ignores the text encoder's last layer; many anime and stylised models look better with 2.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
-            .pickerStyle(.segmented)
             .disabled(models.activeEngine == .coreML)
             Toggle("Tiled VAE decoding", isOn: $settingsStore.settings.tiledVAE)
             Toggle("Hi-res fix", isOn: $settingsStore.settings.hiresFix)
-                .disabled(true)
+                .disabled(models.activeEngine != .mlx)
+            if settingsStore.settings.hiresFix && models.activeEngine == .mlx {
+                SliderRow(title: "Hi-res steps", value: hiresStepsBinding, range: 5...40, step: 1,
+                          valueText: "\(settingsStore.settings.hiresSteps)")
+                SliderRow(title: "Hi-res strength", value: $settingsStore.settings.hiresStrength, range: 0.2...0.8, step: 0.05,
+                          valueText: "\(Int((settingsStore.settings.hiresStrength * 100).rounded()))%",
+                          footnote: "Runs \(GenerationSettings.stepsRun(steps: settingsStore.settings.hiresSteps, strength: settingsStore.settings.hiresStrength)) extra steps at 1.5× size (\(hiresSizeText)).")
+            }
         } header: {
             Text("Quality")
         } footer: {
-            Text("CLIP skip works with MLX models only. Tiled VAE lowers memory use while decoding. Hi-res fix arrives in Phase 4.")
+            Text("CLIP skip, hi-res fix and painted-area edits work with MLX models only. Tiled VAE decodes big images in pieces to save memory (hi-res fix always uses it). Hi-res fix is skipped for painted-area edits.")
         }
+    }
+
+    private var hiresStepsBinding: Binding<Double> {
+        Binding(get: { Double(settingsStore.settings.hiresSteps) },
+                set: { settingsStore.settings.hiresSteps = Int($0.rounded()) })
+    }
+
+    private var hiresSizeText: String {
+        let s = settingsStore.settings
+        let w = max(64, Int((Double(s.width) * 1.5 / 64).rounded()) * 64)
+        let h = max(64, Int((Double(s.height) * 1.5 / 64).rounded()) * 64)
+        return "\(w)×\(h)"
     }
 
     private func commitSeed() {

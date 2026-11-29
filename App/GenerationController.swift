@@ -39,6 +39,8 @@ final class GenerationController: ObservableObject {
     /// Models that already made an image this session (their first run is slower).
     private var warmedModels: Set<String> = []
     private var preloadTask: Task<Void, Never>?
+    /// True while the current run includes a hi-res pass (for the card text).
+    @Published private(set) var activeHires = false
     private var preloadedKey: String?
 
     var visibleJobs: [GenerationJob] {
@@ -48,6 +50,7 @@ final class GenerationController: ObservableObject {
     func start(prompt: String,
                mode: GenerationMode,
                inputImage: UIImage?,
+               mask: UIImage? = nil,
                settings: GenerationSettings,
                model: ImportedModel?,
                loras: [ImportedLoRA],
@@ -77,6 +80,19 @@ final class GenerationController: ObservableObject {
         }
         let baseSeed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         let input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
+        // Painted area and hi-res fix are MLX features.
+        let maskImage: CGImage? = (kind == .mlx && input != nil) ? mask?.cgImage : nil
+        if mask != nil && input != nil && kind == .coreML {
+            notice = "Painted areas need an MLX model, so the whole picture was edited."
+        }
+        if maskImage != nil && mode == .edit && settings.strength < 0.3 {
+            notice = "Strength is low, so the painted area will barely change."
+        }
+        if kind == .mlx && s.hiresFix && maskImage == nil {
+            activeHires = true
+        } else {
+            activeHires = false
+        }
         let modelName = model?.displayName ?? "Preview"
 
         // LoRAs only apply to MLX models (Phase 4).
@@ -91,6 +107,8 @@ final class GenerationController: ObservableObject {
         activeWidth = s.width
         activeHeight = s.height
         activeInfo = "\(modelName) · \(s.steps) steps · CFG \(GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
+        if !loraSelections.isEmpty { activeInfo += " · \(loraSelections.count) LoRA" + (loraSelections.count == 1 ? "" : "s") }
+        if kind == .mlx && s.hiresFix && !(mode == .edit && mask != nil) { activeInfo += " · hi-res" }
         statusText = kind == .preview ? "Loading model…" : preparingText(kind: kind, modelPath: model?.url.path)
         errorMessage = nil
         isGenerating = true
@@ -99,7 +117,7 @@ final class GenerationController: ObservableObject {
 
         runTask = Task { [weak self] in
             guard let self = self else { return }
-            await self.run(text: text, mode: mode, input: input, settings: s, kind: kind,
+            await self.run(text: text, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
                            descriptor: descriptor, modelName: modelName,
                            loras: loraSelections, gallery: gallery)
         }
@@ -123,7 +141,7 @@ final class GenerationController: ObservableObject {
         return fresh
     }
 
-    private func run(text: String, mode: GenerationMode, input: CGImage?, settings s: GenerationSettings,
+    private func run(text: String, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
                      kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String,
                      loras: [LoRASelection], gallery: GalleryStore) async {
         let engine = obtainEngine(kind: kind, modelPath: descriptor?.url.path)
@@ -172,7 +190,11 @@ final class GenerationController: ObservableObject {
                 loras: loras,
                 clipSkip: s.clipSkip,
                 tiledVAE: s.tiledVAE,
-                previewEvery: s.previewEvery
+                previewEvery: s.previewEvery,
+                mask: mask,
+                hiresFix: kind == .mlx && s.hiresFix,
+                hiresSteps: s.hiresSteps,
+                hiresStrength: s.hiresStrength
             )
 
             var finalImage: CGImage?
@@ -245,7 +267,9 @@ final class GenerationController: ObservableObject {
                     guard let a = lastStepAt, let b = finishedAt else { return nil }
                     return b.timeIntervalSince(a)
                 }(),
-                computeUnits: GenerationController.computeDescription(kind: kind, settings: s)
+                computeUnits: GenerationController.computeDescription(kind: kind, settings: s),
+                hiresFix: (kind == .mlx && s.hiresFix && mask == nil) ? true : nil,
+                paintedArea: mask != nil ? true : nil
             )
             loadSeconds = 0 // the 2nd image of a batch reuses the loaded model
 

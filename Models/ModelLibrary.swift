@@ -80,6 +80,8 @@ struct ImportedLoRA: Codable, Identifiable, Hashable {
     /// -1.0 ... 2.0, default 0.8
     var weight: Double
     var importedAt: Date
+    /// Trigger words read from the file's metadata (tap to add to the prompt).
+    var triggerWords: [String]? = nil
 
     var url: URL { AppPaths.lorasFolder.appendingPathComponent(relativePath) }
 }
@@ -137,6 +139,10 @@ final class ModelStore: ObservableObject {
                 models[index].supportsEdit = info.hasEncoder
                 changed = true
             }
+        }
+        for index in loras.indices where loras[index].triggerWords == nil {
+            loras[index].triggerWords = SafetensorsInspector.triggerWords(url: loras[index].url)
+            changed = true
         }
         if changed { save() }
     }

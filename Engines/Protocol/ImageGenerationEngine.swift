@@ -76,6 +76,12 @@ struct GenerationRequest {
     var tiledVAE: Bool
     /// Send a live preview every N steps (0 = never).
     var previewEvery: Int = 3
+    /// Edit Picture mask (white = change), same framing as inputImage. MLX only.
+    var mask: CGImage? = nil
+    /// Hi-res fix (MLX only): upscale 1.5× and run a second img2img pass.
+    var hiresFix: Bool = false
+    var hiresSteps: Int = 15
+    var hiresStrength: Double = 0.5
 }
 
 /// Progress events streamed by an engine while it works.

@@ -293,6 +293,7 @@ struct ModelCard: View {
 struct LoRACard: View {
     let lora: ImportedLoRA
     @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var app: AppState
     @State private var weight: Double = 0.8
 
     var body: some View {
@@ -325,9 +326,44 @@ struct LoRACard: View {
                     .frame(width: 40, alignment: .trailing)
             }
             .opacity(lora.enabled ? 1 : 0.45)
+            if let words = lora.triggerWords, !words.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Trigger words · tap to add to the prompt")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(words, id: \.self) { word in
+                                Button {
+                                    addToPrompt(word)
+                                } label: {
+                                    Text(word)
+                                        .font(.system(size: 12, weight: .medium))
+                                        .lineLimit(1)
+                                        .padding(.horizontal, 10)
+                                        .frame(height: 30)
+                                        .background(Capsule().fill(Color.white.opacity(0.1)))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+            }
         }
         .padding(.vertical, 4)
         .onAppear { weight = lora.weight }
+    }
+
+    private func addToPrompt(_ word: String) {
+        let current = app.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if current.lowercased().contains(word.lowercased()) {
+            app.showToast("“\(word)” is already in the prompt")
+            return
+        }
+        app.prompt = current.isEmpty ? word : current + ", " + word
+        app.showToast("Added “\(word)” to the prompt")
+        if !lora.enabled { models.setLoRAEnabled(lora.id, true) }
     }
 }
 
