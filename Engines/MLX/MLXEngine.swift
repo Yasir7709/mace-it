@@ -26,6 +26,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     /// LoRAs currently merged into the UNet ("" = clean weights) and their tensors.
     private var appliedLoRAKey: String = ""
     private var loraArrays: [String: [String: MLXArray]] = [:]
+    private var unetReports: [SD15LoRA.Report] = []
     private let schedule = SD15Schedule()
 
     var isLoaded: Bool {
@@ -79,6 +80,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         unet = nil
         appliedLoRAKey = ""
         loraArrays = [:]
+        unetReports = []
         vae = nil
         folder = nil
         loadedKey = nil
@@ -92,12 +94,16 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     /// Loads an fp16 safetensors file into a module and checks every name and shape.
-    static func loadWeights(into module: Module, from url: URL, what: String) throws {
+    /// `merge` (optional) can change the complete weight list before it is loaded
+    /// (used to add LoRAs).
+    static func loadWeights(into module: Module, from url: URL, what: String,
+                            merge: ((inout [String: MLXArray]) -> Void)? = nil) throws {
         let arrays = try loadArrays(url: url)
         var weights: [String: MLXArray] = [:]
         for (k, v) in arrays {
             weights[k] = v.dtype == .float16 ? v : v.asType(.float16)
         }
+        merge?(&weights)
         do {
             try module.update(parameters: ModuleParameters.unflattened(weights), verify: [.all])
         } catch {
@@ -134,6 +140,20 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             continuation.yield(.failed("The MLX model isn't loaded. Please try again."))
             return
         }
+        // Several images: painted edits, inpainting models and hi-res fix run them one
+        // after another; plain images and edits run as one real batch.
+        let count = max(1, min(4, request.batchCount))
+        let isInpaintUNet = (current()?.0.inChannels ?? 4) == 9
+        if count > 1 && (request.mask != nil || request.hiresFix || isInpaintUNet) {
+            for k in 0..<count {
+                if isCancelled() { return }
+                var single = request
+                single.batchCount = 1
+                single.seed = request.seed &+ UInt32(k)
+                run(single, continuation: continuation)
+            }
+            return
+        }
         let width = (request.width / 64) * 64, height = (request.height / 64) * 64
         guard width >= 256, height >= 256 else {
             continuation.yield(.failed("Image size must be at least 256×256 and a multiple of 64."))
@@ -152,7 +172,8 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             if cond.truncated {
                 continuation.yield(.notice("Your prompt is longer than 77 tokens, so the end was cut off."))
             }
-            let context = try encodeText(ids: uncond.ids + cond.ids, folder: folder, clipSkip: request.clipSkip)
+            let context = try encodeText(ids: uncond.ids + cond.ids, folder: folder, clipSkip: request.clipSkip,
+                                         loras: request.loras, continuation: continuation)
             if isCancelled() { return }
 
             // 2) Inputs for Edit Picture / painted mask / inpainting models.
@@ -207,18 +228,39 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             continuation.yield(.progress(step: 0, total: totalSteps, preview: nil))
 
             // 4) First pass.
-            let noise1 = SD15Sampler.noise(shape: [1, lh, lw, SD15.latentChannels], seed: seed).asType(.float16)
+            // Batch: one noise per image (seed, seed+1, …), the prompt repeated per image.
+            var noises: [MLXArray] = []
+            for k in 0..<count {
+                noises.append(SD15Sampler.noise(shape: [1, lh, lw, SD15.latentChannels], seed: seed &+ UInt64(k)))
+            }
+            let noise1 = (count == 1 ? noises[0] : concatenated(noises, axis: 0)).asType(.float16)
+            var batchContext = context
+            var batchInit = initLatents
+            if count > 1 {
+                let halves = split(context, parts: 2, axis: 0)
+                batchContext = concatenated(Array(repeating: halves[0], count: count) + Array(repeating: halves[1], count: count), axis: 0)
+                if let x0 = initLatents { batchInit = concatenated(Array(repeating: x0, count: count), axis: 0) }
+            }
             let blend: MLXArray? = (isInpaintModel ? nil : latentMask)
-            guard let latents = samplePass(unet: unet, context: context, extras: inpaintExtras,
+            guard let latents = samplePass(unet: unet, context: batchContext, extras: inpaintExtras,
                                            sampler: request.sampler, steps: request.steps, strength: strength,
-                                           initLatents: initLatents, noise: noise1, seed: seed,
+                                           initLatents: batchInit, noise: noise1, seed: seed,
                                            cfg: Float(request.cfgScale), mask: blend,
-                                           stepOffset: 0, totalSteps: totalSteps,
+                                           stepOffset: 0, totalSteps: totalSteps, batch: count,
                                            previewEvery: request.previewEvery, continuation: continuation)
             else { return }
             if isCancelled() { return }
 
             // 5) Decode (tiled when asked, or when the image is large).
+            if count > 1 {
+                for part in split(latents, parts: count, axis: 0) {
+                    if isCancelled() { return }
+                    if let img = decodeLatents(part, vae: vae, tiled: request.tiledVAE || bigImage) {
+                        continuation.yield(.finished(img))
+                    }
+                }
+                return
+            }
             var image = decodeLatents(latents, vae: vae, tiled: request.tiledVAE || bigImage)
 
             // 6) Hi-res fix: upscale 1.5×, then img2img at ~50 % with its own steps.
@@ -277,6 +319,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     private func samplePass(unet: SD15UNet, context: MLXArray, extras: MLXArray?, sampler: Sampler,
                             steps: Int, strength: Double, initLatents: MLXArray?, noise: MLXArray,
                             seed: UInt64, cfg: Float, mask: MLXArray?, stepOffset: Int, totalSteps: Int,
+                            batch: Int = 1,
                             previewEvery: Int,
                             continuation: AsyncStream<GenerationEvent>.Continuation) -> MLXArray? {
         // Classifier-free guidance: uncond + cond in one batch.
@@ -293,7 +336,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             let shown = stepOffset + step
             var preview: CGImage? = nil
             if previewEvery > 0 && (shown % previewEvery == 0 || shown == totalSteps) {
-                preview = MLXImage.latentPreview(denoised)
+                preview = MLXImage.latentPreview(batch > 1 ? split(denoised, parts: batch, axis: 0)[0] : denoised)
             }
             continuation.yield(.progress(step: shown, total: totalSteps, preview: preview))
             return !self.isCancelled()
@@ -373,47 +416,48 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
 
     // MARK: LoRAs
 
-    /// Returns a UNet with exactly the requested LoRAs merged. Reloads clean weights from
-    /// disk only when a different LoRA set had been merged before.
+    /// Returns a UNet with exactly the requested LoRAs merged. The LoRA deltas are added
+    /// to the complete clean weight list read from disk, which is then loaded with the
+    /// same full, verified update as a normal load — so the model really uses them.
+    /// Only happens when the LoRA set or a weight changes.
     private func prepareUNet(loras: [LoRASelection], continuation: AsyncStream<GenerationEvent>.Continuation) throws -> SD15UNet {
         guard let (unet, _, folder) = current() else { throw MLXEngineError.friendly("The MLX model isn't loaded.") }
         let key = loras.map { "\($0.fileURL.path)#\($0.weight)" }.sorted().joined(separator: "|")
         if key == appliedLoRAKey { return unet }
 
-        var target = unet
-        if !appliedLoRAKey.isEmpty {
-            // The current UNet has another LoRA set merged: start again from clean weights.
-            replaceUNet(nil)
-            GPU.clearCache()
-            let fresh = SD15UNet(inChannels: SD15Converter.storedInChannels(folder: folder))
-            try MLXEngine.loadWeights(into: fresh, from: folder.appendingPathComponent(SD15.unetFile), what: "UNet")
-            replaceUNet(fresh)
-            target = fresh
-        }
-        loraArrays = [:]
-        appliedLoRAKey = ""
-        if loras.isEmpty { return target }
-
-        var loaded: [(name: String, arrays: [String: MLXArray], weight: Double)] = []
+        // Read the LoRA files (kept while this set is active; the text encoder needs them too).
+        var newArrays: [String: [String: MLXArray]] = [:]
+        var sets: [(name: String, arrays: [String: MLXArray], weight: Double)] = []
         for lora in loras {
             do {
                 let arrays = try loadArrays(url: lora.fileURL)
-                loraArrays[lora.fileURL.path] = arrays
-                loaded.append((lora.name, arrays, lora.weight))
+                newArrays[lora.fileURL.path] = arrays
+                sets.append((lora.name, arrays, lora.weight))
             } catch {
                 continuation.yield(.notice("LoRA “\(lora.name)” couldn't be read and was skipped."))
             }
         }
-        let reports = try SD15LoRA.apply(loaded, to: target, part: .unet)
-        appliedLoRAKey = key
-        for r in reports {
-            if r.applied == 0 {
-                continuation.yield(.notice("LoRA “\(r.name)” didn't match this model's UNet (it may be for another base model)."))
-            } else if r.skipped > 0 {
-                continuation.yield(.notice("LoRA “\(r.name)”: applied \(r.applied) layers, skipped \(r.skipped) it can't use (e.g. LyCORIS)."))
-            }
+
+        if appliedLoRAKey.isEmpty && sets.isEmpty {
+            return unet // clean model, no LoRAs: nothing to do
         }
-        return target
+
+        // Start from clean weights on disk and load them (with LoRAs merged) fresh.
+        replaceUNet(nil)
+        GPU.clearCache()
+        let fresh = SD15UNet(inChannels: SD15Converter.storedInChannels(folder: folder))
+        var reports: [SD15LoRA.Report] = []
+        try MLXEngine.loadWeights(into: fresh, from: folder.appendingPathComponent(SD15.unetFile), what: "UNet") { weights in
+            reports = SD15LoRA.merge(sets, into: &weights, part: .unet)
+        }
+        replaceUNet(fresh)
+        loraArrays = newArrays
+        appliedLoRAKey = key
+        unetReports = reports
+        for r in reports where r.applied == 0 && r.total > 0 {
+            continuation.yield(.notice("LoRA “\(r.name)” didn't match this model's UNet (it may be for another base model)."))
+        }
+        return fresh
     }
 
     private func replaceUNet(_ newUNet: SD15UNet?) {
@@ -422,40 +466,40 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Loads the text encoder, merges text LoRAs, encodes [uncond, cond], frees it again.
-    private func encodeText(ids: [Int32], folder: URL, clipSkip: Int) throws -> MLXArray {
+    /// Loads the text encoder (with text LoRAs merged), encodes [uncond, cond], frees it.
+    private func encodeText(ids: [Int32], folder: URL, clipSkip: Int,
+                            loras: [LoRASelection],
+                            continuation: AsyncStream<GenerationEvent>.Continuation) throws -> MLXArray {
         let url = folder.appendingPathComponent(SD15.textFile)
         guard FileManager.default.fileExists(atPath: url.path) else {
             throw MLXEngineError.friendly("The converted text encoder is missing. Delete the model and import it again.")
         }
+        let sets: [(name: String, arrays: [String: MLXArray], weight: Double)] = loras.compactMap { lora in
+            guard let arrays = loraArrays[lora.fileURL.path] else { return nil }
+            return (lora.name, arrays, lora.weight)
+        }
+        var textReports: [SD15LoRA.Report] = []
         var context: MLXArray
         do {
             let encoder = CLIPTextModel()
-            try MLXEngine.loadWeights(into: encoder, from: url, what: "text encoder")
-            if !loraArrays.isEmpty {
-                let weights = currentLoRAWeights()
-                let sets = loraArrays.compactMap { (path, arrays) -> (name: String, arrays: [String: MLXArray], weight: Double)? in
-                    guard let w = weights[path] else { return nil }
-                    return (URL(fileURLWithPath: path).lastPathComponent, arrays, w)
-                }
-                _ = try SD15LoRA.apply(sets, to: encoder, part: .text)
+            try MLXEngine.loadWeights(into: encoder, from: url, what: "text encoder") { weights in
+                if !sets.isEmpty { textReports = SD15LoRA.merge(sets, into: &weights, part: .text) }
             }
             let input = MLXArray(ids, [2, SD15.maxTokens])
             context = encoder(input, clipSkip: clipSkip)
             eval(context)
         }
         GPU.clearCache()
-        return context
-    }
 
-    /// path → weight of the LoRAs merged right now (parsed back from the key).
-    private func currentLoRAWeights() -> [String: Double] {
-        var result: [String: Double] = [:]
-        for part in appliedLoRAKey.split(separator: "|") {
-            let bits = part.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false)
-            if bits.count == 2, let w = Double(bits[1]) { result[String(bits[0])] = w }
+        // Tell the app how many layers of each LoRA were applied (UNet + text encoder).
+        for lora in loras {
+            let u = unetReports.first { $0.name == lora.name }
+            let t = textReports.first { $0.name == lora.name }
+            let applied = (u?.applied ?? 0) + (t?.applied ?? 0)
+            let total = (u?.total ?? 0) + (t?.total ?? 0)
+            continuation.yield(.loraReport(name: lora.name, applied: applied, total: total))
         }
-        return result
+        return context
     }
 
     private func loadTokenizer() throws -> CLIPTokenizer {

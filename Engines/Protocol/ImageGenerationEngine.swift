@@ -82,6 +82,8 @@ struct GenerationRequest {
     var hiresFix: Bool = false
     var hiresSteps: Int = 15
     var hiresStrength: Double = 0.5
+    /// Images to make in ONE batch ("Generate at the same time"). 1 = one image.
+    var batchCount: Int = 1
 }
 
 /// Progress events streamed by an engine while it works.
@@ -91,6 +93,8 @@ enum GenerationEvent {
     case failed(String)
     /// A short message for the person (e.g. "prompt was cut at 77 tokens").
     case notice(String)
+    /// How many layers of a LoRA were applied (MLX).
+    case loraReport(name: String, applied: Int, total: Int)
 }
 
 /// Description of the model an engine should load.

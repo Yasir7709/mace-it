@@ -75,6 +75,12 @@ enum ModelImporter {
 
         switch result.kind {
         case .rejected(let reason):
+            // LoRAs for other families (e.g. SDXL) are kept, marked "Not compatible", so
+            // they can be used once a matching model type is supported.
+            if SafetensorsInspector.looksLikeLoRA(url: source) {
+                return importLoRA(source: source, move: move, name: name, size: size,
+                                  family: ModelFamily.fromRejection(reason))
+            }
             return .rejected(fileName: fileName, reason: reason)
 
         case .sd15Checkpoint(let inpainting):
@@ -94,17 +100,29 @@ enum ModelImporter {
             return .model(model)
 
         case .sd15LoRA:
-            let dest = uniqueURL(in: AppPaths.lorasFolder, fileName: fileName)
-            do {
-                try transfer(source, to: dest, move: move)
-            } catch {
-                return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
-            }
-            var lora = ImportedLoRA(id: UUID(), name: name, relativePath: dest.lastPathComponent,
-                                    sizeBytes: size, enabled: false, weight: 0.8, importedAt: Date())
-            lora.triggerWords = SafetensorsInspector.triggerWords(url: dest)
-            return .lora(lora)
+            return importLoRA(source: source, move: move, name: name, size: size, family: .sd15)
         }
+    }
+
+    /// Copies a LoRA in and stores what we know about it: family, how many of its layers
+    /// apply to SD 1.5 (from the header only), trigger words and a readable name.
+    static func importLoRA(source: URL, move: Bool, name: String, size: Int64, family: ModelFamily) -> Outcome {
+        let fileName = source.lastPathComponent
+        let dest = uniqueURL(in: AppPaths.lorasFolder, fileName: fileName)
+        do {
+            try transfer(source, to: dest, move: move)
+        } catch {
+            return .rejected(fileName: fileName, reason: "Copying failed: \(error.localizedDescription). Is there enough free space?")
+        }
+        var lora = ImportedLoRA(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                sizeBytes: size, enabled: false, weight: 0.8, importedAt: Date())
+        lora.triggerWords = SafetensorsInspector.triggerWords(url: dest)
+        lora.family = family.rawValue
+        let analysis = SD15LoRA.analyze(shapes: SafetensorsInspector.shapes(url: dest))
+        lora.layersTotal = analysis.total
+        lora.layersMatched = family == .sd15 ? analysis.matched : 0
+        lora.customName = LoRANaming.betterName(fileName: name, url: dest)
+        return .lora(lora)
     }
 
     enum ConvertResult {

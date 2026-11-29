@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import os
 
 /// One image being made (a batch of 2 has two jobs).
 struct GenerationJob: Identifiable {
@@ -97,7 +98,7 @@ final class GenerationController: ObservableObject {
 
         // LoRAs only apply to MLX models (Phase 4).
         let loraSelections: [LoRASelection] = (kind == .mlx)
-            ? loras.map { LoRASelection(name: $0.name, fileURL: $0.url, weight: $0.weight) }
+            ? loras.map { LoRASelection(name: $0.displayName, fileURL: $0.url, weight: $0.weight) }
             : []
 
         jobs = (0..<s.batchSize).map { i in
@@ -119,6 +120,7 @@ final class GenerationController: ObservableObject {
             guard let self = self else { return }
             await self.run(text: text, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
                            descriptor: descriptor, modelName: modelName,
+                           modelKey: model?.id.uuidString ?? "preview",
                            loras: loraSelections, gallery: gallery)
         }
     }
@@ -142,7 +144,7 @@ final class GenerationController: ObservableObject {
     }
 
     private func run(text: String, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
-                     kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String,
+                     kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String, modelKey: String,
                      loras: [LoRASelection], gallery: GalleryStore) async {
         let engine = obtainEngine(kind: kind, modelPath: descriptor?.url.path)
         // If the model is already in memory (kept, or preloaded in the background)
@@ -159,22 +161,40 @@ final class GenerationController: ObservableObject {
         }
         var loadSeconds: Double = Date().timeIntervalSince(loadStarted)
         if kind != .preview { modelState = .ready }
-        if let d = descriptor, kind == .coreML { preloadedKey = CoreMLEngine.loadKey(d) }
-        if let d = descriptor, kind == .mlx { preloadedKey = CoreMLEngine.loadKey(d) }
+        if let d = descriptor, kind != .preview { preloadedKey = CoreMLEngine.loadKey(d) }
 
-        let count = jobs.count
-        for i in 0..<count {
+        // One by one (default), or several in one batch when "Generate at the same time"
+        // is on and memory allows it.
+        var groups: [[Int]] = jobs.indices.map { [$0] }
+        if s.parallelBatch && jobs.count > 1 {
+            let allowed = GenerationController.maxParallel(kind: kind, width: s.width, height: s.height)
+            if allowed >= jobs.count {
+                groups = [Array(jobs.indices)]
+            } else {
+                notice = "Not enough free memory for \(jobs.count) at once, so the images are made one by one."
+            }
+        }
+        let hiresRun = (kind == .mlx && s.hiresFix && mask == nil)
+            ? GenerationSettings.stepsRun(steps: s.hiresSteps, strength: s.hiresStrength) : 0
+
+        var queue = groups
+        while !queue.isEmpty {
+            let group = queue.removeFirst()
             if Task.isCancelled { break }
-            guard i < jobs.count else { break }
-            jobs[i].state = .running
+            let first = group[0]
+            guard first < jobs.count else { break }
             let jobStarted = Date()
-            jobs[i].startedAt = jobStarted
+            for i in group where i < jobs.count {
+                jobs[i].state = .running
+                jobs[i].startedAt = jobStarted
+            }
             statusText = preparingText(kind: kind, modelPath: descriptor?.url.path)
             var firstStepAt: Date?
             var firstStep = 0
             var lastStepAt: Date?
             var lastStep = 0
             var stepsTotal = s.steps
+            var loraReports: [String: (Int, Int)] = [:]
 
             let request = GenerationRequest(
                 prompt: text,
@@ -184,7 +204,7 @@ final class GenerationController: ObservableObject {
                 steps: s.steps,
                 cfgScale: s.cfgScale,
                 sampler: s.sampler,
-                seed: jobs[i].seed,
+                seed: jobs[first].seed,
                 strength: input == nil ? 1.0 : s.strength,
                 inputImage: input,
                 loras: loras,
@@ -194,18 +214,16 @@ final class GenerationController: ObservableObject {
                 mask: mask,
                 hiresFix: kind == .mlx && s.hiresFix,
                 hiresSteps: s.hiresSteps,
-                hiresStrength: s.hiresStrength
+                hiresStrength: s.hiresStrength,
+                batchCount: group.count
             )
 
-            var finalImage: CGImage?
+            var finished: [CGImage] = []
             var finishedAt: Date?
             var failure: String?
             for await event in engine.generate(request) {
                 switch event {
                 case .progress(let step, let total, let preview):
-                    guard i < jobs.count else { break }
-                    jobs[i].step = step
-                    jobs[i].total = total
                     stepsTotal = total
                     if step > 0 {
                         let now = Date()
@@ -213,79 +231,213 @@ final class GenerationController: ObservableObject {
                         lastStepAt = now
                         lastStep = step
                     }
-                    if let preview = preview {
-                        jobs[i].preview = UIImage(cgImage: preview)
+                    for i in group where i < jobs.count && jobs[i].state == .running {
+                        jobs[i].step = step
+                        jobs[i].total = total
+                        if let preview = preview { jobs[i].preview = UIImage(cgImage: preview) }
                     }
                 case .finished(let image):
-                    finalImage = image
+                    finished.append(image)
                     finishedAt = Date()
                 case .failed(let message):
                     failure = message
                 case .notice(let message):
                     notice = message
+                case .loraReport(let name, let applied, let total):
+                    loraReports[name] = (applied, total)
+                    lastLoRAReports[name] = (applied, total)
                 }
             }
 
             if Task.isCancelled { break }
             if let failure = failure {
+                if group.count > 1 {
+                    // A batch failed (often memory): fall back to one image at a time.
+                    notice = "Making several at once failed, so the images are made one by one."
+                    for i in group where i < jobs.count { jobs[i].state = .waiting; jobs[i].step = 0 }
+                    queue.insert(contentsOf: group.map { [$0] }, at: 0)
+                    continue
+                }
                 errorMessage = failure
-                if i < jobs.count { jobs[i].state = .failed }
+                if first < jobs.count { jobs[first].state = .failed }
                 break
             }
-            guard let image = finalImage else { break }
+            if finished.isEmpty { break }
             if let path = descriptor?.url.path { warmedModels.insert(path) }
             var secondsPerStep: Double? = nil
             if let a = firstStepAt, let b = lastStepAt, lastStep > firstStep {
                 secondsPerStep = b.timeIntervalSince(a) / Double(lastStep - firstStep)
             }
+            let firstStepSeconds = firstStepAt.map { $0.timeIntervalSince(jobStarted) }
+            let decodeSeconds: Double? = {
+                guard let a = lastStepAt, let b = finishedAt else { return nil }
+                return b.timeIntervalSince(a)
+            }()
 
-            let started = (i < jobs.count ? jobs[i].startedAt : nil) ?? Date()
-            let metadata = ImageMetadata(
-                prompt: text,
-                negativePrompt: s.negativePrompt,
-                width: image.width,
-                height: image.height,
-                steps: s.steps,
-                cfgScale: s.cfgScale,
-                sampler: s.sampler,
-                seed: request.seed,
-                strength: input == nil ? nil : s.strength,
-                mode: input == nil ? .generate : mode,
-                modelName: modelName,
-                engine: kind,
-                clipSkip: s.clipSkip,
-                tiledVAE: s.tiledVAE,
-                loras: loras.map { ImageMetadata.LoRAUse(name: $0.name, weight: $0.weight) },
-                createdAt: Date(),
-                durationSeconds: Date().timeIntervalSince(started),
-                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
-                stepsRun: stepsTotal,
-                secondsPerStep: secondsPerStep,
-                loadSeconds: loadSeconds,
-                firstStepSeconds: firstStepAt.map { $0.timeIntervalSince(jobStarted) },
-                decodeSeconds: { () -> Double? in
-                    guard let a = lastStepAt, let b = finishedAt else { return nil }
-                    return b.timeIntervalSince(a)
-                }(),
-                computeUnits: GenerationController.computeDescription(kind: kind, settings: s),
-                hiresFix: (kind == .mlx && s.hiresFix && mask == nil) ? true : nil,
-                paintedArea: mask != nil ? true : nil
-            )
-            loadSeconds = 0 // the 2nd image of a batch reuses the loaded model
-
-            do {
-                _ = try await gallery.add(image: image, metadata: metadata)
-                if i < jobs.count {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
-                        jobs[i].state = .done
+            for (n, image) in finished.enumerated() {
+                let jobIndex = n < group.count ? group[n] : group[group.count - 1]
+                let metadata = ImageMetadata(
+                    prompt: text,
+                    negativePrompt: s.negativePrompt,
+                    width: image.width,
+                    height: image.height,
+                    steps: s.steps,
+                    cfgScale: s.cfgScale,
+                    sampler: s.sampler,
+                    seed: jobIndex < jobs.count ? jobs[jobIndex].seed : request.seed &+ UInt32(n),
+                    strength: input == nil ? nil : s.strength,
+                    mode: input == nil ? .generate : mode,
+                    modelName: modelName,
+                    engine: kind,
+                    clipSkip: s.clipSkip,
+                    tiledVAE: s.tiledVAE,
+                    loras: loras.map { l in
+                        let r = loraReports[l.name]
+                        return ImageMetadata.LoRAUse(name: l.name, weight: l.weight,
+                                                     appliedLayers: r?.0, totalLayers: r?.1)
+                    },
+                    createdAt: Date(),
+                    durationSeconds: Date().timeIntervalSince(jobStarted) / Double(max(1, finished.count)),
+                    appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+                    stepsRun: stepsTotal,
+                    secondsPerStep: secondsPerStep,
+                    loadSeconds: loadSeconds,
+                    firstStepSeconds: firstStepSeconds,
+                    decodeSeconds: decodeSeconds,
+                    computeUnits: GenerationController.computeDescription(kind: kind, settings: s),
+                    hiresFix: hiresRun > 0 ? true : nil,
+                    paintedArea: mask != nil ? true : nil,
+                    hiresStepsRun: hiresRun > 0 ? hiresRun : nil
+                )
+                loadSeconds = 0 // later images reuse the loaded model
+                do {
+                    _ = try await gallery.add(image: image, metadata: metadata)
+                    if jobIndex < jobs.count {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                            jobs[jobIndex].state = .done
+                        }
                     }
+                } catch {
+                    errorMessage = "Couldn't save the image: \(error.localizedDescription)"
                 }
-            } catch {
-                errorMessage = "Couldn't save the image: \(error.localizedDescription)"
-                break
+            }
+
+            // Learn this phone's speed for the quality-level time estimates.
+            if let sps = secondsPerStep, hiresRun == 0, input == nil, group.count == 1 {
+                TimingStore.shared.record(modelKey: modelKey, secondsPerStep: sps,
+                                          width: s.width, height: s.height,
+                                          overhead: (firstStepSeconds ?? 0) + (decodeSeconds ?? 0))
             }
         }
         finish(unloadEngine: !s.keepModelInMemory)
+    }
+
+    /// How many images may run in one batch, from the memory the app can still use.
+    /// Rough per-image working memory: MLX ≈ 1.1 GB, Core ML ≈ 0.6 GB at 512×512.
+    static func maxParallel(kind: EngineKind, width: Int, height: Int) -> Int {
+        let available = Double(os_proc_available_memory())
+        guard available > 0 else { return 1 }
+        let scale = Double(width * height) / Double(512 * 512)
+        let perImage: Double
+        switch kind {
+        case .mlx: perImage = 1.1e9 * scale
+        case .coreML: perImage = 0.6e9 * scale
+        case .preview: perImage = 0.05e9 * scale
+        }
+        let reserve = 0.8e9
+        let extra = Int((available - reserve) / perImage)
+        return max(1, min(4, 1 + extra))
+    }
+
+    /// LoRA layer counts from the most recent MLX generation (for the LoRA cards).
+    @Published private(set) var lastLoRAReports: [String: (Int, Int)] = [:]
+
+    // MARK: Test LoRA
+
+    /// Per LoRA: "Testing…", or the result of the last test.
+    @Published private(set) var loraTestResults: [UUID: String] = [:]
+
+    /// Makes the same small image with the LoRA off and at weight 1.0 (same seed) and
+    /// reports how different they are. Nothing is saved to the gallery.
+    func testLoRA(_ lora: ImportedLoRA, model: ImportedModel?, settings: GenerationSettings, prompt: String) {
+        guard !isGenerating else {
+            notice = "Wait for the current image to finish first."
+            return
+        }
+        guard let model = model, model.engine == .mlx, !model.needsConversion else {
+            loraTestResults[lora.id] = "Select an MLX model to test LoRAs."
+            return
+        }
+        var s = settings
+        s.width = 512
+        s.height = 512
+        s.steps = min(max(s.steps, 10), 15)
+        s.hiresFix = false
+        s.clamp()
+        let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? ((lora.triggerWords?.first.map { "\($0), " } ?? "") + "portrait photo of a person, detailed face")
+            : prompt
+        isGenerating = true
+        loraTestResults[lora.id] = "Testing… (two small images)"
+        let descriptor = GenerationController.descriptor(for: model, settings: s)
+        let selection = LoRASelection(name: lora.displayName, fileURL: lora.url, weight: 1.0)
+        runTask = Task { [weak self] in
+            guard let self = self else { return }
+            let engine = self.obtainEngine(kind: .mlx, modelPath: model.url.path)
+            do {
+                try await engine.load(model: descriptor)
+            } catch {
+                self.loraTestResults[lora.id] = "Test failed: \(error.localizedDescription)"
+                self.isGenerating = false
+                return
+            }
+            var images: [CGImage] = []
+            var applied = ""
+            for loras in [[LoRASelection](), [selection]] {
+                let request = GenerationRequest(prompt: text, negativePrompt: s.negativePrompt, width: 512, height: 512,
+                                                steps: s.steps, cfgScale: s.cfgScale, sampler: s.sampler, seed: 1234,
+                                                strength: 1.0, inputImage: nil, loras: loras, clipSkip: s.clipSkip,
+                                                tiledVAE: false, previewEvery: 0)
+                for await event in engine.generate(request) {
+                    switch event {
+                    case .finished(let image): images.append(image)
+                    case .loraReport(_, let a, let t): applied = " (\(a) of \(t) layers applied)"
+                    default: break
+                    }
+                }
+                if Task.isCancelled { break }
+            }
+            if images.count == 2 {
+                let diff = GenerationController.difference(images[0], images[1])
+                let percent = String(format: "%.1f", diff * 100)
+                self.loraTestResults[lora.id] = diff > 0.02
+                    ? "Works: the image changed by \(percent)%\(applied)."
+                    : "No visible change (\(percent)%)\(applied). The LoRA may not suit this model."
+            } else {
+                self.loraTestResults[lora.id] = "Test stopped."
+            }
+            self.isGenerating = false
+            self.runTask = nil
+        }
+    }
+
+    /// Mean absolute pixel difference (0…1) of two images, compared at 64×64.
+    static func difference(_ a: CGImage, _ b: CGImage) -> Double {
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var buffer = [UInt8](repeating: 0, count: 64 * 64 * 4)
+            let space = CGColorSpaceCreateDeviceRGB()
+            buffer.withUnsafeMutableBytes { raw in
+                if let ctx = CGContext(data: raw.baseAddress, width: 64, height: 64, bitsPerComponent: 8, bytesPerRow: 256,
+                                       space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) {
+                    ctx.draw(image, in: CGRect(x: 0, y: 0, width: 64, height: 64))
+                }
+            }
+            return buffer
+        }
+        let pa = pixels(a), pb = pixels(b)
+        var sum = 0.0
+        for i in 0..<pa.count where i % 4 != 3 { sum += abs(Double(pa[i]) - Double(pb[i])) }
+        return sum / Double(64 * 64 * 3) / 255.0
     }
 
     /// Text shown on the card until the first step arrives.

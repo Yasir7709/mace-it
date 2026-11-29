@@ -152,25 +152,43 @@ created images (`Generated`), each with a `.json` file listing its settings.
   (2:3, 3:2, 1:1, 9:16, 16:9). Core ML models show one locked size instead
   (e.g. "This model only supports 512×512"). The Generate / Edit Picture pill is
   inside the text box.
-- **Sliders button / ⚙︎:** Steps, CFG, size, sampler, batch (1–2), negative prompt,
-  seed (-1 = random), CLIP skip, tiled VAE, memory options, storage and Clear cache.
+- **Images chip (1–4):** how many images one Send makes. They are made one by one and
+  each appears when it's done (Settings › Advanced › Performance › "Generate at the same
+  time" makes them in one batch when there's enough free memory).
+- **Settings (⚙︎ or sliders button):**
+  - **Simple** (default): pick Very Low, Low, Medium, High or Ultra. Each shows the time
+    per image measured on this phone for the selected model ("~?" until you've made one).
+    Save a model's **recommended settings** (from its Civitai page) and the levels start
+    from them.
+  - **Advanced**: every setting, in cards. Tap **ⓘ** next to any setting for a short
+    explanation. Changing something by hand shows the level as "Custom".
 - **Tap an image:** Save to Photos, Share, Remix (same prompt + settings, new seed),
-  Edit (use it as the starting picture), Info (all settings). Pinch to zoom,
-  swipe for the next one.
+  Edit (use it as the starting picture), Info (all settings, speed, LoRAs and layers).
+  Pinch where you want to zoom, drag to look around, double-tap to zoom in on a spot
+  (double-tap again to reset), swipe for the next one.
+- **Gallery › Select:** tap images (or Select All), then Save to Photos, Share or Delete.
 
 ### LoRAs (MLX models)
 
 - Import SD 1.5 LoRA `.safetensors` files with **Import File** (Kohya `lora_unet_…` /
-  `lora_te_…` files and diffusers/PEFT `lora_A`/`lora_B` files). SDXL and other LoRAs
-  are refused with a message.
-- Tap the **LoRA** chip above the text box: switch LoRAs on/off and set each weight
-  (-1.0 to 2.0, start with 0.8). Several can be on at once.
+  `lora_te_…` files and diffusers/PEFT `lora_A`/`lora_B` files). LoRAs for other model
+  types (e.g. SDXL) are kept but marked **Not compatible**.
+- Each LoRA shows a badge for the selected model: green **Works**, yellow **Partial**
+  ("Applies X of Y layers") or red **Not compatible** (with the reason). Compatible ones
+  are listed first. When you switch models, LoRAs that don't work are turned off
+  automatically and turned back on when you switch back.
+- Tap the **LoRA** chip above the text box (it shows how many are active; an orange dot
+  means a switched-on LoRA can't be used with this model) to set each weight (-1.0 to
+  2.0, start with 0.8). The model menu shows "X of Y LoRAs work" under each model.
+- **Test LoRA** on a card makes two small images with the same seed (LoRA off and on)
+  and tells you how much it changed the picture.
 - **Trigger words** from the LoRA file are shown on its card; tap one to add it to your
-  prompt.
+  prompt. LoRAs with number-only file names use the name stored inside the file, and
+  you can **Rename** any LoRA.
 - Changing LoRAs or weights takes a few seconds before the next image (the model is
   reloaded clean, then the LoRAs are mixed in), so the base model never gets damaged.
 - Linear layers, 1×1 and 3×3 convolutions (LoCon) are applied. LyCORIS LoHa/LoKr parts
-  are skipped, and a message tells you how many.
+  are skipped.
 
 ### Paint area (inpainting, MLX models)
 

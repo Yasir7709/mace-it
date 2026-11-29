@@ -81,7 +81,7 @@ struct ModelsView: View {
                         EmptyRow(icon: "slider.horizontal.below.square.filled.and.square",
                                  text: "No LoRAs yet. Import an SD 1.5 LoRA (.safetensors).")
                     }
-                    ForEach(models.loras) { lora in
+                    ForEach(models.sortedLoRAs) { lora in
                         LoRACard(lora: lora)
                             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                                 Button(role: .destructive) {
@@ -253,6 +253,11 @@ struct ModelCard: View {
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                 }
+                if let summary = models.loraSummary(for: model) {
+                    Text(summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
                 if model.engine == .mlx {
                     if model.needsConversion {
                         Button {
@@ -294,25 +299,56 @@ struct LoRACard: View {
     let lora: ImportedLoRA
     @EnvironmentObject private var models: ModelStore
     @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var generator: GenerationController
+    @EnvironmentObject private var settingsStore: SettingsStore
     @State private var weight: Double = 0.8
+    @State private var renaming = false
+    @State private var newName = ""
+
+    private var compat: LoRACompatibility { models.compatibility(lora) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(lora.name)
+            HStack(alignment: .top) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(lora.displayName)
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1)
-                    Text("SD 1.5 LoRA · \(AppPaths.formatBytes(lora.sizeBytes)) · MLX models only")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
+                    HStack(spacing: 6) {
+                        CompatibilityBadge(compat: compat)
+                        Text("\(lora.familyValue.displayName) LoRA · \(AppPaths.formatBytes(lora.sizeBytes))")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    if let t = lora.layersTotal, t > 0 {
+                        let m = lora.layersMatched ?? 0
+                        let low = Double(m) / Double(t) < 0.9
+                        Text(low ? "Applies \(m) of \(t) layers — some parts of this LoRA can't be used"
+                                 : "Applies \(m) of \(t) layers")
+                            .font(.system(size: 11))
+                            .foregroundStyle(low ? Color(red: 1, green: 0.8, blue: 0.3) : Color.secondary)
+                    }
+                    if case .incompatible(let reason) = compat {
+                        Text(reason)
+                            .font(.system(size: 11))
+                            .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45))
+                    }
                 }
                 Spacer()
                 Toggle("Enabled", isOn: Binding(
-                    get: { lora.enabled },
+                    get: { lora.enabled && compat.isUsable },
                     set: { models.setLoRAEnabled(lora.id, $0) }
                 ))
                 .labelsHidden()
+                .disabled(!compat.isUsable)
+                .overlay {
+                    if !compat.isUsable {
+                        // Tapping a disabled switch explains why.
+                        Color.clear.contentShape(Rectangle()).onTapGesture {
+                            app.showToast("\(lora.displayName): \(compat.detail)")
+                        }
+                    }
+                }
             }
             HStack(spacing: 10) {
                 Text("Weight")
@@ -325,7 +361,9 @@ struct LoRACard: View {
                     .font(.system(size: 12, weight: .semibold).monospacedDigit())
                     .frame(width: 40, alignment: .trailing)
             }
-            .opacity(lora.enabled ? 1 : 0.45)
+            .opacity(lora.enabled && compat.isUsable ? 1 : 0.45)
+            .disabled(!compat.isUsable)
+
             if let words = lora.triggerWords, !words.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("Trigger words · tap to add to the prompt")
@@ -350,9 +388,48 @@ struct LoRACard: View {
                     }
                 }
             }
+
+            HStack(spacing: 8) {
+                Button {
+                    generator.testLoRA(lora, model: models.selectedModel, settings: settingsStore.settings, prompt: app.prompt)
+                } label: {
+                    Label("Test LoRA", systemImage: "checkmark.seal")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Color.white.opacity(0.1)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!compat.isUsable || generator.isGenerating)
+                Button {
+                    newName = lora.displayName
+                    renaming = true
+                } label: {
+                    Label("Rename", systemImage: "pencil")
+                        .font(.system(size: 12, weight: .medium))
+                        .padding(.horizontal, 10)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Color.white.opacity(0.1)))
+                }
+                .buttonStyle(.plain)
+            }
+            if let result = generator.loraTestResults[lora.id] {
+                Text(result)
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            }
         }
         .padding(.vertical, 4)
+        .opacity(compat.isUsable ? 1 : 0.6)
         .onAppear { weight = lora.weight }
+        .alert("Rename LoRA", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Save") { models.renameLoRA(lora.id, to: newName) }
+            Button("Use file name") { models.renameLoRA(lora.id, to: "") }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("File: \(lora.name)")
+        }
     }
 
     private func addToPrompt(_ word: String) {
@@ -363,7 +440,24 @@ struct LoRACard: View {
         }
         app.prompt = current.isEmpty ? word : current + ", " + word
         app.showToast("Added “\(word)” to the prompt")
-        if !lora.enabled { models.setLoRAEnabled(lora.id, true) }
+        if !lora.enabled && compat.isUsable { models.setLoRAEnabled(lora.id, true) }
+    }
+}
+
+/// Green "Works" / yellow "Partial" / red "Not compatible".
+struct CompatibilityBadge: View {
+    let compat: LoRACompatibility
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Circle().fill(compat.color).frame(width: 7, height: 7)
+            Text(compat.title)
+                .font(.system(size: 11, weight: .bold))
+        }
+        .foregroundStyle(compat.color)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .background(Capsule().fill(compat.color.opacity(0.15)))
     }
 }
 

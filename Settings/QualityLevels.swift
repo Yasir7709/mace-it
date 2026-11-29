@@ -1,0 +1,127 @@
+import Foundation
+
+/// Beginner "Simple" mode: one quality choice that sets steps, sampler, CFG, hi-res fix…
+enum QualityLevel: String, Codable, CaseIterable, Identifiable {
+    case veryLow, low, medium, high, ultra
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .veryLow: return "Very Low"
+        case .low: return "Low"
+        case .medium: return "Medium"
+        case .high: return "High"
+        case .ultra: return "Ultra"
+        }
+    }
+
+    var blurb: String {
+        switch self {
+        case .veryLow: return "Quick sketch to try ideas"
+        case .low: return "Fast, a bit rough"
+        case .medium: return "Good balance (recommended)"
+        case .high: return "More detail, slower"
+        case .ultra: return "Best detail; MLX models also upscale 1.5×"
+        }
+    }
+
+    /// Step multiplier relative to the model's recommended (or default) steps.
+    var stepFactor: Double {
+        switch self {
+        case .veryLow: return 0.4
+        case .low: return 0.6
+        case .medium: return 1.0
+        case .high: return 1.3
+        case .ultra: return 1.3
+        }
+    }
+
+    /// Settings for this level, adapted to the model type and its recommended values.
+    func apply(to base: GenerationSettings, model: ImportedModel?) -> GenerationSettings {
+        var s = base
+        let kind = model?.engine ?? .preview
+        let rec = model?.recommended
+        let baseSteps = rec?.steps ?? 25
+        s.steps = min(50, max(6, Int((Double(baseSteps) * stepFactor).rounded())))
+        s.cfgScale = rec?.cfg ?? 7.0
+        if let r = rec?.sampler, kind.supportedSamplers.contains(r) {
+            s.sampler = r
+        } else {
+            s.sampler = kind == .coreML ? .dpmpp2m : .dpmpp2mKarras
+        }
+        if let clip = rec?.clipSkip { s.clipSkip = clip }
+        // Hi-res fix only exists for MLX models.
+        s.hiresFix = (kind == .mlx && self == .ultra)
+        s.hiresSteps = 15
+        s.hiresStrength = 0.5
+        s.qualityLevel = self
+        s.clamp()
+        return s
+    }
+}
+
+/// Settings a model's author recommends (e.g. on Civitai). Saved per model.
+struct RecommendedSettings: Codable, Hashable {
+    var steps: Int?
+    var cfg: Double?
+    var sampler: Sampler?
+    var clipSkip: Int?
+
+    var isEmpty: Bool { steps == nil && cfg == nil && sampler == nil && clipSkip == nil }
+}
+
+/// Measured speed per model, used to estimate how long a quality level takes.
+struct ModelTiming: Codable {
+    /// Seconds per denoising step at 512×512 (scaled linearly with pixel count).
+    var secondsPerStep512: Double
+    /// Fixed time per image: prompt encoding + decoding.
+    var overheadSeconds: Double
+    var samples: Int
+}
+
+@MainActor
+final class TimingStore: ObservableObject {
+    static let shared = TimingStore()
+    @Published private(set) var timings: [String: ModelTiming] = [:]
+    private let url = AppPaths.applicationSupport.appendingPathComponent("timings.json")
+
+    init() {
+        if let data = try? Data(contentsOf: url),
+           let decoded = try? JSONDecoder().decode([String: ModelTiming].self, from: data) {
+            timings = decoded
+        }
+    }
+
+    /// Records one finished image (skipped for hi-res runs: they mix two sizes).
+    func record(modelKey: String, secondsPerStep: Double, width: Int, height: Int, overhead: Double) {
+        guard secondsPerStep > 0, secondsPerStep.isFinite else { return }
+        let scale = Double(width * height) / Double(512 * 512)
+        let sps512 = secondsPerStep / max(0.1, scale)
+        var t = timings[modelKey] ?? ModelTiming(secondsPerStep512: sps512, overheadSeconds: overhead, samples: 0)
+        let w = t.samples == 0 ? 1.0 : 0.3      // moving average, newer counts more
+        t.secondsPerStep512 = t.secondsPerStep512 * (1 - w) + sps512 * w
+        t.overheadSeconds = t.overheadSeconds * (1 - w) + max(0, overhead) * w
+        t.samples += 1
+        timings[modelKey] = t
+        if let data = try? JSONEncoder().encode(timings) { try? data.write(to: url, options: .atomic) }
+    }
+
+    /// Estimated seconds for one image with these settings, or nil until measured.
+    func estimate(modelKey: String, settings s: GenerationSettings) -> Double? {
+        guard let t = timings[modelKey] else { return nil }
+        let scale = Double(s.width * s.height) / Double(512 * 512)
+        var seconds = t.overheadSeconds + Double(s.steps) * t.secondsPerStep512 * scale
+        if s.hiresFix {
+            let run2 = GenerationSettings.stepsRun(steps: s.hiresSteps, strength: s.hiresStrength)
+            seconds += Double(run2) * t.secondsPerStep512 * scale * 2.25 * 1.15 + t.overheadSeconds * 2
+        }
+        return seconds
+    }
+
+    static func format(_ seconds: Double?) -> String {
+        guard let s = seconds else { return "~?" }
+        if s < 60 { return "~\(Int(s.rounded())) s" }
+        return "~\(Int(s / 60)) min \(Int(s.truncatingRemainder(dividingBy: 60)))s"
+    }
+}

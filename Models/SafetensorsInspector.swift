@@ -244,3 +244,55 @@ extension SafetensorsInspector {
         return Array(words.prefix(limit))
     }
 }
+
+extension SafetensorsInspector {
+    /// Tensor name → shape, from the header only.
+    static func shapes(url: URL) -> [String: [Int]] {
+        guard let header = readHeader(url: url) else { return [:] }
+        var result: [String: [Int]] = [:]
+        for (key, value) in header where key != "__metadata__" {
+            guard let entry = value as? [String: Any], let shape = entry["shape"] as? [Any] else { continue }
+            result[key] = shape.compactMap { ($0 as? NSNumber)?.intValue }
+        }
+        return result
+    }
+
+    /// True when the file's tensor names look like a LoRA (any family).
+    static func looksLikeLoRA(url: URL) -> Bool {
+        guard let header = readHeader(url: url) else { return false }
+        return header.keys.contains { k in
+            k.contains("lora_down") || k.contains("lora_up") || k.contains("lora_A") || k.contains("lora_B")
+                || k.hasPrefix("lora_unet_") || k.hasPrefix("lora_te")
+        }
+    }
+
+    /// Metadata string values (e.g. ss_output_name, modelspec.title).
+    static func metadata(url: URL) -> [String: String] {
+        guard let header = readHeader(url: url), let meta = header["__metadata__"] as? [String: Any] else { return [:] }
+        var result: [String: String] = [:]
+        for (k, v) in meta { if let s = v as? String { result[k] = s } }
+        return result
+    }
+}
+
+/// Readable names for LoRAs whose file names are just numbers (common on Civitai).
+enum LoRANaming {
+    static func looksMeaningless(_ name: String) -> Bool {
+        let trimmed = name.trimmingCharacters(in: .whitespaces)
+        if trimmed.isEmpty { return true }
+        let digits = trimmed.filter { $0.isNumber }.count
+        return Double(digits) / Double(trimmed.count) > 0.6
+    }
+
+    /// A name from the metadata when the file name is meaningless, otherwise nil.
+    static func betterName(fileName: String, url: URL) -> String? {
+        guard looksMeaningless(fileName) else { return nil }
+        let meta = SafetensorsInspector.metadata(url: url)
+        for key in ["modelspec.title", "ss_output_name", "name", "title"] {
+            if let v = meta[key]?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty, !looksMeaningless(v) {
+                return String(v.prefix(40))
+            }
+        }
+        return nil
+    }
+}

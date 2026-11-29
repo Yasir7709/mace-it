@@ -104,6 +104,12 @@ struct RootView: View {
                 }
             }
         }
+        .onChange(of: models.loraNote) { _, note in
+            if let note = note {
+                app.showToast(note)
+                models.loraNote = nil
+            }
+        }
         .onChange(of: generator.notice) { _, message in
             if let message = message {
                 app.showToast(message)
@@ -120,6 +126,10 @@ struct RootView: View {
         }
         .onChange(of: models.selectedModelID) { _, _ in
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
+            // Simple mode: adapt the chosen quality level to the new model type.
+            if let level = settingsStore.settings.qualityLevel {
+                settingsStore.applyQuality(level, model: models.selectedModel)
+            }
             preloadSelectedModel()
         }
         .onChange(of: settingsStore.settings.keepModelInMemory) { _, keep in
@@ -136,6 +146,9 @@ struct RootView: View {
         }
         .onAppear {
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
+            if let level = settingsStore.settings.qualityLevel {
+                settingsStore.applyQuality(level, model: models.selectedModel)
+            }
             preloadSelectedModel()
         }
     }

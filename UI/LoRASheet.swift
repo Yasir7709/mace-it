@@ -32,7 +32,7 @@ struct LoRAQuickSheet: View {
                     }
                 } else {
                     Section {
-                        ForEach(models.loras) { lora in
+                        ForEach(models.sortedLoRAs) { lora in
                             LoRACard(lora: lora)
                         }
                     } footer: {

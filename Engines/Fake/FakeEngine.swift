@@ -44,10 +44,16 @@ final class FakeEngine: ImageGenerationEngine, @unchecked Sendable {
                     continuation.yield(.progress(step: step, total: total, preview: preview))
                 }
                 if !cancelled && !Task.isCancelled {
-                    if let image = renderer.render(progress: 1.0, scale: 1.0) {
-                        continuation.yield(.finished(image))
-                    } else {
-                        continuation.yield(.failed("Could not draw the preview image."))
+                    // One picture per image of the batch (seed, seed+1, …).
+                    for k in 0..<max(1, min(4, request.batchCount)) {
+                        var r = request
+                        r.seed = request.seed &+ UInt32(k)
+                        let painter = k == 0 ? renderer : FakeRenderer(request: r)
+                        if let image = painter.render(progress: 1.0, scale: 1.0) {
+                            continuation.yield(.finished(image))
+                        } else {
+                            continuation.yield(.failed("Could not draw the preview image."))
+                        }
                     }
                 }
                 continuation.finish()

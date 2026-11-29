@@ -96,13 +96,18 @@ struct ComposerView: View {
                 .submitLabel(.send)
                 .padding(.horizontal, 6)
                 .padding(.top, 4)
-                .onChange(of: app.prompt) { _, newValue in
-                    // A multi-line field types "\n" on Return: treat it as Send.
-                    if newValue.contains("\n") {
-                        app.prompt = newValue.replacingOccurrences(of: "\n", with: " ")
-                            .trimmingCharacters(in: .whitespaces)
-                        if hasText && !generator.isGenerating { send() }
-                    }
+                .onChange(of: app.prompt) { oldValue, newValue in
+                    guard newValue.contains("\n") else { return }
+                    // Never start generating here: only the Send button does that. A typed
+                    // Return closes the keyboard; pasted line breaks become spaces.
+                    let typedReturn = newValue.count == oldValue.count + 1
+                        && newValue.hasSuffix("\n") && String(newValue.dropLast()) == oldValue
+                    let cleaned = newValue.replacingOccurrences(of: "\r", with: "")
+                        .split(separator: "\n", omittingEmptySubsequences: true)
+                        .map { $0.trimmingCharacters(in: .whitespaces) }
+                        .joined(separator: " ")
+                    app.prompt = cleaned
+                    if typedReturn { focused = false }
                 }
 
             HStack(spacing: 8) {
@@ -218,6 +223,7 @@ struct QuickChips: View {
                     modelMenu
                     modelStatus
                     loraChip
+                    imagesChip
                     if let locked = models.activeLockedSize {
                         lockedSizePill(width: locked.width, height: locked.height)
                     } else {
@@ -240,6 +246,37 @@ struct QuickChips: View {
         }
     }
 
+    /// "Images · 2": how many images one Send makes (1–4).
+    private var imagesChip: some View {
+        let s = settingsStore.settings
+        let maxTogether = GenerationController.maxParallel(kind: models.activeEngine, width: s.width, height: s.height)
+        return Menu {
+            ForEach(1...4, id: \.self) { n in
+                let locked = s.parallelBatch && n > maxTogether
+                Button {
+                    settingsStore.settings.batchSize = n
+                } label: {
+                    if s.batchSize == n {
+                        Label("\(n) image\(n == 1 ? "" : "s")", systemImage: "checkmark")
+                    } else {
+                        Text("\(n) image\(n == 1 ? "" : "s")")
+                    }
+                }
+                .disabled(locked)
+            }
+            Section {
+                if s.parallelBatch && maxTogether < 4 {
+                    Text("Not enough memory for \(maxTogether + 1) at once with this model and size.")
+                }
+                Text(s.parallelBatch ? "Made at the same time (Settings)." : "Made one by one; each appears when it's done.")
+            }
+        } label: {
+            PillLabel(text: "Images · \(s.batchSize)", systemImage: "square.grid.2x2",
+                      highlighted: s.batchSize > 1)
+        }
+        .accessibilityLabel("Number of images: \(s.batchSize)")
+    }
+
     /// "LoRA · 2" when LoRAs are on; opens the quick LoRA sheet.
     private var loraChip: some View {
         let active = models.enabledLoRAs.count
@@ -251,6 +288,16 @@ struct QuickChips: View {
                       systemImage: "slider.horizontal.below.square.filled.and.square",
                       highlighted: active > 0 && usable)
                 .opacity(usable || active > 0 ? 1 : 0.6)
+                .overlay(alignment: .topTrailing) {
+                    // Warning dot: a LoRA is on but can't be used with this model.
+                    if !models.enabledIncompatibleLoRAs.isEmpty {
+                        Circle()
+                            .fill(Color(red: 1, green: 0.75, blue: 0.2))
+                            .frame(width: 10, height: 10)
+                            .overlay(Circle().stroke(Color.black, lineWidth: 1.5))
+                            .offset(x: 2, y: -2)
+                    }
+                }
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(active > 0 ? "\(active) LoRAs active" : "LoRAs")
@@ -300,10 +347,17 @@ struct QuickChips: View {
                     models.select(model)
                     settingsStore.ensureSamplerSupported(by: model.engine)
                 } label: {
+                    // Second line: how many of my LoRAs work with this model.
                     if models.selectedModelID == model.id {
-                        Label("\(model.displayName)", systemImage: "checkmark")
+                        Label {
+                            Text(model.displayName)
+                            if let summary = models.loraSummary(for: model) { Text(summary) }
+                        } icon: {
+                            Image(systemName: "checkmark")
+                        }
                     } else {
-                        Text("\(model.displayName)")
+                        Text(model.displayName)
+                        if let summary = models.loraSummary(for: model) { Text(summary) }
                     }
                 }
             }

@@ -18,6 +18,12 @@ struct ImportedModel: Codable, Identifiable, Hashable {
     var supportsEdit: Bool? = nil
     /// Name chosen by the user in the Models screen (nil = automatic short name).
     var customName: String? = nil
+    /// The model author's recommended settings (used by the quality levels).
+    var recommended: RecommendedSettings? = nil
+    /// Base family ("sd15", "sdxl", …) — used for LoRA compatibility.
+    var family: String? = nil
+
+    var familyValue: ModelFamily { ModelFamily(rawValue: family ?? "") ?? .sd15 }
 
     /// Short name for chips, cards and image info, e.g. "SD 1.5 (Core ML)".
     var displayName: String {
@@ -82,6 +88,22 @@ struct ImportedLoRA: Codable, Identifiable, Hashable {
     var importedAt: Date
     /// Trigger words read from the file's metadata (tap to add to the prompt).
     var triggerWords: [String]? = nil
+    /// Base family ("sd15", "sdxl", …) from the tensor shapes / metadata.
+    var family: String? = nil
+    /// Layers in the file, and how many apply to an SD 1.5 model (from the header).
+    var layersTotal: Int? = nil
+    var layersMatched: Int? = nil
+    /// Name chosen by the user, or found in the file's metadata.
+    var customName: String? = nil
+    /// Turned off automatically because the selected model can't use it.
+    var autoDisabled: Bool? = nil
+
+    var familyValue: ModelFamily { ModelFamily(rawValue: family ?? "") ?? .sd15 }
+
+    var displayName: String {
+        if let c = customName?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { return c }
+        return name
+    }
 
     var url: URL { AppPaths.lorasFolder.appendingPathComponent(relativePath) }
 }
@@ -99,8 +121,16 @@ final class ModelStore: ObservableObject {
     @Published private(set) var models: [ImportedModel] = []
     @Published private(set) var loras: [ImportedLoRA] = []
     @Published var selectedModelID: UUID? {
-        didSet { if oldValue != selectedModelID { save() } }
+        didSet {
+            if oldValue != selectedModelID {
+                updateLoRAsForSelectedModel()
+                save()
+            }
+        }
     }
+
+    /// Short note after a model switch, e.g. "2 LoRAs turned off: not compatible…".
+    @Published var loraNote: String?
 
     @Published private(set) var isImporting: Bool = false
     @Published private(set) var importStatus: String = ""
@@ -126,6 +156,7 @@ final class ModelStore: ObservableObject {
             }
         }
         refreshCoreMLInfo()
+        refreshLoRAAnalysis()
     }
 
     /// Fills in size / Edit support for Core ML models imported before Phase 2.
@@ -171,8 +202,101 @@ final class ModelStore: ObservableObject {
         return selectedModel?.canEditPictures ?? true
     }
 
+    /// LoRAs that are on AND work with the selected model (what generation uses).
     var enabledLoRAs: [ImportedLoRA] {
-        return loras.filter { $0.enabled }
+        return loras.filter { $0.enabled && compatibility($0).isUsable }
+    }
+
+    /// LoRAs that are on but can't be used with the selected model.
+    var enabledIncompatibleLoRAs: [ImportedLoRA] {
+        return loras.filter { $0.enabled && !compatibility($0).isUsable }
+    }
+
+    func compatibility(_ lora: ImportedLoRA) -> LoRACompatibility {
+        return LoRACompatibility.evaluate(lora: lora, model: selectedModel)
+    }
+
+    func compatibility(_ lora: ImportedLoRA, with model: ImportedModel?) -> LoRACompatibility {
+        return LoRACompatibility.evaluate(lora: lora, model: model)
+    }
+
+    /// LoRAs sorted with compatible ones first.
+    var sortedLoRAs: [ImportedLoRA] {
+        func rank(_ c: LoRACompatibility) -> Int {
+            switch c { case .works: return 0; case .partial: return 1; case .incompatible: return 2 }
+        }
+        return loras.sorted { a, b in
+            let ra = rank(compatibility(a)), rb = rank(compatibility(b))
+            if ra != rb { return ra < rb }
+            return a.displayName.localizedCaseInsensitiveCompare(b.displayName) == .orderedAscending
+        }
+    }
+
+    /// "3 of 4 LoRAs work" for a model (nil when there are no LoRAs).
+    func loraSummary(for model: ImportedModel?) -> String? {
+        guard !loras.isEmpty else { return nil }
+        let works = loras.filter { compatibility($0, with: model).isUsable }.count
+        return "\(works) of \(loras.count) LoRAs work"
+    }
+
+    /// Turns off LoRAs the new model can't use (keeping their weight) and turns back on
+    /// the ones that were switched off automatically and work again.
+    private func updateLoRAsForSelectedModel() {
+        var off = 0, on = 0
+        for i in loras.indices {
+            let usable = compatibility(loras[i]).isUsable
+            if loras[i].enabled && !usable {
+                loras[i].enabled = false
+                loras[i].autoDisabled = true
+                off += 1
+            } else if loras[i].autoDisabled == true && usable {
+                loras[i].enabled = true
+                loras[i].autoDisabled = nil
+                on += 1
+            }
+        }
+        if off > 0 {
+            loraNote = "\(off) LoRA\(off == 1 ? "" : "s") turned off: not compatible with this model."
+        } else if on > 0 {
+            loraNote = "\(on) LoRA\(on == 1 ? "" : "s") turned back on."
+        }
+    }
+
+    func renameLoRA(_ id: UUID, to newName: String) {
+        guard let index = loras.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        loras[index].customName = trimmed.isEmpty ? nil : String(trimmed.prefix(40))
+        save()
+    }
+
+    func setRecommended(_ id: UUID, _ rec: RecommendedSettings?) {
+        guard let index = models.firstIndex(where: { $0.id == id }) else { return }
+        models[index].recommended = (rec?.isEmpty ?? true) ? nil : rec
+        save()
+    }
+
+    /// Fills in family / layer counts / names for LoRAs imported before this version.
+    func refreshLoRAAnalysis() {
+        let pending = loras.filter { $0.layersTotal == nil }.map { ($0.id, $0.url, $0.name) }
+        guard !pending.isEmpty else { return }
+        Task.detached(priority: .utility) {
+            var results: [(UUID, Int, Int, String?)] = []
+            for (id, url, name) in pending {
+                let a = SD15LoRA.analyze(shapes: SafetensorsInspector.shapes(url: url))
+                results.append((id, a.total, a.matched, LoRANaming.betterName(fileName: name, url: url)))
+            }
+            let finalResults = results
+            await MainActor.run {
+                for (id, total, matched, betterName) in finalResults {
+                    guard let i = self.loras.firstIndex(where: { $0.id == id }) else { continue }
+                    self.loras[i].layersTotal = total
+                    self.loras[i].layersMatched = matched
+                    if self.loras[i].family == nil { self.loras[i].family = ModelFamily.sd15.rawValue }
+                    if self.loras[i].customName == nil { self.loras[i].customName = betterName }
+                }
+                self.save()
+            }
+        }
     }
 
     func save() {
@@ -222,6 +346,7 @@ final class ModelStore: ObservableObject {
     func setLoRAEnabled(_ id: UUID, _ enabled: Bool) {
         guard let index = loras.firstIndex(where: { $0.id == id }) else { return }
         loras[index].enabled = enabled
+        loras[index].autoDisabled = nil
         save()
     }
 
@@ -261,7 +386,10 @@ final class ModelStore: ObservableObject {
                     messages.append("Added model “\(model.displayName)”. You can rename it in Models.")
                 case .lora(let lora):
                     loras.append(lora)
-                    messages.append("Added LoRA “\(lora.name)”. LoRAs work with MLX models only.")
+                    let fam = lora.familyValue
+                    messages.append(fam == .sd15
+                        ? "Added LoRA “\(lora.displayName)” (\(lora.layersMatched ?? 0) of \(lora.layersTotal ?? 0) layers match SD 1.5). LoRAs work with MLX models only."
+                        : "Added LoRA “\(lora.displayName)”, but it's made for \(fam.displayName), so it won't work with your SD 1.5 models.")
                 case .rejected(let fileName, let reason):
                     messages.append("\(fileName): \(reason)")
                 case .info(let text):

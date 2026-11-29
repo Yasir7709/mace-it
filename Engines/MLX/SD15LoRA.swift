@@ -18,22 +18,9 @@ import MLXNN
 /// turning off LoRAs can never damage the model.
 enum SD15LoRA {
 
-    struct Report {
-        var name: String
-        var applied: Int
-        var skipped: Int
-    }
-
-    struct Group {
-        var down: MLXArray?
-        var up: MLXArray?
-        var alpha: MLXArray?
-        var unsupported = false
-    }
-
     // MARK: Name lookup
 
-    private static func norm(_ s: String) -> String {
+    static func norm(_ s: String) -> String {
         return s.lowercased().replacingOccurrences(of: ".", with: "_")
     }
 
@@ -88,10 +75,17 @@ enum SD15LoRA {
 
     // MARK: Reading a LoRA file
 
-    /// Groups the file's tensors by target module.
-    static func groups(_ arrays: [String: MLXArray]) -> [String: Group] {
-        var result: [String: Group] = [:]
-        for (key, value) in arrays {
+    /// Which file keys belong to which target module (by name only).
+    struct KeyGroup {
+        var down: String?
+        var up: String?
+        var alpha: String?
+        var unsupported = false
+    }
+
+    static func keyGroups(_ keys: [String]) -> [String: KeyGroup] {
+        var result: [String: KeyGroup] = [:]
+        for key in keys {
             var module = ""
             var role = ""
             if let r = key.range(of: ".lora_down.weight") { module = String(key[..<r.lowerBound]); role = "down" }
@@ -103,20 +97,20 @@ enum SD15LoRA {
             else if let r = key.range(of: "_lora.down.weight") { module = processorModule(String(key[..<r.lowerBound])); role = "down" }
             else if let r = key.range(of: "_lora.up.weight") { module = processorModule(String(key[..<r.lowerBound])); role = "up" }
             else if key.hasSuffix(".alpha") { module = String(key.dropLast(".alpha".count)); role = "alpha" }
-            else if key.contains(".hada_") || key.contains(".lokr_") || key.contains(".dora_scale") {
+            else if key.contains(".hada_") || key.contains(".lokr_") {
                 let base = key.components(separatedBy: ".").first ?? key
-                var g = result[base] ?? Group()
+                var g = result[base] ?? KeyGroup()
                 g.unsupported = true
                 result[base] = g
                 continue
             } else {
                 continue
             }
-            var g = result[module] ?? Group()
+            var g = result[module] ?? KeyGroup()
             switch role {
-            case "down": g.down = value
-            case "up": g.up = value
-            default: g.alpha = value
+            case "down": g.down = key
+            case "up": g.up = key
+            default: g.alpha = key
             }
             result[module] = g
         }
@@ -130,67 +124,94 @@ enum SD15LoRA {
         return m
     }
 
-    // MARK: Merging
+    /// Part (UNet / text encoder) a LoRA module name belongs to, from its prefix.
+    static func lookupPart(_ key: String) -> SD15KeyMap.Part? {
+        let k = key.lowercased()
+        if k.hasPrefix("lora_unet") || k.hasPrefix("unet") { return .unet }
+        if k.hasPrefix("lora_te") || k.hasPrefix("text_encoder") || k.hasPrefix("text_model") { return .text }
+        return nil
+    }
 
-    /// Merges the given LoRAs into `module` (one part: UNet or text encoder).
-    /// Returns a report per LoRA (layers applied / skipped).
-    static func apply(_ loras: [(name: String, arrays: [String: MLXArray], weight: Double)],
-                      to module: Module, part: SD15KeyMap.Part) throws -> [Report] {
+    // MARK: Header-only analysis (import time, no weights loaded)
+
+    struct Analysis {
+        var total: Int      // LoRA layers in the file
+        var matched: Int    // layers that apply to an SD 1.5 model
+    }
+
+    /// Counts how many of the LoRA's layers match SD 1.5 layers with compatible shapes.
+    static func analyze(shapes: [String: [Int]]) -> Analysis {
         let lookup = table()
-        var params: [String: MLXArray] = [:]
-        for (k, v) in module.parameters().flattened() { params[k] = v }
-        var updates: [String: MLXArray] = [:]
-        var reports: [Report] = []
+        let expected = SD15Converter.expectedShapes()
+        var total = 0, matched = 0
+        for (module, g) in keyGroups(Array(shapes.keys)) {
+            total += 1
+            if g.unsupported { continue }
+            guard let dk = g.down, let uk = g.up, let ds = shapes[dk], let us = shapes[uk],
+                  let target = lookup[norm(module)],
+                  let tshape = expected[target.0]?[target.1 + ".weight"] else { continue }
+            if deltaShape(down: ds, up: us, target: tshape) { matched += 1 }
+        }
+        return Analysis(total: total, matched: matched)
+    }
 
+    /// True when up·down can be reshaped onto a weight of shape `target` (MLX layout).
+    static func deltaShape(down ds: [Int], up us: [Int], target: [Int]) -> Bool {
+        guard ds.count == 2 || ds.count == 4, us.count == 2 || us.count == 4 else { return false }
+        let rank = ds[0]
+        guard rank > 0, us[1] == rank else { return false }
+        if us.count == 4 && (us[2] != 1 || us[3] != 1) { return false }
+        let outDim = us[0], inDim = ds[1]
+        let kh = ds.count == 4 ? ds[2] : 1, kw = ds.count == 4 ? ds[3] : 1
+        if target.count == 2 { return kh == 1 && kw == 1 && target[0] == outDim && target[1] == inDim }
+        if target.count == 4 { return target[0] == outDim && target[1] == kh && target[2] == kw && target[3] == inDim }
+        return false
+    }
+
+    // MARK: Merging (generation time)
+
+    struct Report {
+        var name: String
+        var applied: Int
+        var total: Int
+    }
+
+    /// Adds the LoRAs to a COMPLETE weight dictionary of one part (UNet or text encoder).
+    /// The caller then loads that dictionary into the model with a full, verified update,
+    /// so the merged weights are exactly what the model uses.
+    static func merge(_ loras: [(name: String, arrays: [String: MLXArray], weight: Double)],
+                      into weights: inout [String: MLXArray], part: SD15KeyMap.Part) -> [Report] {
+        let lookup = table()
+        var reports: [Report] = []
         for lora in loras {
-            var applied = 0, skipped = 0
-            for (moduleKey, group) in groups(lora.arrays) {
-                if group.unsupported { skipped += 1; continue }
-                guard let down = group.down, let up = group.up else { skipped += 1; continue }
-                guard let target = lookup[norm(moduleKey)] else {
-                    // Belongs to the other part (UNet vs text encoder) or unknown.
-                    if lookupPart(moduleKey) == part { skipped += 1 }
-                    continue
-                }
-                guard target.0 == part else { continue }
-                let weightName = target.1 + ".weight"
-                guard let current = updates[weightName] ?? params[weightName] else { skipped += 1; continue }
-                guard let delta = makeDelta(down: down, up: up, alpha: group.alpha,
-                                            scale: lora.weight, target: current.shape) else {
-                    skipped += 1
-                    continue
-                }
-                updates[weightName] = (current.asType(.float32) + delta).asType(.float16)
+            var applied = 0, total = 0
+            for (moduleKey, g) in keyGroups(Array(lora.arrays.keys)) {
+                let target = lookup[norm(moduleKey)]
+                let belongs = target.map { $0.0 == part } ?? (lookupPart(moduleKey) == part)
+                guard belongs else { continue }
+                total += 1
+                guard !g.unsupported, let t = target, let dk = g.down, let uk = g.up,
+                      let down = lora.arrays[dk], let up = lora.arrays[uk] else { continue }
+                let weightName = t.1 + ".weight"
+                guard let current = weights[weightName] else { continue }
+                let alpha = g.alpha.flatMap { lora.arrays[$0] }
+                guard let delta = makeDelta(down: down, up: up, alpha: alpha, scale: lora.weight,
+                                            target: current.shape) else { continue }
+                weights[weightName] = (current.asType(.float32) + delta).asType(.float16)
                 applied += 1
             }
-            reports.append(Report(name: lora.name, applied: applied, skipped: skipped))
-        }
-
-        if !updates.isEmpty {
-            try module.update(parameters: ModuleParameters.unflattened(updates), verify: [])
-            for (_, array) in updates { eval(array) }
+            reports.append(Report(name: lora.name, applied: applied, total: total))
         }
         return reports
     }
 
-    private static func lookupPart(_ key: String) -> SD15KeyMap.Part? {
-        let k = key.lowercased()
-        if k.hasPrefix("lora_unet") || k.hasPrefix("unet") { return .unet }
-        if k.hasPrefix("lora_te") || k.hasPrefix("text_encoder") { return .text }
-        return nil
-    }
-
-    /// up · down × (alpha / rank) × weight, reshaped to the target's MLX layout.
+    /// weight × (alpha / rank) × (up · down), reshaped to the target's MLX layout.
     static func makeDelta(down: MLXArray, up: MLXArray, alpha: MLXArray?, scale: Double, target: [Int]) -> MLXArray? {
         let ds = down.shape, us = up.shape
-        guard ds.count == 2 || ds.count == 4, us.count == 2 || us.count == 4 else { return nil }
+        guard deltaShape(down: ds, up: us, target: target) else { return nil }
         let rank = ds[0]
-        guard rank > 0, us[1] == rank else { return nil }
-        if us.count == 4 && (us[2] != 1 || us[3] != 1) { return nil }
-        let outDim = us[0]
-        let inDim = ds[1]
-        let kh = ds.count == 4 ? ds[2] : 1
-        let kw = ds.count == 4 ? ds[3] : 1
+        let outDim = us[0], inDim = ds[1]
+        let kh = ds.count == 4 ? ds[2] : 1, kw = ds.count == 4 ? ds[3] : 1
 
         var alphaValue = Float(rank)
         if let a = alpha {
@@ -202,18 +223,10 @@ enum SD15LoRA {
         let up2 = up.asType(.float32).reshaped([outDim, rank])
         let down2 = down.asType(.float32).reshaped([rank, inDim * kh * kw])
         let delta = matmul(up2, down2) * factor               // [out, in*kh*kw]
-
-        if target.count == 2 {
-            guard kh == 1, kw == 1, target[0] == outDim, target[1] == inDim else { return nil }
-            return delta
-        }
-        if target.count == 4 {
-            // MLX conv layout [out, kh, kw, in]
-            guard target[0] == outDim, target[1] == kh, target[2] == kw, target[3] == inDim else { return nil }
-            if kh == 1 && kw == 1 { return delta.reshaped([outDim, 1, 1, inDim]) }
-            return transposed(delta.reshaped([outDim, inDim, kh, kw]), axes: [0, 2, 3, 1])
-        }
-        return nil
+        if target.count == 2 { return delta }
+        if kh == 1 && kw == 1 { return delta.reshaped([outDim, 1, 1, inDim]) }
+        // PyTorch conv order [out, in, kh, kw] → MLX [out, kh, kw, in]
+        return transposed(delta.reshaped([outDim, inDim, kh, kw]), axes: [0, 2, 3, 1])
     }
 }
 

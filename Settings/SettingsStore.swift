@@ -6,8 +6,33 @@ import SwiftUI
 final class SettingsStore: ObservableObject {
     @Published var settings: GenerationSettings {
         didSet {
-            if settings != oldValue { save() }
+            guard settings != oldValue else { return }
+            // Changing a quality-related value by hand turns the level into "Custom".
+            if !suppressCustom, settings.qualityLevel != nil, settings.qualityLevel == oldValue.qualityLevel,
+               GenerationSettings.qualityFieldsDiffer(settings, oldValue) {
+                settings.qualityLevel = nil // (does not re-run didSet; saved below)
+            }
+            save()
         }
+    }
+
+    /// Set while the app itself changes values (quality level, model switch).
+    private var suppressCustom = false
+
+    /// Applies a quality level for the selected model.
+    func applyQuality(_ level: QualityLevel, model: ImportedModel?) {
+        suppressCustom = true
+        settings = level.apply(to: settings, model: model)
+        suppressCustom = false
+    }
+
+    /// Changes made by the app (not the person) that must not switch to "Custom".
+    func silently(_ change: (inout GenerationSettings) -> Void) {
+        suppressCustom = true
+        var s = settings
+        change(&s)
+        settings = s
+        suppressCustom = false
     }
 
     private let fileURL: URL
@@ -53,7 +78,7 @@ final class SettingsStore: ObservableObject {
     func ensureSamplerSupported(by engine: EngineKind) {
         let list = engine.supportedSamplers
         if !list.contains(settings.sampler), let first = list.first {
-            settings.sampler = first
+            silently { $0.sampler = first }
         }
     }
 

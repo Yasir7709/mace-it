@@ -149,7 +149,8 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
         config.stepCount = max(1, request.steps)
         config.seed = request.seed
         config.guidanceScale = Float(request.cfgScale)
-        config.imageCount = 1
+        // Several images in one pipeline run when "Generate at the same time" is on.
+        config.imageCount = max(1, min(4, request.batchCount))
         config.disableSafety = true
         switch request.sampler {
         case .pndm:
@@ -194,8 +195,9 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                 return !self.isCancelled()
             }
             if isCancelled() { return }
-            if let image = images.compactMap({ $0 }).first {
-                continuation.yield(.finished(image))
+            let produced = images.compactMap { $0 }
+            if !produced.isEmpty {
+                for image in produced { continuation.yield(.finished(image)) }
             } else {
                 continuation.yield(.failed("The model finished but didn't return an image. Try again, or try a different seed."))
             }

@@ -1,9 +1,15 @@
 import SwiftUI
 
-/// Gallery tab: every saved image, newest first.
+/// Gallery tab: every saved image, newest first. "Select" lets you pick several
+/// images to save, share or delete at once.
 struct GalleryView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var gallery: GalleryStore
+
+    @State private var selecting = false
+    @State private var selected: Set<String> = []
+    @State private var confirmDelete = false
+    @State private var saving = false
 
     private let columns = [
         GridItem(.flexible(), spacing: 3),
@@ -11,19 +17,13 @@ struct GalleryView: View {
         GridItem(.flexible(), spacing: 3)
     ]
 
+    private var selectedItems: [GalleryItem] {
+        gallery.items.filter { selected.contains($0.id) }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("Gallery")
-                    .font(.title2.weight(.bold))
-                    .foregroundStyle(.white)
-                Text("\(gallery.items.count)")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                Spacer()
-            }
-            .padding(.horizontal, 20)
-            .padding(.vertical, 8)
+            header
 
             if gallery.items.isEmpty {
                 VStack(spacing: 10) {
@@ -44,25 +44,181 @@ struct GalleryView: View {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 3) {
                         ForEach(gallery.items) { item in
-                            Color.clear
-                                .aspectRatio(1, contentMode: .fit)
-                                .overlay(ThumbnailView(url: item.imageURL, maxPixel: 360))
-                                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .contentShape(Rectangle())
-                                .onTapGesture { app.viewerItem = item }
-                                .contextMenu {
-                                    Button(role: .destructive) {
-                                        withAnimation(appSpring) { gallery.delete(item) }
-                                    } label: {
-                                        Label("Delete", systemImage: "trash")
-                                    }
-                                }
+                            cell(item)
                         }
                     }
                     .padding(.horizontal, 3)
-                    .padding(.bottom, 40)
+                    .padding(.bottom, selecting ? 110 : 40)
                 }
             }
         }
+        .overlay(alignment: .bottom) {
+            if selecting {
+                actionBar
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(appSpring, value: selecting)
+        .confirmationDialog("Delete \(selected.count) image\(selected.count == 1 ? "" : "s")?",
+                            isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("Delete \(selected.count)", role: .destructive) {
+                for item in selectedItems { gallery.delete(item) }
+                selected.removeAll()
+                selecting = false
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("They are removed from Lumina. Copies already saved to Photos stay there.")
+        }
+    }
+
+    // MARK: Pieces
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            if selecting {
+                Text(selected.isEmpty ? "Select images" : "\(selected.count) selected")
+                    .font(.title3.weight(.bold))
+                    .foregroundStyle(.white)
+            } else {
+                Text("Gallery")
+                    .font(.title2.weight(.bold))
+                    .foregroundStyle(.white)
+                Text("\(gallery.items.count)")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer()
+            if selecting {
+                Button(selected.count == gallery.items.count ? "Deselect All" : "Select All") {
+                    if selected.count == gallery.items.count {
+                        selected.removeAll()
+                    } else {
+                        selected = Set(gallery.items.map { $0.id })
+                    }
+                }
+                .font(.subheadline.weight(.medium))
+            }
+            if !gallery.items.isEmpty {
+                Button(selecting ? "Done" : "Select") {
+                    selecting.toggle()
+                    if !selecting { selected.removeAll() }
+                }
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(height: 34)
+                .background(Capsule().fill(Color.white.opacity(selecting ? 1 : 0.12)))
+                .foregroundStyle(selecting ? Color.black : Color.white)
+            }
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 8)
+    }
+
+    private func cell(_ item: GalleryItem) -> some View {
+        let isSelected = selected.contains(item.id)
+        return Color.clear
+            .aspectRatio(1, contentMode: .fit)
+            .overlay(ThumbnailView(url: item.imageURL, maxPixel: 360))
+            .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+            .overlay {
+                if selecting {
+                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(Color.black.opacity(isSelected ? 0.25 : 0))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .stroke(Color.white, lineWidth: isSelected ? 3 : 0)
+                        )
+                }
+            }
+            .overlay(alignment: .topTrailing) {
+                if selecting {
+                    Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 22))
+                        .foregroundStyle(isSelected ? Color.white : Color.white.opacity(0.8))
+                        .shadow(color: .black.opacity(0.5), radius: 3)
+                        .padding(6)
+                }
+            }
+            .contentShape(Rectangle())
+            .onTapGesture {
+                if selecting {
+                    if isSelected { selected.remove(item.id) } else { selected.insert(item.id) }
+                } else {
+                    app.viewerItem = item
+                }
+            }
+            .contextMenu {
+                if !selecting {
+                    Button(role: .destructive) {
+                        withAnimation(appSpring) { gallery.delete(item) }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+            }
+    }
+
+    private var actionBar: some View {
+        HStack(spacing: 0) {
+            barButton("Save", systemImage: saving ? "hourglass" : "square.and.arrow.down") {
+                saveSelected()
+            }
+            .disabled(selected.isEmpty || saving)
+
+            ShareLink(items: selectedItems.map { $0.imageURL }) {
+                barLabel("Share", systemImage: "square.and.arrow.up")
+            }
+            .disabled(selected.isEmpty)
+
+            barButton("Delete", systemImage: "trash") {
+                confirmDelete = true
+            }
+            .disabled(selected.isEmpty)
+        }
+        .opacity(selected.isEmpty ? 0.5 : 1)
+        .padding(.vertical, 10)
+        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 26, style: .continuous).stroke(Color.white.opacity(0.1), lineWidth: 1))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 12)
+    }
+
+    private func barButton(_ title: String, systemImage: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { barLabel(title, systemImage: systemImage) }
+            .buttonStyle(PressableStyle())
+    }
+
+    private func barLabel(_ title: String, systemImage: String) -> some View {
+        VStack(spacing: 5) {
+            Image(systemName: systemImage).font(.system(size: 19, weight: .light))
+            Text(title).font(.system(size: 11, weight: .medium))
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
+    }
+
+    /// Saves the selected images to Photos one after another (add-only permission).
+    private func saveSelected() {
+        let urls = selectedItems.map { $0.imageURL }
+        guard !urls.isEmpty else { return }
+        saving = true
+        var remaining = urls
+        var savedCount = 0
+        var lastError: String?
+        func next() {
+            guard let url = remaining.first else {
+                saving = false
+                app.showToast(lastError ?? "Saved \(savedCount) image\(savedCount == 1 ? "" : "s") to Photos")
+                return
+            }
+            remaining.removeFirst()
+            PhotoSaver.save(fileURL: url) { ok, message in
+                if ok { savedCount += 1 } else { lastError = message }
+                next()
+            }
+        }
+        next()
     }
 }

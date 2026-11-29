@@ -82,6 +82,12 @@ struct GenerationSettings: Codable, Equatable {
     var coreMLCompute: CoreMLCompute = .neuralEngine
     /// Live preview every N steps; 0 = off.
     var previewEvery: Int = 3
+    /// Make several images in ONE batch instead of one by one (more memory).
+    var parallelBatch: Bool = false
+    /// Settings screen: Simple (quality levels) or Advanced (everything).
+    var simpleMode: Bool = true
+    /// Chosen quality level; nil = "Custom" (changed by hand).
+    var qualityLevel: QualityLevel? = .medium
 
     /// Bumped when defaults change, so old saved files can be updated once.
     static let currentVersion = 3
@@ -111,7 +117,17 @@ struct GenerationSettings: Codable, Equatable {
         preferCoreML = (try? c.decode(Bool.self, forKey: .preferCoreML)) ?? defaults.preferCoreML
         coreMLCompute = (try? c.decode(CoreMLCompute.self, forKey: .coreMLCompute)) ?? defaults.coreMLCompute
         previewEvery = (try? c.decode(Int.self, forKey: .previewEvery)) ?? defaults.previewEvery
+        parallelBatch = (try? c.decode(Bool.self, forKey: .parallelBatch)) ?? defaults.parallelBatch
+        simpleMode = (try? c.decode(Bool.self, forKey: .simpleMode)) ?? defaults.simpleMode
+        qualityLevel = (try? c.decode(QualityLevel?.self, forKey: .qualityLevel)) ?? nil
         settingsVersion = (try? c.decode(Int.self, forKey: .settingsVersion)) ?? 1
+    }
+
+    /// True when a value that a quality level controls is different.
+    static func qualityFieldsDiffer(_ a: GenerationSettings, _ b: GenerationSettings) -> Bool {
+        return a.steps != b.steps || a.cfgScale != b.cfgScale || a.sampler != b.sampler
+            || a.hiresFix != b.hiresFix || a.hiresSteps != b.hiresSteps
+            || a.hiresStrength != b.hiresStrength || a.clipSkip != b.clipSkip
     }
 
     /// Edit Picture runs Steps × Strength denoising steps (rounded, at least 1).
@@ -128,7 +144,7 @@ struct GenerationSettings: Codable, Equatable {
         steps = min(50, max(1, steps))
         cfgScale = min(20.0, max(1.0, cfgScale))
         strength = min(1.0, max(0.0, strength))
-        batchSize = min(2, max(1, batchSize))
+        batchSize = min(4, max(1, batchSize))
         clipSkip = min(2, max(1, clipSkip))
         previewEvery = min(10, max(0, previewEvery))
         hiresSteps = min(40, max(5, hiresSteps))

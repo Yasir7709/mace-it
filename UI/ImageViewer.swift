@@ -28,11 +28,10 @@ struct ImageViewer: View {
 
             TabView(selection: $selection) {
                 ForEach(gallery.items) { item in
-                    FullImage(url: item.imageURL)
-                        .tag(item.id)
-                        .onTapGesture {
-                            withAnimation(appSpring) { chromeVisible.toggle() }
-                        }
+                    FullImage(url: item.imageURL, onSingleTap: {
+                        withAnimation(appSpring) { chromeVisible.toggle() }
+                    })
+                    .tag(item.id)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -209,40 +208,18 @@ struct ImageViewer: View {
     }
 }
 
-/// Full-resolution image with pinch to zoom.
+/// Full-resolution image with natural zooming: pinch where you want to zoom, pan in any
+/// direction while zoomed, double-tap to zoom into that spot and again to reset.
+/// Built on UIScrollView, which keeps the image within its edges.
 struct FullImage: View {
     let url: URL
+    var onSingleTap: () -> Void = {}
     @State private var image: UIImage?
-    @State private var scale: CGFloat = 1
-    @State private var lastScale: CGFloat = 1
 
     var body: some View {
         ZStack {
             if let image = image {
-                // Fit using the image's own pixel shape: no stretching, no cropping.
-                Image(uiImage: image)
-                    .resizable()
-                    .aspectRatio(image.size.width / max(1, image.size.height), contentMode: .fit)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .scaleEffect(scale)
-                    .gesture(
-                        MagnificationGesture()
-                            .onChanged { value in
-                                scale = max(1, min(5, lastScale * value))
-                            }
-                            .onEnded { _ in
-                                lastScale = scale
-                                if scale < 1.05 {
-                                    withAnimation(appSpring) { scale = 1; lastScale = 1 }
-                                }
-                            }
-                    )
-                    .onTapGesture(count: 2) {
-                        withAnimation(appSpring) {
-                            scale = scale > 1 ? 1 : 2.5
-                            lastScale = scale
-                        }
-                    }
+                ZoomableImage(image: image, onSingleTap: onSingleTap)
             } else {
                 ProgressView().tint(.white)
             }
@@ -258,9 +235,126 @@ struct FullImage: View {
     }
 }
 
+struct ZoomableImage: UIViewRepresentable {
+    let image: UIImage
+    let onSingleTap: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(onSingleTap: onSingleTap) }
+
+    func makeUIView(context: Context) -> CenteringScrollView {
+        let scroll = CenteringScrollView()
+        scroll.backgroundColor = .clear
+        scroll.minimumZoomScale = 1
+        scroll.maximumZoomScale = 6
+        scroll.bouncesZoom = true
+        scroll.showsHorizontalScrollIndicator = false
+        scroll.showsVerticalScrollIndicator = false
+        scroll.contentInsetAdjustmentBehavior = .never
+        scroll.delegate = context.coordinator
+
+        let imageView = UIImageView(image: image)
+        imageView.contentMode = .scaleAspectFit
+        imageView.isUserInteractionEnabled = true
+        scroll.addSubview(imageView)
+        scroll.imageView = imageView
+        context.coordinator.scrollView = scroll
+
+        let doubleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
+        doubleTap.numberOfTapsRequired = 2
+        scroll.addGestureRecognizer(doubleTap)
+        let singleTap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.singleTapped(_:)))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+        scroll.addGestureRecognizer(singleTap)
+        return scroll
+    }
+
+    func updateUIView(_ scroll: CenteringScrollView, context: Context) {
+        context.coordinator.onSingleTap = onSingleTap
+        if scroll.imageView?.image !== image {
+            scroll.imageView?.image = image
+            scroll.setZoomScale(1, animated: false)
+            scroll.setNeedsLayout()
+        }
+    }
+
+    final class Coordinator: NSObject, UIScrollViewDelegate {
+        var onSingleTap: () -> Void
+        weak var scrollView: CenteringScrollView?
+
+        init(onSingleTap: @escaping () -> Void) {
+            self.onSingleTap = onSingleTap
+        }
+
+        func viewForZooming(in scrollView: UIScrollView) -> UIView? {
+            return (scrollView as? CenteringScrollView)?.imageView
+        }
+
+        func scrollViewDidZoom(_ scrollView: UIScrollView) {
+            (scrollView as? CenteringScrollView)?.centerImage()
+        }
+
+        @objc func singleTapped(_ gesture: UITapGestureRecognizer) {
+            onSingleTap()
+        }
+
+        /// Zoom into the tapped spot, or back to fit when already zoomed.
+        @objc func doubleTapped(_ gesture: UITapGestureRecognizer) {
+            guard let scroll = scrollView, let imageView = scroll.imageView else { return }
+            if scroll.zoomScale > scroll.minimumZoomScale + 0.01 {
+                scroll.setZoomScale(scroll.minimumZoomScale, animated: true)
+                return
+            }
+            let point = gesture.location(in: imageView)
+            let scale: CGFloat = 3
+            let size = CGSize(width: scroll.bounds.width / scale, height: scroll.bounds.height / scale)
+            let rect = CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                              width: size.width, height: size.height)
+            scroll.zoom(to: rect, animated: true)
+        }
+    }
+}
+
+/// Scroll view that fits the image on screen at zoom 1 and keeps it centred.
+final class CenteringScrollView: UIScrollView {
+    var imageView: UIImageView?
+    private var lastBounds: CGSize = .zero
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let imageView = imageView, let image = imageView.image else { return }
+        if bounds.size != lastBounds && zoomScale <= minimumZoomScale + 0.001 {
+            lastBounds = bounds.size
+            // Frame of the image when it fits the screen (aspect fit).
+            let iw = max(1, image.size.width), ih = max(1, image.size.height)
+            let fit = min(bounds.width / iw, bounds.height / ih)
+            let size = CGSize(width: iw * fit, height: ih * fit)
+            imageView.frame = CGRect(origin: .zero, size: size)
+            contentSize = size
+        }
+        centerImage()
+    }
+
+    /// Centres the image when it is smaller than the screen in a direction.
+    func centerImage() {
+        guard let imageView = imageView else { return }
+        let offsetX = max(0, (bounds.width - contentSize.width) / 2)
+        let offsetY = max(0, (bounds.height - contentSize.height) / 2)
+        imageView.center = CGPoint(x: contentSize.width / 2 + offsetX, y: contentSize.height / 2 + offsetY)
+    }
+}
+
 /// Every setting used for an image.
 struct MetadataSheet: View {
     let item: GalleryItem
+
+    private func loraDetail(_ lora: ImageMetadata.LoRAUse) -> String {
+        let weight = String(format: "%.2f", lora.weight)
+        if let a = lora.appliedLayers, let t = lora.totalLayers {
+            return "\(weight) · \(a) of \(t) layers"
+        }
+        return weight
+    }
     @EnvironmentObject private var app: AppState
 
     var body: some View {
@@ -279,7 +373,11 @@ struct MetadataSheet: View {
                     LabeledContent("Mode", value: m.mode.displayName)
                     LabeledContent("Size", value: "\(m.width)×\(m.height)")
                     LabeledContent("Steps", value: "\(m.steps)")
-                    if let run = m.stepsRun, run != m.steps {
+                    if let hires = m.hiresStepsRun {
+                        LabeledContent("Steps run", value: "\(max(0, (m.stepsRun ?? m.steps) - hires)) + \(hires) hi-res pass")
+                    } else if m.hiresFix == true, let run = m.stepsRun, run != m.steps {
+                        LabeledContent("Steps run", value: "\(run) (including the hi-res pass)")
+                    } else if m.mode == .edit, let run = m.stepsRun, run != m.steps {
                         LabeledContent("Steps run", value: "\(run) (Edit Picture runs Steps × Strength)")
                     }
                     LabeledContent("CFG scale", value: GenerationController.format(m.cfgScale))
@@ -318,7 +416,7 @@ struct MetadataSheet: View {
                 if !m.loras.isEmpty {
                     Section("LoRAs") {
                         ForEach(m.loras, id: \.self) { lora in
-                            LabeledContent(lora.name, value: String(format: "%.2f", lora.weight))
+                            LabeledContent(lora.name, value: loraDetail(lora))
                         }
                     }
                 }

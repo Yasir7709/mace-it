@@ -109,7 +109,9 @@ struct GeneratingSection: View {
             }
 
             let jobs = generator.visibleJobs
-            HStack(alignment: .top, spacing: 8) {
+            // Two columns like the feed; 3–4 images wrap onto a second row.
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top),
+                                GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
                 ForEach(jobs) { job in
                     GeneratingCard(job: job,
                                    width: generator.activeWidth,
@@ -117,10 +119,6 @@ struct GeneratingSection: View {
                                    info: generator.activeInfo,
                                    status: generator.statusText)
                         .transition(.scale(scale: 0.92).combined(with: .opacity))
-                }
-                if jobs.count == 1 {
-                    // Keep the single card at half width, like the grid below.
-                    Color.clear.frame(maxWidth: .infinity, maxHeight: 1)
                 }
             }
         }

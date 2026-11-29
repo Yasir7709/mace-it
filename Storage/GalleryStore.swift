@@ -38,10 +38,15 @@ struct ImageMetadata: Codable, Hashable {
     var hiresFix: Bool? = nil
     /// Only a painted area was changed (MLX).
     var paintedArea: Bool? = nil
+    /// Steps of the hi-res second pass (part of stepsRun).
+    var hiresStepsRun: Int? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String
         var weight: Double
+        /// Layers of the LoRA that were applied / found (MLX).
+        var appliedLayers: Int? = nil
+        var totalLayers: Int? = nil
     }
 }
 
