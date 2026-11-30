@@ -131,7 +131,7 @@ enum VAEMixedDecode {
                 eval(out)
                 if safe(out) { return out }
                 dtype = .float32
-                GPU.clearCache()
+                Memory.clearCache()
             }
             fp32Stages += 1
             let out = stage(input.asType(.float32))

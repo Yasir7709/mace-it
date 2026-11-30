@@ -96,7 +96,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         folder = nil
         loadedKey = nil
         lock.unlock()
-        GPU.clearCache()
+        Memory.clearCache()
     }
 
     /// Rough memory needed for a hi-res pass at this size (UNet activations with
@@ -108,7 +108,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
 
     static func configureMemory() {
         // Keep MLX's buffer cache small so freed memory goes back to iOS quickly.
-        GPU.set(cacheLimit: 256 * 1024 * 1024)
+        Memory.cacheLimit = 256 * 1024 * 1024
     }
 
     /// Loads an fp16 safetensors file into a module and checks every name and shape.
@@ -143,7 +143,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             }
             queue.async {
                 self.run(request, continuation: continuation)
-                GPU.clearCache()
+                Memory.clearCache()
                 continuation.finish()
             }
         }
@@ -299,7 +299,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             //    most 1024), then img2img at ~50 % with its own steps. Tiled VAE always.
             if doHires, let base = image {
                 // Free everything the first pass left in MLX's buffer cache.
-                GPU.clearCache()
+                Memory.clearCache()
                 var target: (Int, Int)? = nil
                 var usedFactor = 1.5
                 let available = Double(os_proc_available_memory())
@@ -319,7 +319,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                     if let up = MLXImage.toFloats(base, width: w2, height: h2) {
                         let upLatents = VAETiler.encode(up, width: w2, height: h2, vae: vae)
                         eval(upLatents)
-                        GPU.clearCache()
+                        Memory.clearCache()
                         let noise2 = SD15Sampler.noise(shape: [1, h2 / 8, w2 / 8, SD15.latentChannels], seed: seed &+ 1).asType(.float16)
                         var extras2: MLXArray? = nil
                         if isInpaintModel {
@@ -335,7 +335,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                                         previewEvery: request.previewEvery, continuation: continuation)
                         else { return }
                         if isCancelled() { return }
-                        GPU.clearCache()
+                        Memory.clearCache()
                         image = finalDecode(latents2, vae: vae, tiled: true, fast: request.fastDecode)
                     }
                 } else {
@@ -367,7 +367,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                    let seamImage = MLXImage.grayImage(values: seamValues, width: lw, height: lh),
                    let px = MLXImage.toFloats(result, width: width, height: height) {
                     if isCancelled() { return }
-                    GPU.clearCache()
+                    Memory.clearCache()
                     let x0 = encodePixels(px, width: width, height: height, vae: vae, tiled: request.tiledVAE || bigImage)
                     let seamMask = MLXArray(seamValues, [1, lh, lw, 1]).asType(.float16)
                     let noise3 = SD15Sampler.noise(shape: [1, lh, lw, SD15.latentChannels], seed: seed &+ 2).asType(.float16)
@@ -547,7 +547,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
 
         // Start from clean weights on disk and load them (with LoRAs merged) fresh.
         replaceUNet(nil)
-        GPU.clearCache()
+        Memory.clearCache()
         let fresh = SD15UNet(inChannels: SD15Converter.storedInChannels(folder: folder))
         var reports: [SD15LoRA.Report] = []
         try MLXEngine.loadWeights(into: fresh, from: folder.appendingPathComponent(SD15.unetFile), what: "UNet") { weights in
@@ -612,7 +612,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             context = concatenated([u, c], axis: 0)
             eval(context)
         }
-        GPU.clearCache()
+        Memory.clearCache()
 
         // Tell the app how many layers of each LoRA were applied (UNet + text encoder).
         for lora in loras {

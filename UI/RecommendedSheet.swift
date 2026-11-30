@@ -24,6 +24,7 @@ struct RecommendedSheet: View {
 
     private var current: ImportedModel { models.models.first { $0.id == model.id } ?? model }
 
+    // Split into pieces so older compilers (Xcode 16.4) type-check it quickly.
     var body: some View {
         VStack(spacing: 0) {
             SheetHeader(title: "Recommended settings") { dismiss() }
@@ -32,74 +33,13 @@ struct RecommendedSheet: View {
                     Text("For \(current.displayName). Quality levels and switching to this model use these values.")
                         .font(Theme.caption)
                         .foregroundStyle(Theme.textSecondary)
-
                     findButton
-                    if current.sha256 == nil {
-                        // Older imports have no fingerprint: pick the original file once.
-                        Button {
-                            pickOriginal = true
-                        } label: {
-                            Label(hashing ? "Reading the file…" : "Match exactly: pick the original .safetensors file",
-                                  systemImage: "doc.text.magnifyingglass")
-                                .font(.system(size: 12, weight: .medium))
-                                .lineLimit(1)
-                        }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Theme.accent)
-                        .disabled(hashing)
-                        Text("Without it the app searches Civitai by name, which can find the wrong model.")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Theme.textTertiary)
-                    }
-                    if let message = lookupMessage {
-                        Text(message)
-                            .font(Theme.caption)
-                            .foregroundStyle(Color.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if let f = found { foundCard(f) }
-
+                    pickOriginalRow
+                    lookupResult
                     Text("SETTINGS").font(Theme.sectionHeader).foregroundStyle(Theme.textTertiary).padding(.top, 4)
-                    CompactGroup {
-                        CompactSlider(title: "Steps", topic: .steps, value: $steps, range: 8...50, step: 1,
-                                      valueText: "\(Int(steps))")
-                        CompactSlider(title: "CFG", topic: .cfg, value: $cfg, range: 1...15, step: 0.5,
-                                      valueText: GenerationController.format(cfg))
-                        CompactRow(title: "Sampler", topic: .sampler) {
-                            Menu {
-                                ForEach(current.engine.supportedSamplers) { s in
-                                    Button(s.displayName) { sampler = s }
-                                }
-                            } label: { MenuValueLabel(text: sampler.displayName) }
-                        }
-                        if current.engine == .mlx {
-                            CompactRow(title: "CLIP skip", topic: .clipSkip) {
-                                Picker("CLIP skip", selection: $clipSkip) {
-                                    Text("1").tag(1)
-                                    Text("2").tag(2)
-                                }
-                                .pickerStyle(.segmented)
-                                .frame(width: 96)
-                            }
-                        }
-                    }
+                    settingsGroup
                     savedExtras
-                    HStack(spacing: 8) {
-                        Button { save(source: current.recommended?.source) } label: {
-                            Text("Save")
-                                .font(Theme.bodyMedium)
-                                .foregroundStyle(.white)
-                                .frame(maxWidth: .infinity, minHeight: 44)
-                                .background(Capsule().fill(Theme.accentGradient).opacity(0.9))
-                        }
-                        .buttonStyle(PressableStyle())
-                        if current.recommended != nil {
-                            AppTextButton(title: "Clear", role: .destructive) {
-                                models.setRecommended(model.id, nil)
-                                load()
-                            }
-                        }
-                    }
+                    saveRow
                 }
                 .padding(16)
             }
@@ -107,23 +47,108 @@ struct RecommendedSheet: View {
         .onAppear(perform: load)
         .fileImporter(isPresented: $pickOriginal,
                       allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data],
-                      allowsMultipleSelection: false) { result in
-            guard case .success(let urls) = result, let url = urls.first else { return }
-            hashing = true
-            let id = model.id
-            Task {
-                let hash = await Task.detached(priority: .userInitiated) { () -> String? in
-                    let accessed = url.startAccessingSecurityScopedResource()
-                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
-                    return Civitai.sha256(of: url)
-                }.value
-                hashing = false
-                if let h = hash {
-                    models.setSHA256(id, h)
-                    find()
-                } else {
-                    lookupMessage = "Couldn't read that file."
+                      allowsMultipleSelection: false) { (result: Result<[URL], Error>) in
+            originalPicked(result)
+        }
+    }
+
+    /// Older imports have no fingerprint: pick the original file once.
+    @ViewBuilder
+    private var pickOriginalRow: some View {
+        if current.sha256 == nil {
+            Button {
+                pickOriginal = true
+            } label: {
+                Label(hashing ? "Reading the file…" : "Match exactly: pick the original .safetensors file",
+                      systemImage: "doc.text.magnifyingglass")
+                    .font(.system(size: 12, weight: .medium))
+                    .lineLimit(1)
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.accent)
+            .disabled(hashing)
+            Text("Without it the app searches Civitai by name, which can find the wrong model.")
+                .font(.system(size: 10))
+                .foregroundStyle(Theme.textTertiary)
+        }
+    }
+
+    @ViewBuilder
+    private var lookupResult: some View {
+        if let message = lookupMessage {
+            Text(message)
+                .font(Theme.caption)
+                .foregroundStyle(Color.orange)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        if let f = found { foundCard(f) }
+    }
+
+    private var settingsGroup: some View {
+        CompactGroup {
+            CompactSlider(title: "Steps", topic: .steps, value: $steps, range: 8...50, step: 1,
+                          valueText: "\(Int(steps))")
+            CompactSlider(title: "CFG", topic: .cfg, value: $cfg, range: 1...15, step: 0.5,
+                          valueText: GenerationController.format(cfg))
+            samplerRow
+            if current.engine == .mlx {
+                CompactRow(title: "CLIP skip", topic: .clipSkip) {
+                    Picker("CLIP skip", selection: $clipSkip) {
+                        Text("1").tag(1)
+                        Text("2").tag(2)
+                    }
+                    .pickerStyle(.segmented)
+                    .frame(width: 96)
                 }
+            }
+        }
+    }
+
+    private var samplerRow: some View {
+        CompactRow(title: "Sampler", topic: .sampler) {
+            Menu {
+                ForEach(current.engine.supportedSamplers) { (s: Sampler) in
+                    Button(s.displayName) { sampler = s }
+                }
+            } label: { MenuValueLabel(text: sampler.displayName) }
+        }
+    }
+
+    private var saveRow: some View {
+        HStack(spacing: 8) {
+            Button { save(source: current.recommended?.source) } label: {
+                Text("Save")
+                    .font(Theme.bodyMedium)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .background(Capsule().fill(Theme.accentGradient).opacity(0.9))
+            }
+            .buttonStyle(PressableStyle())
+            if current.recommended != nil {
+                AppTextButton(title: "Clear", role: .destructive) {
+                    models.setRecommended(model.id, nil)
+                    load()
+                }
+            }
+        }
+    }
+
+    private func originalPicked(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
+        hashing = true
+        let id = model.id
+        Task {
+            let hash: String? = await Task.detached(priority: .userInitiated) { () -> String? in
+                let accessed = url.startAccessingSecurityScopedResource()
+                defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                return Civitai.sha256(of: url)
+            }.value
+            hashing = false
+            if let h = hash {
+                models.setSHA256(id, h)
+                find()
+            } else {
+                lookupMessage = "Couldn't read that file."
             }
         }
     }

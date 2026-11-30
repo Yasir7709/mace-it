@@ -26,153 +26,174 @@ struct ModelsView: View {
         return types
     }
 
+    // Split into pieces so older compilers (Xcode 16.4) type-check it quickly.
     var body: some View {
         VStack(spacing: 0) {
             header
-            List {
-                Section {
-                    SDXLImportSizeRow()
-                    if models.models.isEmpty {
-                        EmptyRow(icon: "cube.transparent",
-                                 text: "No models yet. Import an SD 1.5 or SDXL .safetensors checkpoint (Pony, Illustrious and NoobAI work too), or a Core ML model (.zip or folder).")
-                    }
-                    PreviewModelRow(selected: models.selectedModelID == nil)
-                        .contentShape(Rectangle())
-                        .onTapGesture {
-                            withAnimation(appSpring) { models.selectPreview() }
-                            settingsStore.ensureSamplerSupported(by: .preview)
-                        }
-                    ForEach(models.models) { model in
-                        ModelCard(model: model, selected: models.selectedModelID == model.id,
-                                  onRecommended: { recommendedFor = model })
-                            .contentShape(Rectangle())
-                            .contextMenu {
-                                Button {
-                                    startRename(model)
-                                } label: {
-                                    Label("Rename", systemImage: "pencil")
-                                }
-                                Button(role: .destructive) {
-                                    withAnimation { models.deleteModel(model) }
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                            .onTapGesture {
-                                withAnimation(appSpring) { models.select(model) }
-                                settingsStore.ensureSamplerSupported(by: model.engine)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    withAnimation { models.deleteModel(model) }
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                                Button {
-                                    startRename(model)
-                                } label: {
-                                    Label("Rename", systemImage: "pencil")
-                                }
-                                .tint(.gray)
-                            }
-                    }
-                } header: {
-                    Text("Base Models")
-                }
-
-                Section {
-                    if models.loras.isEmpty {
-                        EmptyRow(icon: "slider.horizontal.below.square.filled.and.square",
-                                 text: "No LoRAs yet. Import an SD 1.5 or SDXL LoRA (.safetensors).")
-                    }
-                    ForEach(models.sortedLoRAs) { lora in
-                        LoRACard(lora: lora)
-                            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                                Button(role: .destructive) {
-                                    withAnimation { models.deleteLoRA(lora) }
-                                } label: {
-                                    Label("Delete", systemImage: "trash")
-                                }
-                            }
-                    }
-                } header: {
-                    Text("LoRAs")
-                } footer: {
-                    Text("LoRAs work with MLX models only. Swipe left on a card to delete it.")
-                }
-            }
-            .listStyle(.insetGrouped)
-            .scrollContentBackground(.hidden)
-            .alert("Rename model", isPresented: Binding(
-                get: { renaming != nil },
-                set: { if !$0 { renaming = nil } }
-            )) {
-                TextField("Name", text: $renameText)
-                Button("Save") {
-                    if let model = renaming { models.rename(model.id, to: renameText) }
-                    renaming = nil
-                }
-                Button("Use automatic name") {
-                    if let model = renaming { models.rename(model.id, to: "") }
-                    renaming = nil
-                }
-                Button("Cancel", role: .cancel) { renaming = nil }
-            } message: {
-                Text("Shown on the model chip and in image info.")
-            }
+            modelList
         }
         .background(Color.black.ignoresSafeArea())
-        .sheet(item: $recommendedFor) { model in
+        .sheet(item: $recommendedFor) { (model: ImportedModel) in
             RecommendedSheet(model: model)
                 .environmentObject(models)
                 .environmentObject(settingsStore)
                 .environmentObject(app)
                 .appSheetStyle(detents: [.medium, .large])
         }
-        .overlay {
-            if models.isImporting {
-                VStack(spacing: 12) {
-                    if let fraction = models.importProgress {
-                        ProgressView(value: fraction)
-                            .tint(Theme.accent)
-                            .frame(width: 200)
-                        Text("\(Int((fraction * 100).rounded()))%")
-                            .font(.footnote.monospacedDigit())
-                            .foregroundStyle(.white)
-                    } else {
-                        ProgressView().tint(Theme.accent)
-                    }
-                    Text(models.importStatus)
-                        .font(.footnote)
-                        .multilineTextAlignment(.center)
-                        .foregroundStyle(.white)
-                    Text(models.importProgress == nil
-                         ? "Big models can take a minute to copy."
-                         : "Converting for MLX happens once. Keep the app open (about 1–3 minutes).")
-                        .font(.caption)
-                        .foregroundStyle(Color.white.opacity(0.6))
-                }
-                .padding(24)
-                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .padding(40)
-            }
-        }
+        .overlay { importOverlay }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: importTypes,
-                      allowsMultipleSelection: true) { result in
-            switch result {
-            case .success(let urls):
-                Task { await models.importFiles(urls) }
-            case .failure(let error):
-                models.importMessages = ["Couldn't open the file picker: \(error.localizedDescription)"]
-            }
+                      allowsMultipleSelection: true) { (result: Result<[URL], Error>) in
+            filesPicked(result)
         }
-        .onChange(of: models.importMessages) { _, messages in
+        .onChange(of: models.importMessages) { (_: [String], messages: [String]) in
             showMessages = !messages.isEmpty
         }
         .alert("Import", isPresented: $showMessages) {
             Button("OK") { models.importMessages = [] }
         } message: {
             Text(models.importMessages.joined(separator: "\n\n"))
+        }
+    }
+
+    private var modelList: some View {
+        List {
+            modelsSection
+            lorasSection
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .alert("Rename model", isPresented: renameBinding) {
+            TextField("Name", text: $renameText)
+            Button("Save") {
+                if let model = renaming { models.rename(model.id, to: renameText) }
+                renaming = nil
+            }
+            Button("Use automatic name") {
+                if let model = renaming { models.rename(model.id, to: "") }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) { renaming = nil }
+        } message: {
+            Text("Shown on the model chip and in image info.")
+        }
+    }
+
+    private var renameBinding: Binding<Bool> {
+        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
+    }
+
+    private var modelsSection: some View {
+        Section {
+            SDXLImportSizeRow()
+            if models.models.isEmpty {
+                EmptyRow(icon: "cube.transparent",
+                         text: "No models yet. Import an SD 1.5 or SDXL .safetensors checkpoint (Pony, Illustrious and NoobAI work too), or a Core ML model (.zip or folder).")
+            }
+            PreviewModelRow(selected: models.selectedModelID == nil)
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    withAnimation(appSpring) { models.selectPreview() }
+                    settingsStore.ensureSamplerSupported(by: .preview)
+                }
+            ForEach(models.models) { (model: ImportedModel) in
+                modelRow(model)
+            }
+        } header: {
+            Text("Base Models")
+        }
+    }
+
+    private func modelRow(_ model: ImportedModel) -> some View {
+        ModelCard(model: model, selected: models.selectedModelID == model.id,
+                  onRecommended: { recommendedFor = model })
+            .contentShape(Rectangle())
+            .contextMenu {
+                Button { startRename(model) } label: { Label("Rename", systemImage: "pencil") }
+                Button(role: .destructive) {
+                    withAnimation { models.deleteModel(model) }
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+            }
+            .onTapGesture {
+                withAnimation(appSpring) { models.select(model) }
+                settingsStore.ensureSamplerSupported(by: model.engine)
+            }
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                Button(role: .destructive) {
+                    withAnimation { models.deleteModel(model) }
+                } label: {
+                    Label("Delete", systemImage: "trash")
+                }
+                Button { startRename(model) } label: { Label("Rename", systemImage: "pencil") }
+                    .tint(.gray)
+            }
+    }
+
+    private var lorasSection: some View {
+        Section {
+            if models.loras.isEmpty {
+                EmptyRow(icon: "slider.horizontal.below.square.filled.and.square",
+                         text: "No LoRAs yet. Import an SD 1.5 or SDXL LoRA (.safetensors).")
+            }
+            ForEach(models.sortedLoRAs) { (lora: ImportedLoRA) in
+                LoRACard(lora: lora)
+                    .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                        Button(role: .destructive) {
+                            withAnimation { models.deleteLoRA(lora) }
+                        } label: {
+                            Label("Delete", systemImage: "trash")
+                        }
+                    }
+            }
+        } header: {
+            Text("LoRAs")
+        } footer: {
+            Text("LoRAs work with MLX models only. Swipe left on a card to delete it.")
+        }
+    }
+
+    @ViewBuilder
+    private var importOverlay: some View {
+        if models.isImporting {
+            VStack(spacing: 12) {
+                importProgressView
+                Text(models.importStatus)
+                    .font(.footnote)
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                Text(models.importProgress == nil
+                     ? "Big models can take a minute to copy."
+                     : "Converting for MLX happens once. Keep the app open (about 1–3 minutes).")
+                    .font(.caption)
+                    .foregroundStyle(Color.white.opacity(0.6))
+            }
+            .padding(24)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .padding(40)
+        }
+    }
+
+    @ViewBuilder
+    private var importProgressView: some View {
+        if let fraction = models.importProgress {
+            ProgressView(value: fraction)
+                .tint(Theme.accent)
+                .frame(width: 200)
+            Text("\(Int((fraction * 100).rounded()))%")
+                .font(.footnote.monospacedDigit())
+                .foregroundStyle(.white)
+        } else {
+            ProgressView().tint(Theme.accent)
+        }
+    }
+
+    private func filesPicked(_ result: Result<[URL], Error>) {
+        switch result {
+        case .success(let urls):
+            Task { await models.importFiles(urls) }
+        case .failure(let error):
+            models.importMessages = ["Couldn't open the file picker: \(error.localizedDescription)"]
         }
     }
 
@@ -346,137 +367,17 @@ struct LoRACard: View {
 
     private var compat: LoRACompatibility { models.compatibility(lora) }
 
+    // Split into pieces so older compilers (Xcode 16.4) type-check it quickly.
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text(lora.displayName)
-                        .font(.system(size: 15, weight: .semibold))
-                        .lineLimit(1)
-                    HStack(spacing: 6) {
-                        CompatibilityBadge(compat: compat)
-                        if let sp = lora.speed { SpeedBadge(kind: sp.kind) }
-                        Text("\(lora.familyValue.displayName) LoRA · \(AppPaths.formatBytes(lora.sizeBytes))")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    if let sp = lora.speed, compat.isUsable {
-                        if FastSettings.isUsing(lora) && lora.enabled {
-                            Text("Fast settings in use (\(sp.summary)). Turn the LoRA off to get your previous settings back.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                        } else {
-                            Button {
-                                Haptics.light()
-                                FastSettings.use(lora, settings: settingsStore, models: models)
-                                weight = sp.weight
-                                app.showToast("Fast settings: \(sp.summary)")
-                            } label: {
-                                Label("Use fast settings · \(sp.summary)", systemImage: "bolt.fill")
-                                    .font(.system(size: 12, weight: .semibold))
-                                    .lineLimit(1)
-                                    .padding(.horizontal, 10)
-                                    .frame(height: 28)
-                                    .background(Capsule().fill(Theme.accentGradient).opacity(0.85))
-                                    .foregroundStyle(.white)
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
-                    if let t = lora.layersTotal, t > 0 {
-                        let m = lora.layersMatched ?? 0
-                        let low = Double(m) / Double(t) < 0.9
-                        Text(low ? "Applies \(m) of \(t) layers — some parts of this LoRA can't be used"
-                                 : "Applies \(m) of \(t) layers")
-                            .font(.system(size: 11))
-                            .foregroundStyle(low ? Color(red: 1, green: 0.8, blue: 0.3) : Color.secondary)
-                    }
-                    if case .incompatible(let reason) = compat {
-                        Text(reason)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45))
-                    }
-                }
+                infoColumn
                 Spacer()
-                Toggle("Enabled", isOn: Binding(
-                    get: { lora.enabled && compat.isUsable },
-                    set: { models.setLoRAEnabled(lora.id, $0) }
-                ))
-                .labelsHidden()
-                .disabled(!compat.isUsable)
-                .overlay {
-                    if !compat.isUsable {
-                        // Tapping a disabled switch explains why.
-                        Color.clear.contentShape(Rectangle()).onTapGesture {
-                            app.showToast("\(lora.displayName): \(compat.detail)")
-                        }
-                    }
-                }
+                enableToggle
             }
-            HStack(spacing: 10) {
-                Text("Weight")
-                    .font(.system(size: 12, weight: .semibold))
-                Slider(value: $weight, in: -1.0...2.0, step: 0.05) { editing in
-                    if !editing { models.setLoRAWeight(lora.id, weight) }
-                }
-                .tint(Theme.accent)
-                Text(String(format: "%.2f", weight))
-                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                    .frame(width: 40, alignment: .trailing)
-            }
-            .opacity(lora.enabled && compat.isUsable ? 1 : 0.45)
-            .disabled(!compat.isUsable)
-
-            if let words = lora.triggerWords, !words.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Trigger words · tap to add to the prompt")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                    ScrollView(.horizontal, showsIndicators: false) {
-                        HStack(spacing: 6) {
-                            ForEach(words, id: \.self) { word in
-                                Button {
-                                    addToPrompt(word)
-                                } label: {
-                                    Text(word)
-                                        .font(.system(size: 12, weight: .medium))
-                                        .lineLimit(1)
-                                        .padding(.horizontal, 10)
-                                        .frame(height: 30)
-                                        .background(Capsule().fill(Color.white.opacity(0.1)))
-                                }
-                                .buttonStyle(.plain)
-                            }
-                        }
-                    }
-                }
-            }
-
-            HStack(spacing: 8) {
-                Button {
-                    generator.testLoRA(lora, model: models.selectedModel, settings: settingsStore.settings, prompt: app.prompt)
-                } label: {
-                    Label("Test LoRA", systemImage: "checkmark.seal")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(Capsule().fill(Color.white.opacity(0.1)))
-                }
-                .buttonStyle(.plain)
-                .disabled(!compat.isUsable || generator.isGenerating)
-                Button {
-                    newName = lora.displayName
-                    renaming = true
-                } label: {
-                    Label("Rename", systemImage: "pencil")
-                        .font(.system(size: 12, weight: .medium))
-                        .padding(.horizontal, 10)
-                        .frame(height: 30)
-                        .background(Capsule().fill(Color.white.opacity(0.1)))
-                }
-                .buttonStyle(.plain)
-            }
+            weightRow
+            triggerWordsRow
+            actionRow
             if let result = generator.loraTestResults[lora.id] {
                 Text(result)
                     .font(.system(size: 11))
@@ -486,7 +387,7 @@ struct LoRACard: View {
         .padding(.vertical, 4)
         .opacity(compat.isUsable ? 1 : 0.6)
         .onAppear { weight = lora.weight }
-        .onChange(of: lora.weight) { _, w in weight = w }
+        .onChange(of: lora.weight) { (_: Double, w: Double) in weight = w }
         .alert("Rename LoRA", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Save") { models.renameLoRA(lora.id, to: newName) }
@@ -494,6 +395,162 @@ struct LoRACard: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("File: \(lora.name)")
+        }
+    }
+
+    private var infoColumn: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(lora.displayName)
+                .font(.system(size: 15, weight: .semibold))
+                .lineLimit(1)
+            HStack(spacing: 6) {
+                CompatibilityBadge(compat: compat)
+                if let sp = lora.speed { SpeedBadge(kind: sp.kind) }
+                Text("\(lora.familyValue.displayName) LoRA · \(AppPaths.formatBytes(lora.sizeBytes))")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            speedRow
+            layersText
+            if case .incompatible(let reason) = compat {
+                Text(reason)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color(red: 1, green: 0.45, blue: 0.45))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var speedRow: some View {
+        if let sp = lora.speed, compat.isUsable {
+            if FastSettings.isUsing(lora) && lora.enabled {
+                Text("Fast settings in use (\(sp.summary)). Turn the LoRA off to get your previous settings back.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+            } else {
+                Button {
+                    useFastSettings(sp)
+                } label: {
+                    Label("Use fast settings · \(sp.summary)", systemImage: "bolt.fill")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .padding(.horizontal, 10)
+                        .frame(height: 28)
+                        .background(Capsule().fill(Theme.accentGradient).opacity(0.85))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+    }
+
+    private func useFastSettings(_ sp: SpeedLoRAInfo) {
+        Haptics.light()
+        FastSettings.use(lora, settings: settingsStore, models: models)
+        weight = sp.weight
+        app.showToast("Fast settings: \(sp.summary)")
+    }
+
+    @ViewBuilder
+    private var layersText: some View {
+        if let t = lora.layersTotal, t > 0 {
+            let m: Int = lora.layersMatched ?? 0
+            let low: Bool = Double(m) / Double(t) < 0.9
+            Text(low ? "Applies \(m) of \(t) layers — some parts of this LoRA can't be used"
+                     : "Applies \(m) of \(t) layers")
+                .font(.system(size: 11))
+                .foregroundStyle(low ? Color(red: 1, green: 0.8, blue: 0.3) : Color.secondary)
+        }
+    }
+
+    private var enabledBinding: Binding<Bool> {
+        Binding(get: { lora.enabled && compat.isUsable },
+                set: { models.setLoRAEnabled(lora.id, $0) })
+    }
+
+    private var enableToggle: some View {
+        Toggle("Enabled", isOn: enabledBinding)
+            .labelsHidden()
+            .disabled(!compat.isUsable)
+            .overlay {
+                if !compat.isUsable {
+                    // Tapping a disabled switch explains why.
+                    Color.clear.contentShape(Rectangle()).onTapGesture {
+                        app.showToast("\(lora.displayName): \(compat.detail)")
+                    }
+                }
+            }
+    }
+
+    private var weightRow: some View {
+        HStack(spacing: 10) {
+            Text("Weight")
+                .font(.system(size: 12, weight: .semibold))
+            Slider(value: $weight, in: -1.0...2.0, step: 0.05) { (editing: Bool) in
+                if !editing { models.setLoRAWeight(lora.id, weight) }
+            }
+            .tint(Theme.accent)
+            Text(String(format: "%.2f", weight))
+                .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                .frame(width: 40, alignment: .trailing)
+        }
+        .opacity(lora.enabled && compat.isUsable ? 1 : 0.45)
+        .disabled(!compat.isUsable)
+    }
+
+    @ViewBuilder
+    private var triggerWordsRow: some View {
+        if let words = lora.triggerWords, !words.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Trigger words · tap to add to the prompt")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(words, id: \.self) { (word: String) in
+                            Button {
+                                addToPrompt(word)
+                            } label: {
+                                Text(word)
+                                    .font(.system(size: 12, weight: .medium))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 30)
+                                    .background(Capsule().fill(Color.white.opacity(0.1)))
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func smallPill(_ title: String, icon: String) -> some View {
+        Label(title, systemImage: icon)
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 10)
+            .frame(height: 30)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
+    }
+
+    private var actionRow: some View {
+        HStack(spacing: 8) {
+            Button {
+                generator.testLoRA(lora, model: models.selectedModel, settings: settingsStore.settings, prompt: app.prompt)
+            } label: {
+                smallPill("Test LoRA", icon: "checkmark.seal")
+            }
+            .buttonStyle(.plain)
+            .disabled(!compat.isUsable || generator.isGenerating)
+            Button {
+                newName = lora.displayName
+                renaming = true
+            } label: {
+                smallPill("Rename", icon: "pencil")
+            }
+            .buttonStyle(.plain)
         }
     }
 

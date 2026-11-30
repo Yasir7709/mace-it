@@ -433,92 +433,137 @@ struct MetadataSheet: View {
     }
     @EnvironmentObject private var app: AppState
 
+    private var m: ImageMetadata { item.metadata }
+
+    // Split into sections so older compilers (Xcode 16.4) type-check it quickly.
     var body: some View {
-        let m = item.metadata
         VStack(spacing: 0) {
             SheetHeader(title: "Info") { dismiss() }
             List {
-                Section("Prompt") {
-                    HStack(alignment: .top, spacing: 8) {
-                        Text(m.prompt).textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        CopyIconButton(text: m.prompt, label: "Copy prompt")
-                    }
-                    if !m.negativePrompt.isEmpty {
-                        LabeledContent("Negative", value: m.negativePrompt)
-                    }
-                }
-                Section("Settings") {
-                    if m.safeMode == true {
-                        Label(m.safeHidden == true ? "Made with Safe mode · hidden" : "Made with Safe mode",
-                              systemImage: "checkmark.shield")
-                            .foregroundStyle(Theme.accent)
-                    }
-                    LabeledContent("Model", value: m.modelName)
-                    LabeledContent("Engine", value: m.engine.displayName)
-                    LabeledContent("Mode", value: m.mode.displayName)
-                    LabeledContent("Size", value: "\(m.width)×\(m.height)")
-                    LabeledContent("Steps", value: "\(m.steps)")
-                    if let hires = m.hiresStepsRun {
-                        LabeledContent("Steps run", value: "\(max(0, (m.stepsRun ?? m.steps) - hires)) + \(hires) hi-res pass")
-                    } else if m.hiresFix == true, let run = m.stepsRun, run != m.steps {
-                        LabeledContent("Steps run", value: "\(run) (including the hi-res pass)")
-                    } else if m.mode == .edit, let run = m.stepsRun, run != m.steps {
-                        LabeledContent("Steps run", value: "\(run) (Edit Picture runs Steps × Strength)")
-                    }
-                    LabeledContent("CFG scale", value: GenerationController.format(m.cfgScale))
-                    LabeledContent("Sampler", value: m.sampler.displayName)
-                    HStack {
-                        Text("Seed")
-                        Spacer()
-                        Text(String(m.seed)).foregroundStyle(.secondary).monospacedDigit()
-                        CopyIconButton(text: String(m.seed), label: "Copy seed")
-                    }
-                    if let strength = m.strength {
-                        LabeledContent("Strength", value: "\(Int((strength * 100).rounded()))%")
-                    }
-                    LabeledContent("CLIP skip", value: "\(m.clipSkip)")
-                    LabeledContent("Tiled VAE", value: m.tiledVAE ? "On" : "Off")
-                    if m.paintedArea == true {
-                        LabeledContent("Edit", value: "Painted area only")
-                    }
-                    if m.hiresFix == true {
-                        LabeledContent("Hi-res fix", value: "On (1.5×)")
-                    }
-                }
-                Section("Speed") {
-                    if let load = m.loadSeconds {
-                        LabeledContent("Model load", value: load < 0.05 ? "0 s (already in memory)" : String(format: "%.1f s", load))
-                    }
-                    if let first = m.firstStepSeconds {
-                        LabeledContent("Before first step", value: String(format: "%.1f s", first))
-                    }
-                    if let sps = m.secondsPerStep {
-                        LabeledContent("Seconds per step", value: String(format: "%.2f s", sps))
-                    }
-                    if let decode = m.decodeSeconds {
-                        LabeledContent("Image decode", value: String(format: "%.1f s", decode) + (m.fastDecode == true ? " (fast)" : ""))
-                    }
-                    if let q = m.quantization {
-                        LabeledContent("Model size", value: q)
-                    }
-                    if let peak = m.peakMemoryBytes, peak > 0 {
-                        LabeledContent("Memory used", value: AppPaths.formatBytes(peak) + " peak")
-                    }
-                    LabeledContent("Total", value: formatElapsed(m.durationSeconds))
-                    if let units = m.computeUnits {
-                        LabeledContent("Compute units", value: units)
-                    }
-                }
-                if !m.loras.isEmpty {
-                    Section("LoRAs") {
-                        ForEach(m.loras, id: \.self) { lora in
-                            LabeledContent(lora.name, value: loraDetail(lora))
-                        }
-                    }
-                }
+                promptSection
+                settingsSection
+                speedSection
+                lorasSection
             }
             .scrollContentBackground(.hidden)
+        }
+    }
+
+    private var promptSection: some View {
+        Section("Prompt") {
+            HStack(alignment: .top, spacing: 8) {
+                Text(m.prompt).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                CopyIconButton(text: m.prompt, label: "Copy prompt")
+            }
+            if !m.negativePrompt.isEmpty {
+                LabeledContent("Negative", value: m.negativePrompt)
+            }
+        }
+    }
+
+    /// "13 (Edit Picture runs Steps × Strength)", or nil when all steps ran.
+    private var stepsRunText: String? {
+        if let hires = m.hiresStepsRun {
+            let first: Int = max(0, (m.stepsRun ?? m.steps) - hires)
+            return "\(first) + \(hires) hi-res pass"
+        }
+        guard let run = m.stepsRun, run != m.steps else { return nil }
+        if m.hiresFix == true { return "\(run) (including the hi-res pass)" }
+        if m.mode == .edit { return "\(run) (Edit Picture runs Steps × Strength)" }
+        return nil
+    }
+
+    private var settingsSection: some View {
+        Section("Settings") {
+            if m.safeMode == true {
+                Label(m.safeHidden == true ? "Made with Safe mode · hidden" : "Made with Safe mode",
+                      systemImage: "checkmark.shield")
+                    .foregroundStyle(Theme.accent)
+            }
+            LabeledContent("Model", value: m.modelName)
+            LabeledContent("Engine", value: m.engine.displayName)
+            LabeledContent("Mode", value: m.mode.displayName)
+            LabeledContent("Size", value: "\(m.width)×\(m.height)")
+            LabeledContent("Steps", value: "\(m.steps)")
+            if let run = stepsRunText {
+                LabeledContent("Steps run", value: run)
+            }
+            LabeledContent("CFG scale", value: GenerationController.format(m.cfgScale))
+            LabeledContent("Sampler", value: m.sampler.displayName)
+            seedRow
+            extraSettings
+        }
+    }
+
+    private var seedRow: some View {
+        HStack {
+            Text("Seed")
+            Spacer()
+            Text(String(m.seed)).foregroundStyle(.secondary).monospacedDigit()
+            CopyIconButton(text: String(m.seed), label: "Copy seed")
+        }
+    }
+
+    @ViewBuilder
+    private var extraSettings: some View {
+        if let strength = m.strength {
+            LabeledContent("Strength", value: "\(Int((strength * 100).rounded()))%")
+        }
+        LabeledContent("CLIP skip", value: "\(m.clipSkip)")
+        LabeledContent("Tiled VAE", value: m.tiledVAE ? "On" : "Off")
+        if m.paintedArea == true {
+            LabeledContent("Edit", value: "Painted area only")
+        }
+        if m.hiresFix == true {
+            LabeledContent("Hi-res fix", value: "On (1.5×)")
+        }
+    }
+
+    private func seconds(_ value: Double, digits: Int = 1) -> String {
+        String(format: "%.\(digits)f s", value)
+    }
+
+    private var speedSection: some View {
+        Section("Speed") {
+            if let load = m.loadSeconds {
+                LabeledContent("Model load", value: load < 0.05 ? "0 s (already in memory)" : seconds(load))
+            }
+            if let first = m.firstStepSeconds {
+                LabeledContent("Before first step", value: seconds(first))
+            }
+            if let sps = m.secondsPerStep {
+                LabeledContent("Seconds per step", value: seconds(sps, digits: 2))
+            }
+            if let decode = m.decodeSeconds {
+                LabeledContent("Image decode", value: seconds(decode) + (m.fastDecode == true ? " (fast)" : ""))
+            }
+            memoryRows
+            LabeledContent("Total", value: formatElapsed(m.durationSeconds))
+            if let units = m.computeUnits {
+                LabeledContent("Compute units", value: units)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var memoryRows: some View {
+        if let q = m.quantization {
+            LabeledContent("Model size", value: q)
+        }
+        if let peak = m.peakMemoryBytes, peak > 0 {
+            LabeledContent("Memory used", value: AppPaths.formatBytes(peak) + " peak")
+        }
+    }
+
+    @ViewBuilder
+    private var lorasSection: some View {
+        if !m.loras.isEmpty {
+            Section("LoRAs") {
+                ForEach(m.loras, id: \.self) { (lora: ImageMetadata.LoRAUse) in
+                    LabeledContent(lora.name, value: loraDetail(lora))
+                }
+            }
         }
     }
 }

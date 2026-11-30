@@ -353,10 +353,20 @@ struct AdvancedSettings: View {
         Binding(get: { Double(settingsStore.settings.hiresSteps) }, set: { settingsStore.settings.hiresSteps = Int($0.rounded()) })
     }
 
+    // One property per section: a single huge body is too slow for older compilers.
     var body: some View {
-        let s = settingsStore.settings
-        let mlx = models.activeEngine == .mlx
+        generationSection
+        imageSection
+        qualitySection
+        presetsSection
+        performanceSection
+        storageSection
+        aboutSection
+    }
 
+    @ViewBuilder
+    private var generationSection: some View {
+        let s = settingsStore.settings
         CollapsibleSection(title: "Generation", systemImage: "sparkles", open: $openGeneration) {
             CompactSlider(title: "Steps", topic: .steps, value: stepsBinding, range: 1...50, step: 1, valueText: "\(s.steps)")
             CompactSlider(title: "CFG", topic: .cfg, value: $settingsStore.settings.cfgScale, range: 1...20, step: 0.5,
@@ -415,7 +425,11 @@ struct AdvancedSettings: View {
                 Toggle("Safe mode", isOn: $settingsStore.settings.safeMode).labelsHidden()
             }
         }
+    }
 
+    @ViewBuilder
+    private var imageSection: some View {
+        let s = settingsStore.settings
         CollapsibleSection(title: "Image", systemImage: "aspectratio", open: $openImage) {
             CompactRow(title: "Size", topic: .size) { AspectChipView() }
             if models.activeEngine == .coreML {
@@ -453,7 +467,12 @@ struct AdvancedSettings: View {
                 } label: { MenuValueLabel(text: PreviewFrequency.label(s.previewEvery)) }
             }
         }
+    }
 
+    @ViewBuilder
+    private var qualitySection: some View {
+        let s = settingsStore.settings
+        let mlx = models.activeEngine == .mlx
         CollapsibleSection(title: "Quality extras", systemImage: "wand.and.stars", open: $openQuality) {
             CompactRow(title: "CLIP skip", topic: .clipSkip) {
                 Picker("CLIP skip", selection: $settingsStore.settings.clipSkip) {
@@ -491,11 +510,18 @@ struct AdvancedSettings: View {
                     .font(Theme.caption).foregroundStyle(Theme.textTertiary)
             }
         }
+    }
 
+    @ViewBuilder
+    private var presetsSection: some View {
         CollapsibleSection(title: "Presets", systemImage: "bookmark", open: $openPresets) {
             PresetsSection()
         }
+    }
 
+    @ViewBuilder
+    private var performanceSection: some View {
+        let s = settingsStore.settings
         CollapsibleSection(title: "Performance", systemImage: "speedometer", open: $openPerformance) {
             let together = GenerationController.maxParallel(kind: models.activeEngine, width: s.width, height: s.height)
             CompactRow(title: "Same-time batches", topic: .parallel) {
@@ -534,7 +560,10 @@ struct AdvancedSettings: View {
                 AppTextButton(title: "Open LoRAs") { app.showLoRASheet = true }
             }
         }
+    }
 
+    @ViewBuilder
+    private var storageSection: some View {
         CollapsibleSection(title: "Storage", systemImage: "internaldrive", open: $openStorage) {
             CompactRow(title: "Models & LoRAs", topic: nil) {
                 Text(storageText).font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.textSecondary)
@@ -560,7 +589,10 @@ struct AdvancedSettings: View {
         } message: {
             Text("Your models and images stay.")
         }
+    }
 
+    @ViewBuilder
+    private var aboutSection: some View {
         CollapsibleSection(title: "About", systemImage: "info.circle", open: $openAbout) {
             CompactRow(title: AppInfo.fullName, topic: nil) {
                 Text(AppInfo.version).font(.system(size: 13).monospacedDigit()).foregroundStyle(Theme.textSecondary)
@@ -571,6 +603,7 @@ struct AdvancedSettings: View {
         }
         .onAppear { seedText = String(settingsStore.settings.seed) }
     }
+
 
     @ViewBuilder
     private var sizeControl: some View {

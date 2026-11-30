@@ -207,7 +207,7 @@ enum SDXLConverter {
                 shard = [:]
                 shardBytes = 0
                 shardIndex += 1
-                GPU.clearCache()
+                Memory.clearCache()
             }
             for item in partItems {
                 try autoreleasepool {

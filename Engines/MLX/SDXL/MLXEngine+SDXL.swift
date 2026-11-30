@@ -145,7 +145,7 @@ extension MLXEngine {
     static func loadXLUNet(_ state: SDXLState) throws -> SDXLUNet {
         let shards = SDXLConverter.files(.unet, in: state.folder)
         try checkMemory(filesSize(shards) * 1.05 + 0.3e9, for: "load the SDXL UNet")
-        GPU.clearCache()
+        Memory.clearCache()
         let unet = SDXLUNet(inChannels: state.inChannels, bits: state.bits)
         try loadInto(unet, files: shards, what: "UNet", floatType: .float16)
         state.unetLoRAKey = ""
@@ -191,7 +191,7 @@ extension MLXEngine {
 
     /// Decodes with tiles sized from free memory; checks memory again before deciding.
     func xlDecodeTiled(_ latents: MLXArray, decode: @escaping (MLXArray) -> MLXArray) throws -> CGImage? {
-        GPU.clearCache()
+        Memory.clearCache()
         let available = Double(os_proc_available_memory())
         guard let tile = MLXEngine.xlDecodeTile(available: available) else {
             throw MLXEngineError.friendly("Not enough free memory to decode the image (\(MLXEngine.gigabytes(available)) free). Close other apps and use “Finish last image” when the app asks.")
@@ -294,7 +294,7 @@ extension MLXEngine {
             h1 = te1(MLXArray(ids1, [batch, SD15.maxTokens]), skip: skip, wantFinal: false).hidden
             eval(h1)
         }
-        GPU.clearCache()
+        Memory.clearCache()
         if isCancelled() { throw CancellationError() }
 
         let h2: MLXArray
@@ -318,7 +318,7 @@ extension MLXEngine {
             pooled = matmul(picked, projection.asType(picked.dtype))
             eval(h2, pooled)
         }
-        GPU.clearCache()
+        Memory.clearCache()
 
         let hidden = concatenated([h1, h2.asType(h1.dtype)], axis: -1)   // [batch, 77, 2048]
         var parts = batch == 1 ? [hidden] : split(hidden, parts: batch, axis: 0)
@@ -413,7 +413,7 @@ extension MLXEngine {
             let available = Double(os_proc_available_memory())
             if state.unet != nil && (!keep || (available > 0 && available < textNeed)) {
                 state.unet = nil
-                GPU.clearCache()
+                Memory.clearCache()
             }
             let tokenizer = try loadTokenizer()
             var cond = PromptChunks.make(request.prompt, tokenizer: tokenizer)
@@ -423,7 +423,7 @@ extension MLXEngine {
             uncond.pad(to: chunkCount)
             let (context, pooled) = try encodeTextXL(state, uncond: uncond, cond: cond, clipSkip: request.clipSkip,
                                                      loras: request.loras, continuation: continuation)
-            GPU.clearCache()
+            Memory.clearCache()
             if isCancelled() { PendingDecode.clear(); return }
 
             // 3) Edit Picture / painted area / inpainting: VAE encode now, then free it
@@ -463,7 +463,7 @@ extension MLXEngine {
                         eval(inpaintExtras!)
                     }
                 }
-                GPU.clearCache()
+                Memory.clearCache()
             }
 
             // 4) Steps (first pass + light seam pass for Extend), shown as one counter.
@@ -494,7 +494,7 @@ extension MLXEngine {
             if !keep || (freeNow > 0 && freeNow < decodeNeed) {
                 state.unet = nil
             }
-            GPU.clearCache()
+            Memory.clearCache()
             PendingDecode.note("after freeing\(state.unet == nil ? " the UNet" : " (UNet kept)"): \(free()) free")
             PendingDecode.saveLatents(latents)
 
@@ -509,7 +509,7 @@ extension MLXEngine {
                     let decoder = try MLXEngine.loadXLVAEDecoder(state)
                     result = try xlDecodeTiled(latents) { decoder.decodeMixed($0).0 }
                 }
-                GPU.clearCache()
+                Memory.clearCache()
             }
             guard var image = result else {
                 continuation.yield(.failed("Couldn't turn the result into an image."))
@@ -537,7 +537,7 @@ extension MLXEngine {
                         let v = try MLXEngine.loadXLVAE(state)
                         x0 = xlEncode(px, width: width, height: height, vae: v)
                     }
-                    GPU.clearCache()
+                    Memory.clearCache()
                     let seamMask = MLXArray(seamValues, [1, lh, lw, 1]).asType(.float16)
                     let noise3 = SD15Sampler.noise(shape: [1, lh, lw, SDXL.latentChannels], seed: seed &+ 2).asType(.float16)
                     guard let latents3 = try sampleXL(state, request: request, context: context, pooled: pooled,
@@ -548,20 +548,20 @@ extension MLXEngine {
                     else { PendingDecode.clear(); return }
                     eval(latents3)
                     if !keep { state.unet = nil }
-                    GPU.clearCache()
+                    Memory.clearCache()
                     var seamed: CGImage? = nil
                     try autoreleasepool {
                         let decoder = try MLXEngine.loadXLVAEDecoder(state)
                         seamed = try xlDecodeTiled(latents3) { decoder.decodeMixed($0).0 }
                     }
-                    GPU.clearCache()
+                    Memory.clearCache()
                     if let s = seamed, let merged = MLXImage.composite(generated: s, original: image, mask: seamImage, feather: 8) {
                         image = merged
                     }
                 }
             }
             if !keep { state.unet = nil }
-            GPU.clearCache()
+            Memory.clearCache()
             continuation.yield(.memory(peakBytes: Int64(Memory.peakMemory)))
             continuation.yield(.finished(image))
             PendingDecode.clear()
@@ -627,7 +627,7 @@ extension MLXEngine {
                         let decoder = try MLXEngine.loadXLVAEDecoder(state)
                         image = try self.xlDecodeTiled(latents.asType(.float16)) { decoder.decodeMixed($0).0 }
                     }
-                    GPU.clearCache()
+                    Memory.clearCache()
                     guard let result = image else { throw MLXEngineError.friendly("Couldn't turn the saved data into an image.") }
                     cont.resume(returning: result)
                 } catch {

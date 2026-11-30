@@ -19,207 +19,266 @@ struct RootView: View {
     @State private var pendingNote = ""
     @State private var showPending = false
 
+    // The body is split into small pieces: one long chain of modifiers is too much for
+    // the Swift 6.1 type checker (Xcode 16.4) to handle in reasonable time.
     var body: some View {
+        withObservers
+            .onChange(of: scenePhase) { (_: ScenePhase, phase: ScenePhase) in
+                scenePhaseChanged(phase)
+            }
+            .onAppear { appeared() }
+            .alert(pendingTitle, isPresented: $showPending, presenting: pendingInfo) { (info: PendingDecodeInfo) in
+                pendingActions(info)
+            } message: { (_: PendingDecodeInfo) in
+                Text(pendingMessage)
+            }
+    }
+
+    // MARK: Body pieces
+
+    /// Top bar, tab content, the floating composer and the toast.
+    private var layout: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
-
             VStack(spacing: 0) {
                 TopBar()
                 content
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-
             if app.tab == .imagine {
                 ComposerView()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .overlay(alignment: .top) {
-            if let toast = app.toast {
-                ToastView(text: toast)
-                    .padding(.top, 56)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
-        }
+        .overlay(alignment: .top) { toastOverlay }
         .animation(appSpring, value: app.tab)
-        .sheet(isPresented: $app.showSettings) {
-            stores(SettingsSheet())
-                .appSheetStyle(detents: [.medium, .large])
+    }
+
+    @ViewBuilder
+    private var toastOverlay: some View {
+        if let toast = app.toast {
+            ToastView(text: toast)
+                .padding(.top, 56)
+                .transition(.move(edge: .top).combined(with: .opacity))
         }
-        .sheet(isPresented: $app.showQueue) {
-            stores(QueueSheet())
-                .appSheetStyle(detents: [.medium, .large])
-        }
-        .sheet(isPresented: $app.showLoRASheet) {
-            stores(LoRAQuickSheet())
-                .appSheetStyle(detents: [.medium, .large])
-        }
-        .sheet(isPresented: $app.showModelsSheet) {
-            stores(ModelsView(isSheet: true))
-                .appSheetStyle(detents: [.large])
-        }
-        .fullScreenCover(item: $app.viewerItem) { item in
-            stores(ImageViewer(start: item))
-        }
-        .sheet(isPresented: $app.showExtendEditor) {
-            if let image = app.extendOriginal ?? app.attachedImage {
-                stores(ExtendEditor(image: image) { canvas, mask, w, h in
-                    app.extendOriginal = image
-                    app.attachedImage = canvas
-                    app.maskImage = mask
-                    app.maskStrokes = []
-                    app.mode = .edit
-                    // The canvas's own shape is used while it is attached; your chosen
-                    // aspect ratio stays for normal images.
-                    settingsStore.silently {
-                        // New area starts from blurred edges: let it change almost fully.
-                        $0.strength = 0.95
-                    }
-                    app.showToast("Canvas \(w)×\(h). Describe the full scene.")
-                })
-                .appSheetStyle(detents: [.large])
+    }
+
+    /// Settings, queue, LoRAs, models and the image viewer.
+    private var withSheets: some View {
+        layout
+            .sheet(isPresented: $app.showSettings) {
+                stores(SettingsSheet()).appSheetStyle(detents: [.medium, .large])
             }
+            .sheet(isPresented: $app.showQueue) {
+                stores(QueueSheet()).appSheetStyle(detents: [.medium, .large])
+            }
+            .sheet(isPresented: $app.showLoRASheet) {
+                stores(LoRAQuickSheet()).appSheetStyle(detents: [.medium, .large])
+            }
+            .sheet(isPresented: $app.showModelsSheet) {
+                stores(ModelsView(isSheet: true)).appSheetStyle(detents: [.large])
+            }
+            .fullScreenCover(item: $app.viewerItem) { (item: GalleryItem) in
+                stores(ImageViewer(start: item))
+            }
+    }
+
+    /// Extend editor, mask painter and camera.
+    private var withEditors: some View {
+        withSheets
+            .sheet(isPresented: $app.showExtendEditor) { extendEditorSheet }
+            .fullScreenCover(isPresented: $app.showMaskEditor) { maskEditorCover }
+            .fullScreenCover(isPresented: $app.showCamera) {
+                CameraPicker { (image: UIImage) in app.attach(image) }
+                    .ignoresSafeArea()
+            }
+    }
+
+    @ViewBuilder
+    private var extendEditorSheet: some View {
+        if let image = app.extendOriginal ?? app.attachedImage {
+            stores(ExtendEditor(image: image) { (canvas: UIImage, mask: UIImage, w: Int, h: Int) in
+                extendApplied(original: image, canvas: canvas, mask: mask, width: w, height: h)
+            })
+            .appSheetStyle(detents: [.large])
         }
-        .fullScreenCover(isPresented: $app.showMaskEditor) {
-            if let image = app.attachedImage {
-                MaskEditor(image: image, initialStrokes: app.maskStrokes) { mask, strokes in
-                    let hadMask = app.maskImage != nil
-                    app.maskImage = mask
-                    app.maskStrokes = strokes
-                    if mask != nil && !hadMask {
-                        // Painted edits default to 75 % strength.
-                        settingsStore.settings.strength = GenerationSettings.maskStrengthDefault
-                    }
+    }
+
+    @ViewBuilder
+    private var maskEditorCover: some View {
+        if let image = app.attachedImage {
+            MaskEditor(image: image, initialStrokes: app.maskStrokes) { (mask: UIImage?, strokes: [MaskEditor.Stroke]) in
+                maskSaved(mask: mask, strokes: strokes)
+            }
+            .preferredColorScheme(.dark)
+        }
+    }
+
+    /// Photos picker, Files importer and the delete confirmation.
+    private var withPickers: some View {
+        withEditors
+            .photosPicker(isPresented: $app.showPhotoPicker, selection: $pickerItem, matching: .images)
+            .onChange(of: pickerItem) { (_: PhotosPickerItem?, newItem: PhotosPickerItem?) in
+                photoPicked(newItem)
+            }
+            .fileImporter(isPresented: $app.showImageFileImporter, allowedContentTypes: [.image],
+                          allowsMultipleSelection: false) { (result: Result<[URL], Error>) in
+                imageFileImported(result)
+            }
+            .confirmationDialog("Delete this image?", isPresented: deleteBinding, titleVisibility: .visible) {
+                Button("Delete", role: .destructive) { confirmDelete() }
+                Button("Cancel", role: .cancel) { app.pendingDelete = nil }
+            }
+    }
+
+    /// Reactions to store changes (toasts, errors, model and setting switches).
+    private var withObservers: some View {
+        withPickers
+            .onChange(of: models.loraNote) { (_: String?, note: String?) in
+                if let note = note {
+                    app.showToast(note)
+                    models.loraNote = nil
                 }
-                .preferredColorScheme(.dark)
             }
-        }
-        .fullScreenCover(isPresented: $app.showCamera) {
-            CameraPicker { image in
-                app.attach(image)
-            }
-            .ignoresSafeArea()
-        }
-        .photosPicker(isPresented: $app.showPhotoPicker, selection: $pickerItem, matching: .images)
-        .onChange(of: pickerItem) { _, newItem in
-            guard let newItem = newItem else { return }
-            Task {
-                if let data = try? await newItem.loadTransferable(type: Data.self),
-                   let image = UIImage(data: data) {
-                    app.attach(image, data: data)
-                } else {
-                    app.showToast("Couldn't load that photo")
-                }
-                pickerItem = nil
-            }
-        }
-        .fileImporter(isPresented: $app.showImageFileImporter, allowedContentTypes: [.image],
-                      allowsMultipleSelection: false) { result in
-            if case .success(let urls) = result, let url = urls.first {
-                let accessed = url.startAccessingSecurityScopedResource()
-                let data = try? Data(contentsOf: url)
-                if accessed { url.stopAccessingSecurityScopedResource() }
-                if let data = data, let image = UIImage(data: data) {
-                    app.attach(image, data: data)
-                } else {
-                    app.showToast("Couldn't open that image")
+            .onChange(of: generator.notice) { (_: String?, message: String?) in
+                if let message = message {
+                    app.showToast(message)
+                    generator.notice = nil
                 }
             }
-        }
-        .confirmationDialog("Delete this image?", isPresented: Binding(
-            get: { app.pendingDelete != nil },
-            set: { if !$0 { app.pendingDelete = nil } }
-        ), titleVisibility: .visible) {
-            Button("Delete", role: .destructive) {
-                if let item = app.pendingDelete {
-                    withAnimation(appSpring) { gallery.delete(item) }
-                }
-                app.pendingDelete = nil
+            .onChange(of: generator.errorMessage) { (_: String?, message: String?) in
+                showError = message != nil
             }
-            Button("Cancel", role: .cancel) { app.pendingDelete = nil }
-        }
-        .onChange(of: models.loraNote) { _, note in
-            if let note = note {
-                app.showToast(note)
-                models.loraNote = nil
+            .alert("Generation", isPresented: $showError) {
+                Button("OK") { generator.errorMessage = nil }
+            } message: {
+                Text(generator.errorMessage ?? "")
             }
+            .modifier(SettingsObservers(onLoRAsChanged: speedLoRAsChanged,
+                                        onModelChanged: modelChanged,
+                                        onPreload: preloadSelectedModel))
+    }
+
+    // MARK: Actions used by the body
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(get: { app.pendingDelete != nil },
+                set: { if !$0 { app.pendingDelete = nil } })
+    }
+
+    private func confirmDelete() {
+        if let item = app.pendingDelete {
+            withAnimation(appSpring) { gallery.delete(item) }
         }
-        .onChange(of: generator.notice) { _, message in
-            if let message = message {
-                app.showToast(message)
-                generator.notice = nil
-            }
+        app.pendingDelete = nil
+    }
+
+    private func extendApplied(original: UIImage, canvas: UIImage, mask: UIImage, width: Int, height: Int) {
+        app.extendOriginal = original
+        app.attachedImage = canvas
+        app.maskImage = mask
+        app.maskStrokes = []
+        app.mode = .edit
+        // The canvas's own shape is used while it is attached; your chosen aspect
+        // ratio stays for normal images. (Extend always fully generates the new area.)
+        settingsStore.silently { $0.strength = 0.95 }
+        app.showToast("Canvas \(width)×\(height). Describe the full scene.")
+    }
+
+    private func maskSaved(mask: UIImage?, strokes: [MaskEditor.Stroke]) {
+        let hadMask = app.maskImage != nil
+        app.maskImage = mask
+        app.maskStrokes = strokes
+        if mask != nil && !hadMask {
+            // Painted edits default to 75 % strength.
+            settingsStore.settings.strength = GenerationSettings.maskStrengthDefault
         }
-        .onChange(of: generator.errorMessage) { _, message in
-            showError = message != nil
-        }
-        .alert("Generation", isPresented: $showError) {
-            Button("OK") { generator.errorMessage = nil }
-        } message: {
-            Text(generator.errorMessage ?? "")
-        }
-        .onChange(of: models.enabledLoRAs.map(\.id)) { _, _ in
-            speedLoRAsChanged()
-        }
-        .onChange(of: models.selectedModelID) { _, _ in
-            settingsStore.ensureSamplerSupported(by: models.activeEngine)
-            applySettingsForSelectedModel(announce: true)
-            preloadSelectedModel()
-        }
-        .onChange(of: settingsStore.settings.keepModelInMemory) { _, keep in
-            if keep { preloadSelectedModel() }
-        }
-        .onChange(of: settingsStore.settings.coreMLCompute) { _, _ in
-            preloadSelectedModel()
-        }
-        .onChange(of: settingsStore.settings.safeMode) { _, _ in
-            preloadSelectedModel() // Core ML: reload with or without the safety checker
-        }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active {
-                photos.refreshStatus()
-                generator.resumeQueue()
-                if !generator.isGenerating { preloadSelectedModel() }
-            } else if phase == .background {
-                // Waiting jobs start again when the app is back.
-                generator.pauseQueue()
-            }
-        }
-        .onAppear {
-            app.gallery = gallery
-            settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
-            settingsStore.ensureSamplerSupported(by: models.activeEngine)
-            if let level = settingsStore.settings.qualityLevel {
-                settingsStore.applyQuality(level, model: models.selectedModel)
-            }
-            if let info = PendingDecode.leftover() {
-                // Don't load the big model first: "Finish last image" needs the memory.
-                pendingInfo = info
-                pendingNote = PendingDecode.crashNote(for: info)
-                showPending = true
+    }
+
+    private func photoPicked(_ newItem: PhotosPickerItem?) {
+        guard let newItem = newItem else { return }
+        Task {
+            if let data = try? await newItem.loadTransferable(type: Data.self),
+               let image = UIImage(data: data) {
+                app.attach(image, data: data)
             } else {
-                preloadSelectedModel()
+                app.showToast("Couldn't load that photo")
             }
+            pickerItem = nil
         }
-        .alert(PendingDecode.hasLatents ? "Finish last image?" : "The last image didn't finish",
-               isPresented: $showPending, presenting: pendingInfo) { info in
-            if PendingDecode.hasLatents {
-                Button("Finish last image") {
-                    Task {
-                        let message = await generator.finishPending(info, gallery: gallery)
-                        app.showToast(message)
-                        preloadSelectedModel()
-                    }
+    }
+
+    private func imageFileImported(_ result: Result<[URL], Error>) {
+        guard case .success(let urls) = result, let url = urls.first else { return }
+        let accessed = url.startAccessingSecurityScopedResource()
+        let data = try? Data(contentsOf: url)
+        if accessed { url.stopAccessingSecurityScopedResource() }
+        if let data = data, let image = UIImage(data: data) {
+            app.attach(image, data: data)
+        } else {
+            app.showToast("Couldn't open that image")
+        }
+    }
+
+    private func modelChanged() {
+        settingsStore.ensureSamplerSupported(by: models.activeEngine)
+        applySettingsForSelectedModel(announce: true)
+        preloadSelectedModel()
+    }
+
+    private func scenePhaseChanged(_ phase: ScenePhase) {
+        if phase == .active {
+            photos.refreshStatus()
+            generator.resumeQueue()
+            if !generator.isGenerating { preloadSelectedModel() }
+        } else if phase == .background {
+            // Waiting jobs start again when the app is back.
+            generator.pauseQueue()
+        }
+    }
+
+    private func appeared() {
+        app.gallery = gallery
+        settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
+        settingsStore.ensureSamplerSupported(by: models.activeEngine)
+        if let level = settingsStore.settings.qualityLevel {
+            settingsStore.applyQuality(level, model: models.selectedModel)
+        }
+        if let info = PendingDecode.leftover() {
+            // Don't load the big model first: "Finish last image" needs the memory.
+            pendingInfo = info
+            pendingNote = PendingDecode.crashNote(for: info)
+            showPending = true
+        } else {
+            preloadSelectedModel()
+        }
+    }
+
+    private var pendingTitle: String {
+        PendingDecode.hasLatents ? "Finish last image?" : "The last image didn't finish"
+    }
+
+    private var pendingMessage: String {
+        let extra: String = PendingDecode.hasLatents
+            ? "\n\nThe finished picture data was saved, so it can still be turned into the image."
+            : "\n\nThis note is also saved in crash-notes.txt (Files app › Mace it AI)."
+        return pendingNote + extra
+    }
+
+    @ViewBuilder
+    private func pendingActions(_ info: PendingDecodeInfo) -> some View {
+        if PendingDecode.hasLatents {
+            Button("Finish last image") {
+                Task {
+                    let message = await generator.finishPending(info, gallery: gallery)
+                    app.showToast(message)
+                    preloadSelectedModel()
                 }
             }
-            Button(PendingDecode.hasLatents ? "Discard" : "OK", role: .cancel) {
-                PendingDecode.clear()
-                preloadSelectedModel()
-            }
-        } message: { _ in
-            Text(pendingNote + (PendingDecode.hasLatents
-                ? "\n\nThe finished picture data was saved, so it can still be turned into the image."
-                : "\n\nThis note is also saved in crash-notes.txt (Files app › Mace it AI)."))
+        }
+        Button(PendingDecode.hasLatents ? "Discard" : "OK", role: .cancel) {
+            PendingDecode.clear()
+            preloadSelectedModel()
         }
     }
 
@@ -299,5 +358,27 @@ struct RootView: View {
         view.withAppStores(app: app, settings: settingsStore, models: models,
                            gallery: gallery, photos: photos, generator: generator)
             .preferredColorScheme(.dark)
+    }
+}
+
+/// Settings and model changes that reload or re-apply things (kept separate so the
+/// root view's body stays small for the type checker).
+private struct SettingsObservers: ViewModifier {
+    let onLoRAsChanged: () -> Void
+    let onModelChanged: () -> Void
+    let onPreload: () -> Void
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: models.enabledLoRAs.map(\.id)) { (_: [UUID], _: [UUID]) in onLoRAsChanged() }
+            .onChange(of: models.selectedModelID) { (_: UUID?, _: UUID?) in onModelChanged() }
+            .onChange(of: settingsStore.settings.keepModelInMemory) { (_: Bool, keep: Bool) in
+                if keep { onPreload() }
+            }
+            .onChange(of: settingsStore.settings.coreMLCompute) { (_: CoreMLCompute, _: CoreMLCompute) in onPreload() }
+            // Core ML: reload with or without the safety checker.
+            .onChange(of: settingsStore.settings.safeMode) { (_: Bool, _: Bool) in onPreload() }
     }
 }

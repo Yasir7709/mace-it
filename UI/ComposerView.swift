@@ -86,94 +86,115 @@ struct ComposerView: View {
         .padding(.bottom, 4)
         .accessibilityLabel("Open Gallery")
     }
-
-    private var composerBox: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if let image = app.attachedImage {
-                AttachmentRow(image: image)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            TextField(needsPhoto ? "Attach a photo to edit…" : "Type to imagine…",
-                      text: $app.prompt, axis: .vertical)
-                .lineLimit(1...5)
-                .font(.system(size: 17))
-                .foregroundStyle(.white)
-                .tint(Theme.accent)
-                .focused($focused)
-                .submitLabel(.send)
-                .padding(.horizontal, 6)
-                .padding(.top, 4)
-                .onChange(of: app.prompt) { oldValue, newValue in
-                    guard newValue.contains("\n") else { return }
-                    // Never start generating here: only the Send button does that. A typed
-                    // Return closes the keyboard; pasted line breaks become spaces.
-                    let typedReturn = newValue.count == oldValue.count + 1
-                        && newValue.hasSuffix("\n") && String(newValue.dropLast()) == oldValue
-                    let cleaned = newValue.replacingOccurrences(of: "\r", with: "")
-                        .split(separator: "\n", omittingEmptySubsequences: true)
-                        .map { $0.trimmingCharacters(in: .whitespaces) }
-                        .joined(separator: " ")
-                    app.prompt = cleaned
-                    if typedReturn { focused = false }
-                }
-
-            if usesAutoPrompt {
-                // Tap to put the automatic prompt in the box and change it.
-                Button {
-                    Haptics.light()
-                    app.prompt = app.autoPromptText
-                    focused = true
-                } label: {
-                    Text("Auto prompt: " + app.autoPromptText)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Theme.textTertiary)
-                        .lineLimit(2)
-                        .multilineTextAlignment(.leading)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .padding(.horizontal, 6)
-                .accessibilityHint("Tap to edit the automatic prompt")
-                .transition(.opacity)
-            }
-
-            HStack(spacing: 8) {
-                AttachMenu {
-                    Image(systemName: "plus")
-                        .font(.system(size: 19, weight: .light))
-                        .foregroundStyle(needsPhoto ? Color.black : Color.white)
-                        .frame(width: 42, height: 42)
-                        .background(Circle().fill(needsPhoto ? Color.white : Color.white.opacity(0.1)))
-                        .contentShape(Circle())
-                }
-                .accessibilityLabel("Attach a photo")
-
-                modeMenu
-
-                Spacer(minLength: 0)
-
-                if models.activeEngine == .coreML, !app.prompt.isEmpty,
-                   let n = TokenCounter.shared.count(app.prompt) {
-                    // Core ML text encoders stop at 77 tokens: show how many are used.
-                    Text("\(n)/77")
-                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(n > 77 ? Color.orange : Theme.textTertiary)
-                        .accessibilityLabel(n > 77 ? "\(n) of 77 tokens, the end will be cut" : "\(n) of 77 tokens")
-                }
-
-                rightButton
-            }
+// Split into small pieces so older compilers (Xcode 16.4) type-check it quickly.
+private var composerBox: some View {
+    VStack(alignment: .leading, spacing: 12) {
+        if let image = app.attachedImage {
+            AttachmentRow(image: image)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        .padding(12)
-        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 30, style: .continuous)
-                .stroke(Color.white.opacity(0.12), lineWidth: 1)
-        )
-        .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+        promptField
+        if usesAutoPrompt {
+            autoPromptButton
+        }
+        bottomRow
     }
+    .padding(12)
+    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 30, style: .continuous))
+    .overlay(
+        RoundedRectangle(cornerRadius: 30, style: .continuous)
+            .stroke(Color.white.opacity(0.12), lineWidth: 1)
+    )
+    .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+}
+
+private var promptPlaceholder: String {
+    needsPhoto ? "Attach a photo to edit…" : "Type to imagine…"
+}
+
+private var promptField: some View {
+    TextField(promptPlaceholder, text: $app.prompt, axis: .vertical)
+        .lineLimit(1...5)
+        .font(.system(size: 17))
+        .foregroundStyle(.white)
+        .tint(Theme.accent)
+        .focused($focused)
+        .submitLabel(.send)
+        .padding(.horizontal, 6)
+        .padding(.top, 4)
+        .onChange(of: app.prompt) { (oldValue: String, newValue: String) in
+            promptChanged(from: oldValue, to: newValue)
+        }
+}
+
+/// Never start generating here: only the Send button does that. A typed Return
+/// closes the keyboard; pasted line breaks become spaces.
+private func promptChanged(from oldValue: String, to newValue: String) {
+    guard newValue.contains("\n") else { return }
+    let typedReturn: Bool = newValue.count == oldValue.count + 1
+        && newValue.hasSuffix("\n") && String(newValue.dropLast()) == oldValue
+    let lines: [String] = newValue.replacingOccurrences(of: "\r", with: "")
+        .split(separator: "\n", omittingEmptySubsequences: true)
+        .map { (line: Substring) -> String in line.trimmingCharacters(in: .whitespaces) }
+    app.prompt = lines.joined(separator: " ")
+    if typedReturn { focused = false }
+}
+
+/// Tap to put the automatic prompt in the box and change it.
+private var autoPromptButton: some View {
+    Button {
+        Haptics.light()
+        app.prompt = app.autoPromptText
+        focused = true
+    } label: {
+        Text("Auto prompt: " + app.autoPromptText)
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.textTertiary)
+            .lineLimit(2)
+            .multilineTextAlignment(.leading)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+    }
+    .buttonStyle(.plain)
+    .padding(.horizontal, 6)
+    .accessibilityHint("Tap to edit the automatic prompt")
+    .transition(.opacity)
+}
+
+private var bottomRow: some View {
+    HStack(spacing: 8) {
+        attachButton
+        modeMenu
+        Spacer(minLength: 0)
+        tokenCounter
+        rightButton
+    }
+}
+
+private var attachButton: some View {
+    AttachMenu {
+        Image(systemName: "plus")
+            .font(.system(size: 19, weight: .light))
+            .foregroundStyle(needsPhoto ? Color.black : Color.white)
+            .frame(width: 42, height: 42)
+            .background(Circle().fill(needsPhoto ? Color.white : Color.white.opacity(0.1)))
+            .contentShape(Circle())
+    }
+    .accessibilityLabel("Attach a photo")
+}
+
+/// Core ML text encoders stop at 77 tokens: show how many are used.
+@ViewBuilder
+private var tokenCounter: some View {
+    if models.activeEngine == .coreML, !app.prompt.isEmpty,
+       let n = TokenCounter.shared.count(app.prompt) {
+        let over: Bool = n > 77
+        Text("\(n)/77")
+            .font(.system(size: 12, weight: .semibold).monospacedDigit())
+            .foregroundStyle(over ? Color.orange : Theme.textTertiary)
+            .accessibilityLabel(over ? "\(n) of 77 tokens, the end will be cut" : "\(n) of 77 tokens")
+    }
+}
 
     private var modeMenu: some View {
         Menu {
@@ -589,127 +610,162 @@ struct AttachmentRow: View {
     let image: UIImage
 
     private var canPaint: Bool { models.activeEngine == .mlx }
+    private var extending: Bool { app.extendOriginal != nil }
 
+    // Small pieces so older compilers (Xcode 16.4) type-check it quickly.
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
-                ZStack(alignment: .topTrailing) {
-                    ZStack {
-                        Image(uiImage: image)
-                            .resizable()
-                            .scaledToFill()
-                        if let mask = app.maskImage {
-                            // Show the painted area in red on the thumbnail.
-                            Color.red.opacity(0.55)
-                                .mask(Image(uiImage: mask).resizable().scaledToFill().luminanceToAlpha())
-                        }
-                    }
-                    .frame(width: 58, height: 58)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
-                    Button {
-                        app.removeAttachment()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(.black)
-                            .frame(width: 22, height: 22)
-                            .background(Circle().fill(Color.white))
-                            .frame(width: 34, height: 34) // bigger touch target
-                            .contentShape(Rectangle())
-                    }
-                    .offset(x: 12, y: -12)
-                    .accessibilityLabel("Remove photo")
-                }
-
-                if app.extendOriginal != nil {
-                    // Extend ignores Strength: the new area is always made from fresh noise.
-                    VStack(alignment: .leading, spacing: 2) {
-                        Label("New area is always fully generated", systemImage: "sparkles")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
-                        Text("Strength only affects Repaint. Extend uses at least \(settingsStore.settings.sampler.isFastSampler ? settingsStore.settings.steps : max(25, settingsStore.settings.steps)) steps.")
-                            .font(.system(size: 10))
-                            .foregroundStyle(Color.white.opacity(0.7))
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+                thumbnail
+                if extending {
+                    extendNote
                 } else {
-                    VStack(alignment: .leading, spacing: 2) {
-                        HStack {
-                            Text(app.maskImage == nil ? "Strength" : "Strength (painted area)")
-                                .font(.system(size: 13, weight: .medium))
-                            Spacer()
-                            Text("\(Int((settingsStore.settings.strength * 100).rounded()))%")
-                                .font(.system(size: 13, weight: .medium).monospacedDigit())
-                        }
-                        .foregroundStyle(.white)
-                        Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
-                            .tint(Theme.accent)
-                        Text("Will run \(GenerationSettings.stepsRun(steps: settingsStore.settings.steps, strength: settingsStore.settings.strength)) of \(settingsStore.settings.steps) steps · 100% ignores the photo")
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(Color.white.opacity(0.7))
-                }
+                    strengthControl
                 }
             }
-
-            HStack(spacing: 6) {
-                Button {
-                    app.showMaskEditor = true
-                } label: {
-                    Label(app.maskImage == nil ? "Paint area" : (app.extendOriginal != nil ? "Repaint" : "Edit area"),
-                          systemImage: "paintbrush.pointed")
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 11)
-                        .frame(height: 34)
-                        .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
-                        .foregroundStyle(Color.white.opacity(canPaint ? 1 : 0.4))
-                }
-                .buttonStyle(PressableStyle())
-                .disabled(!canPaint || app.extendOriginal != nil)
-                Button {
-                    app.showExtendEditor = true
-                } label: {
-                    Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 13, weight: .medium))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .padding(.horizontal, 11)
-                        .frame(height: 34)
-                        .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
-                        .foregroundStyle(Color.white.opacity(canPaint ? 1 : 0.4))
-                }
-                .buttonStyle(PressableStyle())
-                .disabled(!canPaint || app.extendOriginal != nil)
-                if app.maskImage != nil {
-                    Button {
-                        // Removing an extension also brings back the original photo.
-                        if let original = app.extendOriginal { app.attachedImage = original }
-                        app.extendOriginal = nil
-                        app.maskImage = nil
-                        app.maskStrokes = []
-                    } label: {
-                        Text(app.extendOriginal != nil ? "Undo extend" : "Remove area")
-                            .font(.system(size: 12))
-                            .lineLimit(1)
-                            .fixedSize()
-                            .foregroundStyle(Theme.textSecondary)
-                            .frame(height: 34)
-                    }
-                    .buttonStyle(.plain)
-                }
-                Spacer(minLength: 0)
-            }
-            Text(!canPaint
-                 ? "Describe the whole result you want, not the change. Paint area and Extend need an MLX model."
-                 : (app.extendOriginal != nil
-                    ? "Leave the box empty for an automatic prompt, or describe the full scene."
-                    : "Describe the whole result you want, or leave it empty for an automatic prompt."))
+            actionButtons
+            Text(hint)
                 .font(.system(size: 10))
                 .foregroundStyle(Color.white.opacity(0.55))
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
+    }
+
+    private var thumbnail: some View {
+        ZStack(alignment: .topTrailing) {
+            thumbnailImage
+                .frame(width: 58, height: 58)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            Button {
+                app.removeAttachment()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.black)
+                    .frame(width: 22, height: 22)
+                    .background(Circle().fill(Color.white))
+                    .frame(width: 34, height: 34) // bigger touch target
+                    .contentShape(Rectangle())
+            }
+            .offset(x: 12, y: -12)
+            .accessibilityLabel("Remove photo")
+        }
+    }
+
+    private var thumbnailImage: some View {
+        ZStack {
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFill()
+            if let mask = app.maskImage {
+                // Show the painted area in red on the thumbnail.
+                Color.red.opacity(0.55)
+                    .mask(Image(uiImage: mask).resizable().scaledToFill().luminanceToAlpha())
+            }
+        }
+    }
+
+    private var extendSteps: Int {
+        let s = settingsStore.settings
+        return s.sampler.isFastSampler ? s.steps : max(25, s.steps)
+    }
+
+    /// Extend ignores Strength: the new area is always made from fresh noise.
+    private var extendNote: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label("New area is always fully generated", systemImage: "sparkles")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+            Text("Strength only affects Repaint. Extend uses at least \(extendSteps) steps.")
+                .font(.system(size: 10))
+                .foregroundStyle(Color.white.opacity(0.7))
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var strengthPercent: Int { Int((settingsStore.settings.strength * 100).rounded()) }
+
+    private var stepsLine: String {
+        let s = settingsStore.settings
+        let run: Int = GenerationSettings.stepsRun(steps: s.steps, strength: s.strength)
+        return "Will run \(run) of \(s.steps) steps · 100% ignores the photo"
+    }
+
+    private var strengthControl: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(app.maskImage == nil ? "Strength" : "Strength (painted area)")
+                    .font(.system(size: 13, weight: .medium))
+                Spacer()
+                Text("\(strengthPercent)%")
+                    .font(.system(size: 13, weight: .medium).monospacedDigit())
+            }
+            .foregroundStyle(.white)
+            Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
+                .tint(Theme.accent)
+            Text(stepsLine)
+                .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(Color.white.opacity(0.7))
+        }
+    }
+
+    private var paintTitle: String {
+        if app.maskImage == nil { return "Paint area" }
+        return extending ? "Repaint" : "Edit area"
+    }
+
+    private var actionButtons: some View {
+        HStack(spacing: 6) {
+            pillButton(paintTitle, icon: "paintbrush.pointed") { app.showMaskEditor = true }
+            pillButton("Extend", icon: "arrow.up.left.and.arrow.down.right") { app.showExtendEditor = true }
+            if app.maskImage != nil {
+                removeAreaButton
+            }
+            Spacer(minLength: 0)
+        }
+    }
+
+    private func pillButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: icon)
+                .font(.system(size: 13, weight: .medium))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 11)
+                .frame(height: 34)
+                .background(Capsule().fill(Color.white.opacity(canPaint ? 0.14 : 0.06)))
+                .foregroundStyle(Color.white.opacity(canPaint ? 1 : 0.4))
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(!canPaint || extending)
+    }
+
+    private var removeAreaButton: some View {
+        Button {
+            // Removing an extension also brings back the original photo.
+            if let original = app.extendOriginal { app.attachedImage = original }
+            app.extendOriginal = nil
+            app.maskImage = nil
+            app.maskStrokes = []
+        } label: {
+            Text(extending ? "Undo extend" : "Remove area")
+                .font(.system(size: 12))
+                .lineLimit(1)
+                .fixedSize()
+                .foregroundStyle(Theme.textSecondary)
+                .frame(height: 34)
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var hint: String {
+        if !canPaint {
+            return "Describe the whole result you want, not the change. Paint area and Extend need an MLX model."
+        }
+        return extending
+            ? "Leave the box empty for an automatic prompt, or describe the full scene."
+            : "Describe the whole result you want, or leave it empty for an automatic prompt."
     }
 }
 
