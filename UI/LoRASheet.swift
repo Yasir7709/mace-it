@@ -21,7 +21,7 @@ struct LoRAQuickSheet: View {
                 }
                 if models.loras.isEmpty {
                     Section {
-                        Text("No LoRAs yet. Import SD 1.5 LoRA .safetensors files in Models › Import File.")
+                        Text("No LoRAs yet. Import SD 1.5 or SDXL LoRA .safetensors files in Models › Import File.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                         Button {

@@ -217,7 +217,9 @@ enum EditSizing {
     static func size(forPhoto photo: CGSize, model: ImportedModel?, lowMemory: Bool) -> (Int, Int) {
         if let locked = model?.lockedSize { return (locked.width, locked.height) }
         let w = max(1, photo.width), h = max(1, photo.height)
-        let longest = lowMemory ? 512.0 : 768.0
+        // SDXL (MLX) works best around 1024; SD 1.5 around 768.
+        let xl = model?.isSDXL == true && model?.engine == .mlx
+        let longest = xl ? (lowMemory ? 768.0 : 1024.0) : (lowMemory ? 512.0 : 768.0)
         let scale = longest / Double(max(w, h))
         let sw = max(256, Int((Double(w) * scale / 64).rounded()) * 64)
         let sh = max(256, Int((Double(h) * scale / 64).rounded()) * 64)

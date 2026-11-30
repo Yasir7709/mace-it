@@ -74,21 +74,21 @@ enum VAETiler {
     }
 
     /// Latents [1,h,w,4] → image floats [-1,1] [H,W,3], decoding 64×64-latent tiles.
-    static func decode(_ latents: MLXArray, vae: SD15VAE) -> (pixels: [Float], width: Int, height: Int) {
+    static func decode(_ latents: MLXArray, vae: SD15VAE, dtype: DType = .float16, tile: Int = 64) -> (pixels: [Float], width: Int, height: Int) {
         let h = latents.dim(1), w = latents.dim(2)
         let values = latents.asType(.float32).asArray(Float.self)
-        let out = tiled(input: values, h: h, w: w, c: 4, tile: 64, overlap: 16, num: 8, den: 1,
-                        outC: 3, align: 8) { tile in
-            vae.decode(tile.asType(.float16))
+        let out = tiled(input: values, h: h, w: w, c: 4, tile: tile, overlap: 16, num: 8, den: 1,
+                        outC: 3, align: 8) { part in
+            vae.decode(part.asType(dtype))
         }
         return (out, w * 8, h * 8)
     }
 
     /// Image floats [-1,1] [H,W,3] → scaled latents [1,H/8,W/8,4], encoding 512 px tiles.
-    static func encode(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE) -> MLXArray {
+    static func encode(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE, dtype: DType = .float16) -> MLXArray {
         let out = tiled(input: pixels, h: height, w: width, c: 3, tile: 512, overlap: 128, num: 1, den: 8,
                         outC: 4, align: 64) { tile in
-            vae.encode(tile.asType(.float16))
+            vae.encode(tile.asType(dtype))
         }
         return MLXArray(out, [1, height / 8, width / 8, 4]).asType(.float16)
     }

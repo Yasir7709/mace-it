@@ -33,7 +33,7 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
         case .low: return "Fast, a bit rough"
         case .medium: return "Good balance (recommended)"
         case .high: return "More detail, slower"
-        case .ultra: return "Best detail; MLX models also upscale 1.5×"
+        case .ultra: return "Best detail; SD 1.5 MLX models also upscale 1.5×"
         }
     }
 
@@ -66,8 +66,28 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
         } else if model?.looksAnime == true {
             s.clipSkip = 2 // built-in default for anime-style models
         }
-        // Hi-res fix only exists for MLX models.
-        s.hiresFix = (kind == .mlx && self == .ultra)
+        // Hi-res fix only exists for SD 1.5 MLX models (SDXL is already high resolution).
+        s.hiresFix = (kind == .mlx && self == .ultra && model?.isSDXL != true)
+        if let m = model, m.isSDXL {
+            // SDXL: fast sizes for the quick levels, full ~1 MP sizes from Medium up
+            // (e.g. Medium = 25 steps at 832×1216), keeping the current shape.
+            let fast = self == .veryLow || self == .low
+            if m.lockedSize == nil {
+                let size = SizePresets.sdxl(width: s.width, height: s.height, fast: fast)
+                s.width = size.0
+                s.height = size.1
+            }
+            let xlSteps: [QualityLevel: Int] = [.veryLow: 10, .low: 16, .medium: 25, .high: 32, .ultra: 40]
+            if let r = rec?.steps {
+                s.steps = min(50, max(6, Int((Double(r) * stepFactor).rounded())))
+            } else {
+                s.steps = xlSteps[self] ?? 25
+            }
+            if rec?.cfg == nil { s.cfgScale = m.sdxlStyle == .standard ? 6.0 : 6.5 }
+            if rec?.sampler == nil && kind == .mlx {
+                s.sampler = m.sdxlStyle == .standard ? .dpmpp2mKarras : .eulerA
+            }
+        }
         s.hiresSteps = 15
         s.hiresStrength = 0.5
         s.qualityLevel = self

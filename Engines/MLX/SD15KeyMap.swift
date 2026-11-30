@@ -107,7 +107,7 @@ enum SD15KeyMap {
 
     /// ResBlock: in_layers.0 → norm1, in_layers.2 → conv1, emb_layers.1 → time_emb_proj,
     /// out_layers.0 → norm2, out_layers.3 → conv2, skip_connection → conv_shortcut.
-    private static func mapResnet(_ prefix: [String], _ rest: [String]) -> String? {
+    static func mapResnet(_ prefix: [String], _ rest: [String]) -> String? {
         guard rest.count >= 2 else { return nil }
         var mapped: [String]
         switch (rest[0], rest.count >= 3 ? rest[1] : "") {
@@ -128,7 +128,7 @@ enum SD15KeyMap {
 
     /// SpatialTransformer: names match except to_out.0 → to_out, ff.net.0.proj → ff.geglu,
     /// ff.net.2 → ff.out.
-    private static func mapTransformer(_ prefix: [String], _ rest: [String]) -> String? {
+    static func mapTransformer(_ prefix: [String], _ rest: [String]) -> String? {
         var joined = rest.joined(separator: ".")
         joined = joined.replacingOccurrences(of: ".to_out.0.", with: ".to_out.")
         joined = joined.replacingOccurrences(of: ".ff.net.0.proj.", with: ".ff.geglu.")
@@ -138,7 +138,7 @@ enum SD15KeyMap {
 
     // MARK: VAE
 
-    private static func mapVAE(_ k: String) -> String? {
+    static func mapVAE(_ k: String) -> String? {
         let p = k.split(separator: ".").map(String.init)
         guard p.count >= 2 else { return nil }
         if p[0] == "quant_conv" || p[0] == "post_quant_conv" { return k }

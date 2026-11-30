@@ -100,6 +100,8 @@ struct AspectChipView: View {
     var body: some View {
         let s = settingsStore.settings
         let current = AspectRatio.matching(width: s.width, height: s.height)
+        let isXL = models.selectedModel?.isSDXL == true && models.activeLockedSize == nil
+        let xlCurrent = SDXL.option(width: s.width, height: s.height)
         Button {
             Haptics.light()
             open = true
@@ -115,7 +117,7 @@ struct AspectChipView: View {
                     Image(systemName: "lock").font(.system(size: 10))
                 } else {
                     AspectShapeIcon(width: CGFloat(s.width), height: CGFloat(s.height), maxSide: 12)
-                    Text(current?.rawValue ?? "\(s.width)×\(s.height)").font(.system(size: 14, weight: .medium))
+                    Text((isXL ? xlCurrent?.label : current?.rawValue) ?? "\(s.width)×\(s.height)").font(.system(size: 14, weight: .medium))
                     Image(systemName: "chevron.down").font(.system(size: 9)).opacity(0.7)
                 }
             }
@@ -140,6 +142,22 @@ struct AspectChipView: View {
                                  note: "This Core ML model only makes \(locked.width)×\(locked.height). Use an MLX model for other shapes.") {
                     PopoverRow(title: "Fixed", detail: "\(locked.width)×\(locked.height)", selected: true, disabled: true,
                                icon: { AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 16) }) {}
+                }
+            } else if isXL {
+                ChipPopoverPanel(title: "SDXL size",
+                                 note: "SDXL is made for about 1024×1024. The Fast sizes are quicker, but quality is lower below 1024.") {
+                    ForEach(SDXL.sizeOptions) { option in
+                        PopoverRow(title: option.label, detail: "\(option.width)×\(option.height)",
+                                   selected: xlCurrent == option,
+                                   icon: { AspectShapeIcon(width: CGFloat(option.width), height: CGFloat(option.height), maxSide: 16) }) {
+                            Haptics.light()
+                            var updated = settingsStore.settings
+                            updated.width = option.width
+                            updated.height = option.height
+                            settingsStore.settings = updated
+                            open = false
+                        }
+                    }
                 }
             } else {
                 ChipPopoverPanel(title: "Image shape") {

@@ -1,9 +1,11 @@
 # Mace it AI Offline — offline AI images on your iPhone
 
-Mace it AI Offline (shown as “Mace it AI” under the icon) is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 models
-that run **100% on the phone**. Nothing is uploaded anywhere.
+Mace it AI Offline (shown as “Mace it AI” under the icon) is an iPhone app (iOS 18+) for making images with Stable Diffusion 1.5 and **SDXL**
+models (including Pony, Illustrious and NoobAI) that run **100% on the phone**. Nothing is uploaded anywhere.
 
-> **Current version: Phase 4.** Real on-device generation works with **Core ML**
+> **Current version: Phase B (SDXL).** SDXL single-file checkpoints and SDXL LoRAs now
+> work with MLX, and Core ML SDXL bundles work too (see “SDXL models” below).
+> Earlier: Real on-device generation works with **Core ML**
 > models and with single-file SD 1.5 **`.safetensors`** checkpoints (run with MLX on
 > the GPU): text-to-image and Edit Picture. MLX models also get **LoRAs**,
 > **painted-area edits (inpainting)** and **hi-res fix**. The built-in **Preview**
@@ -73,7 +75,10 @@ AltStore can refresh the 7-day signature over Wi-Fi.
 
 ## 5. Get models and LoRAs
 
-Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
+**Stable Diffusion 1.5** and **SDXL** files work (SDXL includes Pony, Illustrious and
+NoobAI, which are SDXL underneath). Look for "SD 1.5", "SDXL 1.0", "Pony",
+"Illustrious" or "NoobAI" as the base model. Flux, SD3, SD 2.x, Qwen-Image, Anima and
+video models are refused with a message that names the family.
 
 - **Civitai** — <https://civitai.com>. Use the filters: *Base model: SD 1.5*,
   type *Checkpoint* (for models) or *LoRA*. Download the **.safetensors** version
@@ -86,7 +91,7 @@ Only **Stable Diffusion 1.5** files work. Look for "SD 1.5" as the base model.
 1. On Civitai, filter **Base model: SD 1.5**, type **Checkpoint**, and download the
    **.safetensors** file (fp16 "pruned" ~2 GB files import fastest; ~4 GB fp32 files
    work too). SD 1.5 **inpainting** checkpoints work too (best for painted-area edits).
-   SDXL, SD 2.x, SD3 and Flux files are refused with a message.
+   (SDXL files are explained in the next section.)
 2. **Models → Import File →** pick the file. Mace it AI checks the header, then converts it
    **once** into its own fast fp16 format (progress bar, about 1–3 minutes, needs
    ~2.5 GB free). Your original file is only read: you can delete it afterwards.
@@ -98,6 +103,57 @@ MLX models need the CLIP tokenizer (vocab.json + merges.txt). The GitHub build p
 inside the app automatically. If that download failed, Mace it AI uses the one inside an
 imported Core ML model, or you can import `vocab.json` and `merges.txt` from
 <https://huggingface.co/openai/clip-vit-large-patch14> with Import File.
+
+
+### SDXL models (MLX) — Pony, Illustrious, NoobAI, SDXL 1.0
+
+1. **Before importing**, open **Models** and look at **SDXL import size** at the top:
+   - **Small (4-bit)** — about 3 GB, needs the least memory. Start with this.
+   - **Balanced (8-bit)** — about 4.4 GB, slightly better detail, needs more memory.
+   - **Automatic** picks 4-bit when the app may use less than about 6 GB.
+   The text encoders are always 8-bit and the VAE stays full quality.
+2. **Models → Import File →** pick the SDXL `.safetensors` checkpoint (usually 6–7 GB,
+   it must include the VAE — most "baked VAE" files do). It's converted **once** on the
+   phone with a progress bar (several minutes; needs the size above plus ~0.5 GB free).
+   Your original file is only read: delete it afterwards to save space.
+3. The card shows **MLX Swift**, the family (**SDXL**, or **SDXL · Pony / Illustrious /
+   NoobAI** when the name or Civitai says so), **Small · 4-bit** or **Balanced · 8-bit**,
+   and the size on disk.
+4. When an SDXL model is selected, the size chip shows SDXL sizes: **1024×1024,
+   832×1216, 1216×832, 896×1152, 1152×896**, and **Fast** sizes **768×768, 640×960,
+   960×640** (quicker, lower quality). The Simple quality levels adapt (Very Low/Low use
+   the Fast sizes; Medium = 25 steps at full size, e.g. 832×1216).
+5. Everything else works like SD 1.5: samplers, steps, CFG, seed, negative prompt, long
+   prompts and `(word:1.2)` weighting, live preview, Stop, Edit Picture, Paint area and
+   Extend. **Hi-res fix is off for SDXL** (it already makes big images).
+6. **CLIP skip:** SDXL always uses the second-to-last text layer, which is what Pony,
+   Illustrious and NoobAI mean by "CLIP skip 2". Those models also get anime-friendly
+   defaults (Euler A, CFG 6.5) unless you save your own Recommended settings.
+7. **How it saves memory:** the two text encoders are loaded, used and freed first; then
+   the UNet makes the image; then the VAE decodes it in small tiles in full precision
+   (SDXL's VAE makes black images at half precision). Before each step the app checks
+   free memory and shows a message instead of crashing.
+
+**How long does it take?** SDXL is much slower than SD 1.5: expect roughly **1–3 minutes
+per image** on an iPhone 17 Pro (768×768 is quickest, 1024×1024 with 25+ steps is the
+slowest). The first image also loads the model (up to a minute). The app shows this
+estimate before your first SDXL image, and later shows the time it measured.
+
+**SDXL LoRAs:** import Kohya SDXL LoRAs (`lora_unet_…`, `lora_te1_…`, `lora_te2_…`) as
+usual. They're applied "on the fly" on top of the 4/8-bit model, so turning them on, off
+or changing the weight is instant (no reload). Badges: SDXL LoRAs say **Works** only on
+SDXL models, SD 1.5 LoRAs only on SD 1.5 models. Conv-layer parts of LoCon/LyCORIS
+files are skipped (the card shows how many layers apply).
+
+**Core ML SDXL (optional):** pre-converted Core ML SDXL bundles (a folder or .zip with
+`TextEncoder.mlmodelc`, `TextEncoder2.mlmodelc`, `Unet.mlmodelc`, `VAEDecoder.mlmodelc`,
+`vocab.json`, `merges.txt`, e.g. coreml-community 6-bit SDXL models) run with Apple's
+SDXL pipeline on the Neural Engine. Each part is loaded only while needed. Like other
+Core ML models they make one fixed size (read from the bundle), and LoRAs don't apply.
+
+**Memory available to app** (Settings › Storage) shows free memory, the app's limit and
+whether the extra-memory entitlement is active. For SDXL, install the
+`…-memory-entitlement.ipa` if your Apple ID allows it.
 
 
 ### Core ML model to test Phase 2 (recommended)
@@ -275,7 +331,11 @@ shield on images made with Safe mode on.
 
 ## 7. Known limits
 
-- **SD 1.5 only.** SDXL, SD 2.x, SD3 and Flux are refused.
+- **SD 1.5 and SDXL only.** Flux, SD3, SD 2.x, Qwen-Image, Anima/Cosmos, HiDream,
+  PixArt, Lumina and video models (Wan, HunyuanVideo, LTX…) are refused by name.
+- **SDXL is slow and big:** about 1–3 minutes per image, 3–4.4 GB on disk after
+  conversion, and it needs a lot of free memory (use Small 4-bit and 768×768 first).
+  SDXL refiners and SDXL files without a VAE aren't supported.
 - **LoRAs only work with MLX models** (single `.safetensors` checkpoints),
   not Core ML models. Painted-area edits and hi-res fix are MLX-only too.
 - **Edit Picture runs Steps × Strength steps** (e.g. 25 steps at 50 % = 13 steps);
@@ -285,8 +345,8 @@ shield on images made with Safe mode on.
   loading a Core ML model can take a minute while iOS prepares it for the Neural Engine.
 - **MLX models** use more memory than Core ML (about 2 GB for the model plus working
   memory). If iOS closes the app, use 512×512, close other apps, or install the
-  extra-memory version of the .ipa. Prompts longer than 77 tokens are cut (you'll see
-  a short message).
+  extra-memory version of the .ipa. MLX prompts can be any length; Core ML prompts
+  stop at 77 tokens (a counter shows it).
 - **Expected speed (Phases 2–3, iPhone 17 Pro, 512×512, 20 steps):** roughly
   10–30 seconds per image on Core ML, a bit slower on MLX. The first image after
   opening the app is slower because the model has to load.

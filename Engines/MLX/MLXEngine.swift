@@ -16,22 +16,24 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     let kind: EngineKind = .mlx
 
     private let queue = DispatchQueue(label: "lumina.mlx.engine", qos: .userInitiated)
-    private let lock = NSLock()
+    let lock = NSLock()
     private var unet: SD15UNet?
     private var vae: SD15VAE?
-    private var folder: URL?
-    private var loadedKey: String?
+    var folder: URL?
+    var loadedKey: String?
     private var cancelRequested = false
-    private var tokenizer: CLIPTokenizer?
+    var tokenizer: CLIPTokenizer?
     /// LoRAs currently merged into the UNet ("" = clean weights) and their tensors.
     private var appliedLoRAKey: String = ""
     private var loraArrays: [String: [String: MLXArray]] = [:]
     private var unetReports: [SD15LoRA.Report] = []
-    private let schedule = SD15Schedule()
+    let schedule = SD15Schedule()
+    /// The loaded SDXL model (nil when an SD 1.5 model or nothing is loaded).
+    var xl: SDXLState?
 
     var isLoaded: Bool {
         lock.lock(); defer { lock.unlock() }
-        return unet != nil && vae != nil
+        return (unet != nil && vae != nil) || xl != nil
     }
 
     // MARK: Loading
@@ -49,6 +51,11 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                 self.unloadOnQueue()
                 do {
                     MLXEngine.configureMemory()
+                    if MLXModelInfo.read(folder: modelFolder).family == .sdxl {
+                        try self.loadXL(folder: modelFolder, key: key, keepResident: model.keepResident)
+                        continuation.resume()
+                        return
+                    }
                     let fm = FileManager.default
                     let unetURL = modelFolder.appendingPathComponent(SD15.unetFile)
                     let vaeURL = modelFolder.appendingPathComponent(SD15.vaeFile)
@@ -75,13 +82,14 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         queue.async { self.unloadOnQueue() }
     }
 
-    private func unloadOnQueue() {
+    func unloadOnQueue() {
         lock.lock()
         unet = nil
         appliedLoRAKey = ""
         loraArrays = [:]
         unetReports = []
         vae = nil
+        xl = nil
         folder = nil
         loadedKey = nil
         lock.unlock()
@@ -142,7 +150,11 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         setCancel(true)
     }
 
-    private func run(_ request: GenerationRequest, continuation: AsyncStream<GenerationEvent>.Continuation) {
+    func run(_ request: GenerationRequest, continuation: AsyncStream<GenerationEvent>.Continuation) {
+        if xlState() != nil {
+            runXL(request, continuation: continuation)
+            return
+        }
         guard let (_, vae, folder) = current() else {
             continuation.yield(.failed("The MLX model isn't loaded. Please try again."))
             return
@@ -373,7 +385,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     }
 
     /// One denoising pass. Returns nil when stopped.
-    private func samplePass(unet: SD15UNet, context: MLXArray, extras: MLXArray?, sampler: Sampler,
+    func samplePass(unet: DenoiserUNet, context: MLXArray, extras: MLXArray?, sampler: Sampler,
                             steps: Int, strength: Double, initLatents: MLXArray?, noise: MLXArray,
                             seed: UInt64, cfg: Float, mask: MLXArray?, stepOffset: Int, totalSteps: Int,
                             batch: Int = 1,
@@ -384,7 +396,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             var input = x
             if let extras = extras { input = concatenated([x, extras], axis: -1) }
             let both = concatenated([input, input], axis: 0)
-            let out = unet(both, timestep: t, context: context)
+            let out = unet.predict(both, timestep: t, context: context)
             let parts = split(out, parts: 2, axis: 0)
             return parts[0] + (parts[1] - parts[0]) * cfg
         }
@@ -463,14 +475,14 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                 onStep: onStep, afterStep: hook)
     }
 
-    private func encodePixels(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE, tiled: Bool) -> MLXArray {
+    func encodePixels(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE, tiled: Bool) -> MLXArray {
         if tiled { return VAETiler.encode(pixels, width: width, height: height, vae: vae) }
         let encoded = vae.encode(MLXArray(pixels, [1, height, width, 3]).asType(.float16))
         eval(encoded)
         return encoded
     }
 
-    private func decodeLatents(_ latents: MLXArray, vae: SD15VAE, tiled: Bool) -> CGImage? {
+    func decodeLatents(_ latents: MLXArray, vae: SD15VAE, tiled: Bool) -> CGImage? {
         if tiled {
             let out = VAETiler.decode(latents, vae: vae)
             return MLXImage.toCGImage(pixels: out.pixels, width: out.width, height: out.height)
@@ -588,7 +600,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         return context
     }
 
-    private func loadTokenizer() throws -> CLIPTokenizer {
+    func loadTokenizer() throws -> CLIPTokenizer {
         if let t = tokenizer { return t }
         guard let files = TokenizerLocator.find() else { throw TokenizerError.missing }
         let t = try CLIPTokenizer(vocabURL: files.vocab, mergesURL: files.merges)
@@ -607,22 +619,22 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         lock.unlock()
     }
 
-    private func current() -> (SD15UNet, SD15VAE, URL)? {
+    func current() -> (SD15UNet, SD15VAE, URL)? {
         lock.lock(); defer { lock.unlock() }
         guard let u = unet, let v = vae, let f = folder else { return nil }
         return (u, v, f)
     }
 
-    private func currentKey() -> String? {
+    func currentKey() -> String? {
         lock.lock(); defer { lock.unlock() }
         return loadedKey
     }
 
-    private func setCancel(_ value: Bool) {
+    func setCancel(_ value: Bool) {
         lock.lock(); cancelRequested = value; lock.unlock()
     }
 
-    private func isCancelled() -> Bool {
+    func isCancelled() -> Bool {
         lock.lock(); defer { lock.unlock() }
         return cancelRequested
     }

@@ -190,6 +190,8 @@ final class SD15VAE: Module {
     @ModuleInfo(key: "decoder") var decoder: VAEDecoder
     @ModuleInfo(key: "quant_conv") var quantConv: Conv2d
     @ModuleInfo(key: "post_quant_conv") var postQuantConv: Conv2d
+    /// Latent scale: 0.18215 for SD 1.5, 0.13025 for SDXL.
+    var scale: Float = SD15.vaeScale
 
     override init() {
         self._encoder.wrappedValue = VAEEncoder()
@@ -203,12 +205,12 @@ final class SD15VAE: Module {
     func encode(_ image: MLXArray) -> MLXArray {
         let moments = quantConv(encoder(image))
         let mean = split(moments, parts: 2, axis: -1)[0]
-        return mean * SD15.vaeScale
+        return mean * scale
     }
 
     /// Scaled latents → image in [-1, 1], [1,H,W,3].
     func decode(_ latents: MLXArray) -> MLXArray {
-        let z = latents * (1 / SD15.vaeScale)
+        let z = latents * (1 / scale)
         return decoder(postQuantConv(z))
     }
 }

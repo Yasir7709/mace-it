@@ -18,7 +18,8 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "lumina.coreml.engine", qos: .userInitiated)
     private let lock = NSLock()
-    private var pipeline: StableDiffusionPipeline?
+    /// SD 1.5 (StableDiffusionPipeline) or SDXL (StableDiffusionXLPipeline).
+    private var pipeline: (any StableDiffusionPipelineProtocol)?
     private var info: CoreMLModelInfo?
     private var loadedKey: String?
     private var cancelRequested = false
@@ -72,6 +73,20 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
                     // reduceMemory = true makes the pipeline load and unload the text
                     // encoder, Unet and decoder inside EVERY generation (very slow on the
                     // Neural Engine). Only use it when "Keep model in memory" is off.
+                    if found.isXL {
+                        // SDXL is big: always load each part only while it's needed.
+                        if available > 0 && available < 1_500_000_000 {
+                            throw CoreMLEngineError.friendly(
+                                "Not enough free memory to load this SDXL model (\(AppPaths.formatBytes(Int64(available))) available). Close other apps and try again.")
+                        }
+                        let xlPipeline = try StableDiffusionXLPipeline(resourcesAt: found.resourcesURL,
+                                                                       configuration: config,
+                                                                       reduceMemory: true)
+                        try xlPipeline.loadResources()
+                        self.store(pipeline: xlPipeline, info: found, key: key)
+                        continuation.resume()
+                        return
+                    }
                     let newPipeline = try StableDiffusionPipeline(
                         resourcesAt: found.resourcesURL,
                         controlNet: [],
@@ -146,14 +161,21 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
         }
         if isCancelled() { return }
 
-        var config = StableDiffusionPipeline.Configuration(prompt: request.prompt)
+        var config = PipelineConfiguration(prompt: request.prompt)
+        if info.isXL {
+            // SDXL latent scale and size conditioning (the bundle's fixed size).
+            config.encoderScaleFactor = 0.13025
+            config.decoderScaleFactor = 0.13025
+            config.originalSize = Float32(max(info.width, info.height))
+            config.targetSize = Float32(max(info.width, info.height))
+        }
         config.negativePrompt = request.negativePrompt
         config.stepCount = max(1, request.steps)
         config.seed = request.seed
         config.guidanceScale = Float(request.cfgScale)
         // Several images in one pipeline run when "Generate at the same time" is on.
         config.imageCount = max(1, min(4, request.batchCount))
-        let checking = request.safeMode && info.hasSafetyChecker
+        let checking = request.safeMode && info.hasSafetyChecker && !info.isXL
         config.disableSafety = !checking
         switch request.sampler {
         case .pndm:
@@ -223,7 +245,7 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
 
     // MARK: Helpers (thread-safe state)
 
-    private func store(pipeline: StableDiffusionPipeline, info: CoreMLModelInfo, key: String) {
+    private func store(pipeline: any StableDiffusionPipelineProtocol, info: CoreMLModelInfo, key: String) {
         lock.lock()
         self.pipeline = pipeline
         self.info = info
@@ -231,7 +253,7 @@ final class CoreMLEngine: ImageGenerationEngine, @unchecked Sendable {
         lock.unlock()
     }
 
-    private func current() -> (StableDiffusionPipeline, CoreMLModelInfo)? {
+    private func current() -> (any StableDiffusionPipelineProtocol, CoreMLModelInfo)? {
         lock.lock(); defer { lock.unlock() }
         guard let p = pipeline, let i = info else { return nil }
         return (p, i)

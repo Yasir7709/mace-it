@@ -57,7 +57,7 @@ enum SettingTopic: String, Identifiable, CaseIterable {
         case .seed:
             return "The starting noise. Same seed + same prompt + same settings = the same image, so you can repeat or fine-tune a result. -1 picks a new random seed every time."
         case .size:
-            return "Width × height of the image. Bigger = more detail but slower and needs more memory. SD 1.5 models are trained at 512, so 512–768 works best. Core ML models only make the one size they were built for."
+            return "Width × height of the image. Bigger = more detail but slower and needs more memory. SD 1.5 models are trained at 512, so 512–768 works best; SDXL models (Pony, Illustrious, NoobAI…) at about 1024×1024. Core ML models only make the one size they were built for."
         case .imageCount:
             return "How many images one tap of Send makes (1–4). Normally they are made one by one and each appears when it's done."
         case .strength:

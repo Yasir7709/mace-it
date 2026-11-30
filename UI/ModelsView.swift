@@ -31,9 +31,10 @@ struct ModelsView: View {
             header
             List {
                 Section {
+                    SDXLImportSizeRow()
                     if models.models.isEmpty {
                         EmptyRow(icon: "cube.transparent",
-                                 text: "No models yet. Import a Core ML model (.zip or folder) or an SD 1.5 .safetensors checkpoint.")
+                                 text: "No models yet. Import an SD 1.5 or SDXL .safetensors checkpoint (Pony, Illustrious and NoobAI work too), or a Core ML model (.zip or folder).")
                     }
                     PreviewModelRow(selected: models.selectedModelID == nil)
                         .contentShape(Rectangle())
@@ -82,7 +83,7 @@ struct ModelsView: View {
                 Section {
                     if models.loras.isEmpty {
                         EmptyRow(icon: "slider.horizontal.below.square.filled.and.square",
-                                 text: "No LoRAs yet. Import an SD 1.5 LoRA (.safetensors).")
+                                 text: "No LoRAs yet. Import an SD 1.5 or SDXL LoRA (.safetensors).")
                     }
                     ForEach(models.sortedLoRAs) { lora in
                         LoRACard(lora: lora)
@@ -250,12 +251,25 @@ struct ModelCard: View {
                     .truncationMode(.middle)
                 HStack(spacing: 6) {
                     EngineBadge(engine: model.engine)
-                    Text(model.architecture)
+                    Text(model.isSDXL ? model.familyLabel + (model.architecture.contains("Inpainting") ? " Inpainting" : "") : model.architecture)
                         .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let q = model.quantLabel {
+                        Text(q)
+                            .font(.system(size: 10, weight: .semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Capsule().fill(Theme.fillStrong))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
+                            .fixedSize()
+                    }
                     Text("· \(AppPaths.formatBytes(model.sizeBytes))")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .fixedSize()
                 }
                 if let locked = model.lockedSize {
                     Text(model.canEditPictures
@@ -296,7 +310,9 @@ struct ModelCard: View {
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     } else {
-                        Text("Any size (multiples of 64) · Edit Picture supported")
+                        Text(model.isSDXL
+                             ? "Best at about 1024×1024 · Edit Picture supported · about 1–3 min per image"
+                             : "Any size (multiples of 64) · Edit Picture supported")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                     }
@@ -508,6 +524,55 @@ struct PreviewModelRow: View {
             Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                 .font(.system(size: 22))
                 .foregroundStyle(selected ? Color.white : Color.white.opacity(0.25))
+        }
+        .padding(.vertical, 4)
+    }
+}
+
+/// How big new SDXL conversions are: Automatic, Balanced (8-bit) or Small (4-bit).
+struct SDXLImportSizeRow: View {
+    @AppStorage(SDXLConverter.choiceKey) private var choice: String = "auto"
+
+    private var autoBits: Int { SDXLConverter.defaultBits() }
+
+    private var label: String {
+        switch choice {
+        case "8": return "Balanced (8-bit)"
+        case "4": return "Small (4-bit)"
+        default: return "Automatic · \(autoBits == 4 ? "Small (4-bit)" : "Balanced (8-bit)")"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "square.stack.3d.down.right")
+                .font(.system(size: 16))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("SDXL import size")
+                    .font(.system(size: 14, weight: .medium))
+                Text("Used when an SDXL file is converted. Small ≈ 3 GB and needs less memory; Balanced ≈ 4.4 GB, a little better quality.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            Menu {
+                Picker("SDXL import size", selection: $choice) {
+                    Text("Automatic (\(autoBits == 4 ? "4-bit" : "8-bit") on this phone)").tag("auto")
+                    Text("Balanced (8-bit)").tag("8")
+                    Text("Small (4-bit)").tag("4")
+                }
+            } label: {
+                Text(label)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .padding(.horizontal, 10)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Theme.fillStrong))
+                    .foregroundStyle(Theme.textPrimary)
+            }
         }
         .padding(.vertical, 4)
     }

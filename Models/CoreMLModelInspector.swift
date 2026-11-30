@@ -13,6 +13,8 @@ struct CoreMLModelInfo: Equatable {
     var chunkedUnet: Bool
     /// SafetyChecker.mlmodelc present (used by Safe mode).
     var hasSafetyChecker: Bool = false
+    /// TextEncoder2.mlmodelc present → an SDXL model (runs with StableDiffusionXLPipeline).
+    var isXL: Bool = false
 }
 
 /// Checks a folder of compiled Core ML resources (as made by apple/ml-stable-diffusion)
@@ -34,6 +36,10 @@ enum CoreMLModelInspector {
         if !exists("TextEncoder.mlmodelc", in: folder) && exists("TextEncoder.mlpackage", in: folder) {
             // The "packages" download instead of the "compiled" one.
             return .missing(["the compiled .mlmodelc files (this is the uncompiled .mlpackage version — download the \"compiled\" one)"])
+        }
+        let isXL = exists("TextEncoder2.mlmodelc", in: folder)
+        if isXL && !exists("TextEncoder.mlmodelc", in: folder) {
+            return .missing(["TextEncoder.mlmodelc (this looks like an SDXL refiner, which isn't supported — use a base or fine-tuned SDXL model)"])
         }
         if !exists("TextEncoder.mlmodelc", in: folder) { missing.append("TextEncoder.mlmodelc") }
 
@@ -62,12 +68,13 @@ enum CoreMLModelInspector {
         }
         let info = CoreMLModelInfo(
             resourcesURL: folder,
-            width: (size?.width ?? 64) * 8,
-            height: (size?.height ?? 64) * 8,
+            width: (size?.width ?? (isXL ? 128 : 64)) * 8,
+            height: (size?.height ?? (isXL ? 128 : 64)) * 8,
             sizeWasRead: size != nil,
             hasEncoder: exists("VAEEncoder.mlmodelc", in: folder),
             chunkedUnet: !single,
-            hasSafetyChecker: exists("SafetyChecker.mlmodelc", in: folder)
+            hasSafetyChecker: exists("SafetyChecker.mlmodelc", in: folder),
+            isXL: isXL
         )
         return .valid(info)
     }

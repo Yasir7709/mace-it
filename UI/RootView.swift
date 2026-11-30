@@ -183,6 +183,8 @@ struct RootView: View {
     /// recommended settings, otherwise the chosen quality level adapted to the model.
     private func applySettingsForSelectedModel(announce: Bool) {
         let model = models.selectedModel
+        // SDXL and SD 1.5 use different sizes: keep the shape, change the size.
+        defer { adaptSizeToFamily(model) }
         if settingsStore.settings.autoApplyLinkedPresets,
            let preset = PresetStore.shared.preset(forModel: model?.id) {
             settingsStore.applyPreset(preset, models: models)
@@ -196,6 +198,20 @@ struct RootView: View {
         }
         if let level = settingsStore.settings.qualityLevel {
             settingsStore.applyQuality(level, model: model)
+        }
+    }
+
+    private func adaptSizeToFamily(_ model: ImportedModel?) {
+        guard model?.lockedSize == nil else { return }
+        let s = settingsStore.settings
+        let xl = model?.isSDXL == true
+        let size = SizePresets.adapt(width: s.width, height: s.height, sdxl: xl)
+        if size.0 != s.width || size.1 != s.height || (xl && s.hiresFix) {
+            var updated = s
+            updated.width = size.0
+            updated.height = size.1
+            if xl { updated.hiresFix = false }
+            settingsStore.settings = updated
         }
     }
 

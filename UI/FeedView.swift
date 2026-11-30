@@ -227,7 +227,7 @@ struct EmptyFeedView: View {
             Text("Type to imagine")
                 .font(.title3.weight(.semibold))
                 .foregroundStyle(.white)
-            Text("Everything runs on your iPhone.\nImport an SD 1.5 model from the menu, or try the preview engine now.")
+            Text("Everything runs on your iPhone.\nImport an SD 1.5 or SDXL model from the menu, or try the preview engine now.")
                 .font(.footnote)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Color.white.opacity(0.55))

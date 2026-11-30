@@ -286,7 +286,7 @@ struct SimpleSettings: View {
             CompactRow(title: "Safe mode", topic: .safeMode) {
                 Toggle("Safe mode", isOn: $settingsStore.settings.safeMode).labelsHidden()
             }
-            if models.activeEngine == .mlx {
+            if models.activeEngine == .mlx && models.selectedModel?.isSDXL != true {
                 Divider().opacity(0.3)
                 CompactRow(title: "Hi-res fix", topic: .hiresFix) {
                     Toggle("Hi-res fix", isOn: $settingsStore.settings.hiresFix).labelsHidden()
@@ -438,10 +438,15 @@ struct AdvancedSettings: View {
                 .frame(width: 96)
                 .disabled(!mlx)
             }
+            let xlModel = models.selectedModel?.isSDXL == true
             CompactRow(title: "Hi-res fix", topic: .hiresFix) {
-                Toggle("Hi-res fix", isOn: $settingsStore.settings.hiresFix).labelsHidden().disabled(!mlx)
+                Toggle("Hi-res fix", isOn: $settingsStore.settings.hiresFix).labelsHidden().disabled(!mlx || xlModel)
             }
-            if s.hiresFix && mlx {
+            if xlModel {
+                Text("Hi-res fix is off for SDXL: it already makes high-resolution images. SDXL always uses CLIP skip 2 (the standard for SDXL).")
+                    .font(Theme.caption).foregroundStyle(Theme.textTertiary)
+            }
+            if s.hiresFix && mlx && !xlModel {
                 CompactSlider(title: "Hi-res steps", topic: .hiresSteps, value: hiresStepsBinding, range: 5...40, step: 1,
                               valueText: "\(s.hiresSteps)")
                 CompactSlider(title: "Hi-res strength", topic: .hiresStrength, value: $settingsStore.settings.hiresStrength,
@@ -503,8 +508,9 @@ struct AdvancedSettings: View {
             CompactRow(title: "Models & LoRAs", topic: nil) {
                 Text(storageText).font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.textSecondary)
             }
-            CompactRow(title: "Memory for the app", topic: nil) {
-                Text(memoryText).font(.system(size: 14).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+            CompactRow(title: "Memory available to app", topic: nil) {
+                Text(memoryText).font(.system(size: 12).monospacedDigit()).foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.trailing)
             }
             CompactRow(title: "Temporary files", topic: nil) {
                 AppTextButton(title: "Clear cache", role: .destructive) { confirmClear = true }
@@ -590,8 +596,7 @@ struct AdvancedSettings: View {
     }
 
     private var memoryText: String {
-        let bytes = Int64(os_proc_available_memory())
-        return bytes > 0 ? AppPaths.formatBytes(bytes) : "Unknown"
+        MemoryInfo.summary
     }
 
     private func refreshStorage() async {

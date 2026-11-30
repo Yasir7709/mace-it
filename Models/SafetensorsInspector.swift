@@ -10,6 +10,9 @@ enum SafetensorsInspector {
     enum Kind: Equatable {
         case sd15Checkpoint(inpainting: Bool)
         case sd15LoRA
+        /// SDXL and its fine-tunes (Pony, Illustrious, NoobAI…).
+        case sdxlCheckpoint(inpainting: Bool)
+        case sdxlLoRA
         case rejected(String)
     }
 
@@ -74,19 +77,22 @@ enum SafetensorsInspector {
         }
 
         // --- Families we can recognise in both checkpoints and LoRAs ---
+        if let other = unsupportedFamily(keys: keys) {
+            return .rejected("This looks like a \(other) \(isLoRA ? "LoRA" : "model"). It isn't supported: only SD 1.5 and SDXL (including Pony, Illustrious and NoobAI) work in this app.")
+        }
         let fluxLike = any { k in
             k.contains("double_blocks") || k.contains("single_blocks") ||
             k.contains("single_transformer_blocks") || k.contains("lora_transformer_single")
         }
         if fluxLike {
-            return .rejected("This looks like a Flux \(isLoRA ? "LoRA" : "model"). Only SD 1.5 is supported right now.")
+            return .rejected("This looks like a Flux \(isLoRA ? "LoRA" : "model"). Only SD 1.5 and SDXL are supported right now.")
         }
         let sd3Like = any { k in
             k.contains("joint_blocks") || k.contains("context_block") ||
             k.hasPrefix("transformer.transformer_blocks") || k.hasPrefix("lora_transformer_")
         }
         if sd3Like {
-            return .rejected("This looks like an SD3 \(isLoRA ? "LoRA" : "model"). Only SD 1.5 is supported right now.")
+            return .rejected("This looks like an SD3 \(isLoRA ? "LoRA" : "model"). Only SD 1.5 and SDXL are supported right now.")
         }
 
         if isLoRA {
@@ -99,9 +105,9 @@ enum SafetensorsInspector {
         let keys = Array(shapes.keys)
         func any(_ test: (String) -> Bool) -> Bool { keys.contains(where: test) }
 
-        // SDXL: two text encoders under conditioner.embedders, or label_emb in the UNet.
+        // SDXL: two text encoders under conditioner.embedders, label_emb in the UNet.
         if any({ $0.hasPrefix("conditioner.embedders") || $0.hasPrefix("model.diffusion_model.label_emb") }) {
-            return .rejected("This looks like an SDXL model. Only SD 1.5 is supported right now.")
+            return classifySDXL(shapes: shapes)
         }
 
         let hasUNet = any { $0.hasPrefix("model.diffusion_model.") }
@@ -111,32 +117,35 @@ enum SafetensorsInspector {
         if !hasUNet {
             // Diffusers per-folder files, VAE-only files, embeddings...
             if any({ $0.hasPrefix("down_blocks.") || $0.hasPrefix("mid_block.") || $0.hasPrefix("up_blocks.") }) {
-                return .rejected("This looks like one part of a diffusers model folder. Please import a single-file SD 1.5 checkpoint (.safetensors) instead.")
+                return .rejected("This looks like one part of a diffusers model folder. Please import a single-file SD 1.5 or SDXL checkpoint (.safetensors) instead.")
             }
             if any({ $0.hasPrefix("encoder.down") || $0.hasPrefix("decoder.up") }) {
-                return .rejected("This looks like a VAE on its own, not a full model. Please import a full SD 1.5 checkpoint.")
+                return .rejected("This looks like a VAE on its own, not a full model. Please import a full SD 1.5 or SDXL checkpoint.")
             }
             if keys.contains("emb_params") || any({ $0.hasPrefix("string_to_param") }) || keys.count <= 4 {
                 return .rejected("This looks like a textual-inversion embedding, not a model. Embeddings aren't supported yet.")
             }
-            return .rejected("We couldn't recognise this file as an SD 1.5 model.")
+            return .rejected("We couldn't recognise this file as an SD 1.5 or SDXL model.")
         }
 
         // SD 2.x uses OpenCLIP (cond_stage_model.model.*) and 1024-wide cross-attention.
         if any({ $0.hasPrefix("cond_stage_model.model.") }) {
-            return .rejected("This looks like an SD 2.x model. Only SD 1.5 is supported right now.")
+            return .rejected("This looks like an SD 2.x model. Only SD 1.5 and SDXL are supported right now.")
         }
 
         // Cross-attention width tells SD 1.5 (768) from SD 2.x (1024) and SDXL (2048).
         if let contextDim = crossAttentionWidth(shapes: shapes, prefix: "model.diffusion_model.") {
             if contextDim == 1024 {
-                return .rejected("This looks like an SD 2.x model. Only SD 1.5 is supported right now.")
+                return .rejected("This looks like an SD 2.x model. Only SD 1.5 and SDXL are supported right now.")
             }
-            if contextDim == 2048 || contextDim == 1280 {
-                return .rejected("This looks like an SDXL model. Only SD 1.5 is supported right now.")
+            if contextDim == 2048 {
+                return classifySDXL(shapes: shapes)
+            }
+            if contextDim == 1280 {
+                return .rejected("This looks like an SDXL refiner. Refiners aren't supported; please import a full SDXL model (base or a fine-tune like Pony or Illustrious).")
             }
             if contextDim != 768 {
-                return .rejected("This model's layout isn't SD 1.5 (text width \(contextDim)). Only SD 1.5 is supported right now.")
+                return .rejected("This model's layout isn't SD 1.5 (text width \(contextDim)). Only SD 1.5 and SDXL are supported right now.")
             }
         }
 
@@ -148,7 +157,7 @@ enum SafetensorsInspector {
         var inpainting = false
         if let firstConv = shapes["model.diffusion_model.input_blocks.0.0.weight"], firstConv.count == 4 {
             if firstConv[0] != 320 {
-                return .rejected("This model's layout isn't SD 1.5. Only SD 1.5 is supported right now.")
+                return .rejected("This model's layout isn't SD 1.5. Only SD 1.5 and SDXL are supported right now.")
             }
             inpainting = firstConv[1] == 9
         }
@@ -160,11 +169,8 @@ enum SafetensorsInspector {
         func any(_ test: (String) -> Bool) -> Bool { keys.contains(where: test) }
 
         // SDXL LoRAs train two text encoders (te1/te2) or use SDXL block names.
-        if any({ $0.hasPrefix("lora_te1_") || $0.hasPrefix("lora_te2_") || $0.contains("text_encoder_2") }) {
-            return .rejected("This looks like an SDXL LoRA. Only SD 1.5 LoRAs are supported right now.")
-        }
-        if any({ $0.contains("input_blocks_4_1_transformer_blocks_1") || $0.contains("input_blocks_7_1_transformer_blocks_1") }) {
-            return .rejected("This looks like an SDXL LoRA. Only SD 1.5 LoRAs are supported right now.")
+        if SDXLLoRA.looksSDXL(shapes: shapes) {
+            return .sdxlLoRA
         }
 
         // Look at a cross-attention key/value "down" matrix: its input width is the text width.
@@ -177,11 +183,9 @@ enum SafetensorsInspector {
                 let width = shape[1]
                 if width == 768 { return .sd15LoRA }
                 if width == 1024 {
-                    return .rejected("This looks like an SD 2.x LoRA. Only SD 1.5 LoRAs are supported right now.")
+                    return .rejected("This looks like an SD 2.x LoRA. Only SD 1.5 and SDXL LoRAs are supported right now.")
                 }
-                if width == 2048 {
-                    return .rejected("This looks like an SDXL LoRA. Only SD 1.5 LoRAs are supported right now.")
-                }
+                if width == 2048 { return .sdxlLoRA }
             }
         }
         // Text-encoder-only or conv-only LoRAs: SD 1.5 CLIP hidden size is 768.
@@ -189,14 +193,73 @@ enum SafetensorsInspector {
             let lower = key.lowercased()
             if lower.contains("q_proj") && lower.contains("lora_down") && shape.count >= 2 {
                 if shape[1] == 768 { return .sd15LoRA }
-                return .rejected("This LoRA wasn't made for SD 1.5. Only SD 1.5 LoRAs are supported right now.")
+                return .rejected("This LoRA wasn't made for SD 1.5. Only SD 1.5 and SDXL LoRAs are supported right now.")
             }
         }
         if any({ $0.hasPrefix("lora_unet_") || $0.hasPrefix("unet.") }) {
             // Recognisable SD-style LoRA, but no width hint; accept and let Phase 4 verify.
             return .sd15LoRA
         }
-        return .rejected("We couldn't recognise this LoRA. Only SD 1.5 LoRAs are supported right now.")
+        return .rejected("We couldn't recognise this LoRA. Only SD 1.5 and SDXL LoRAs are supported right now.")
+    }
+
+    /// Single-file SDXL: both text encoders, the VAE and a UNet with 2048-wide text.
+    private static func classifySDXL(shapes: [String: [Int]]) -> Kind {
+        let keys = Array(shapes.keys)
+        func any(_ test: (String) -> Bool) -> Bool { keys.contains(where: test) }
+        let hasCLIPL = any { $0.hasPrefix("conditioner.embedders.0.transformer.") }
+        let hasBigG = any { $0.hasPrefix("conditioner.embedders.1.") }
+        if !hasBigG && any({ $0.hasPrefix("conditioner.embedders.0.model.") }) {
+            return .rejected("This looks like an SDXL refiner. Refiners aren't supported; please import a full SDXL model (base or a fine-tune like Pony or Illustrious).")
+        }
+        guard any({ $0.hasPrefix("model.diffusion_model.") }) else {
+            return .rejected("This SDXL file has no UNet, so it isn't a full model.")
+        }
+        if !hasCLIPL || !hasBigG {
+            return .rejected("This SDXL file is missing a text encoder. Please import a full checkpoint that includes both text encoders and the VAE.")
+        }
+        if !any({ $0.hasPrefix("first_stage_model.") }) {
+            return .rejected("This SDXL file is missing its VAE. Please import a full checkpoint that includes the VAE (most “baked VAE” files do).")
+        }
+        if let width = crossAttentionWidth(shapes: shapes, prefix: "model.diffusion_model."), width != 2048 {
+            return .rejected("This model's layout isn't standard SDXL (text width \(width)).")
+        }
+        var inpainting = false
+        if let first = shapes["model.diffusion_model.input_blocks.0.0.weight"], first.count == 4 {
+            if first[0] != 320 { return .rejected("This model's layout isn't standard SDXL.") }
+            inpainting = first[1] == 9
+        }
+        return .sdxlCheckpoint(inpainting: inpainting)
+    }
+
+    /// Families that can't run here, recognised by their layer names.
+    static func unsupportedFamily(keys: [String]) -> String? {
+        func any(_ test: (String) -> Bool) -> Bool { keys.contains(where: test) }
+        if any({ $0.contains("individual_token_refiner") }) { return "HunyuanVideo (video)" }
+        if any({ $0.contains("patch_embedding") }) && any({ $0.contains(".cross_attn.k") || $0.contains("cross_attn_k") }) {
+            return "Wan (video)"
+        }
+        if any({ $0.contains("scale_shift_table") }) && any({ $0.contains("patchify_proj") }) { return "LTX Video (video)" }
+        if any({ $0.contains("patch_embed.text_proj") }) { return "CogVideoX (video)" }
+        if any({ $0.contains("t5_y_embedder") }) { return "Mochi (video)" }
+        if any({ $0.contains("img_mod") || $0.contains("txt_mod") || $0.contains("img_mlp") || $0.contains("txt_mlp") }) {
+            return "Qwen-Image"
+        }
+        if any({ $0.contains("llm_adapter") }) || (any({ $0.contains("x_embedder") }) && any({ $0.hasPrefix("net.blocks") || $0.contains("t_embedder") }) && any({ $0.contains("adaln_modulation") })) {
+            return "Anima / Cosmos"
+        }
+        if any({ $0.contains("double_stream_blocks") }) { return "HiDream" }
+        if any({ $0.contains("distilled_guidance_layer") }) { return "Chroma (Flux-based)" }
+        if any({ $0.contains("double_blocks") || $0.contains("single_blocks") || $0.contains("single_transformer_blocks") || $0.contains("lora_transformer_single") }) {
+            return "Flux"
+        }
+        if any({ $0.contains("joint_blocks") || $0.contains("context_block") || $0.hasPrefix("transformer.transformer_blocks") || $0.hasPrefix("lora_transformer_") }) {
+            return "SD3"
+        }
+        if any({ $0.contains("cap_embedder") || $0.contains("noise_refiner") || $0.contains("context_refiner") }) { return "Lumina / Z-Image" }
+        if any({ $0.contains("register_tokens") || $0.contains("joint_transformer_blocks") }) { return "AuraFlow" }
+        if any({ $0.contains("adaln_single") }) && any({ $0.contains("caption_projection") }) { return "PixArt / Sana" }
+        return nil
     }
 
     /// Width of the text conditioning seen by the UNet's cross-attention (to_k input size).

@@ -24,11 +24,31 @@ struct ImportedModel: Codable, Identifiable, Hashable {
     var family: String? = nil
     /// SHA-256 of the original file (for the optional Civitai lookup), computed once.
     var sha256: String? = nil
+    /// SDXL (MLX): UNet quantization chosen at conversion (4 or 8 bit).
+    var quantBits: Int? = nil
+    /// SDXL fine-tune style ("pony", "illustrious", "noobai"), guessed from the name/metadata.
+    var style: String? = nil
+
+    var sdxlStyle: SDXLStyle { SDXLStyle(rawValue: style ?? "") ?? .standard }
+    var isSDXL: Bool { familyValue == .sdxl }
+
+    /// "SDXL", "SDXL · Pony", "SD 1.5"…
+    var familyLabel: String {
+        if isSDXL, let s = sdxlStyle.label { return "SDXL · " + s }
+        return familyValue.displayName
+    }
+
+    /// "8-bit" / "4-bit" for converted SDXL models.
+    var quantLabel: String? {
+        guard engine == .mlx, isSDXL, let b = quantBits else { return nil }
+        return b == 4 ? "Small · 4-bit" : "Balanced · 8-bit"
+    }
 
     /// Anime-style models usually want CLIP skip 2 (used when nothing is saved).
     var looksAnime: Bool {
         let n = (name + " " + (customName ?? "")).lowercased()
-        return ["anime", "meina", "counterfeit", "anything", "mix"].contains { n.contains($0) }
+        if sdxlStyle.wantsClipSkip2 { return true }
+        return ["anime", "meina", "counterfeit", "anything", "mix", "pony", "illustrious", "noob"].contains { n.contains($0) }
     }
 
     var familyValue: ModelFamily { ModelFamily(rawValue: family ?? "") ?? .sd15 }
@@ -283,6 +303,12 @@ final class ModelStore: ObservableObject {
         save()
     }
 
+    func setStyle(_ id: UUID, _ style: SDXLStyle) {
+        guard let index = models.firstIndex(where: { $0.id == id }) else { return }
+        models[index].style = style == .standard ? nil : style.rawValue
+        save()
+    }
+
     func setRecommended(_ id: UUID, _ rec: RecommendedSettings?) {
         guard let index = models.firstIndex(where: { $0.id == id }) else { return }
         models[index].recommended = (rec?.isEmpty ?? true) ? nil : rec
@@ -291,12 +317,15 @@ final class ModelStore: ObservableObject {
 
     /// Fills in family / layer counts / names for LoRAs imported before this version.
     func refreshLoRAAnalysis() {
-        let pending = loras.filter { $0.layersTotal == nil }.map { ($0.id, $0.url, $0.name) }
+        // Also SDXL LoRAs imported before SDXL support (they were counted as 0 matching).
+        let pending = loras.filter { $0.layersTotal == nil || ($0.familyValue == .sdxl && ($0.layersMatched ?? 0) == 0) }
+            .map { ($0.id, $0.url, $0.name) }
         guard !pending.isEmpty else { return }
         Task.detached(priority: .utility) {
             var results: [(UUID, Int, Int, String?)] = []
             for (id, url, name) in pending {
-                let a = SD15LoRA.analyze(shapes: SafetensorsInspector.shapes(url: url))
+                let shapes = SafetensorsInspector.shapes(url: url)
+                let a = SDXLLoRA.looksSDXL(shapes: shapes) ? SDXLLoRA.analyze(shapes: shapes) : SD15LoRA.analyze(shapes: shapes)
                 results.append((id, a.total, a.matched, LoRANaming.betterName(fileName: name, url: url)))
             }
             let finalResults = results
@@ -401,9 +430,9 @@ final class ModelStore: ObservableObject {
                 case .lora(let lora):
                     loras.append(lora)
                     let fam = lora.familyValue
-                    messages.append(fam == .sd15
-                        ? "Added LoRA “\(lora.displayName)” (\(lora.layersMatched ?? 0) of \(lora.layersTotal ?? 0) layers match SD 1.5). LoRAs work with MLX models only."
-                        : "Added LoRA “\(lora.displayName)”, but it's made for \(fam.displayName), so it won't work with your SD 1.5 models.")
+                    messages.append(fam == .sd15 || fam == .sdxl
+                        ? "Added \(fam.displayName) LoRA “\(lora.displayName)” (\(lora.layersMatched ?? 0) of \(lora.layersTotal ?? 0) layers match). It works with \(fam.displayName) MLX models only."
+                        : "Added LoRA “\(lora.displayName)”, but it's made for \(fam.displayName), which this app can't run.")
                 case .rejected(let fileName, let reason):
                     messages.append("\(fileName): \(reason)")
                 case .info(let text):

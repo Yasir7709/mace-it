@@ -22,6 +22,13 @@ enum Civitai {
         var matchedBy: String       // "file fingerprint" or "name search"
 
         var isSD15: Bool { baseModel.lowercased().contains("1.5") || baseModel.lowercased().contains("sd 1") }
+        /// Pony / Illustrious / NoobAI / plain SDXL are all SDXL underneath.
+        var isSDXL: Bool {
+            let b = baseModel.lowercased()
+            return b.contains("sdxl") || b.contains("pony") || b.contains("illustrious") || b.contains("noob")
+        }
+        var style: SDXLStyle { SDXLStyle.guess(baseModel) }
+        func matches(_ family: ModelFamily) -> Bool { family == .sdxl ? isSDXL : isSD15 }
     }
 
     enum LookupError: LocalizedError {

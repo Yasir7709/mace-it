@@ -53,7 +53,7 @@ enum ModelImporter {
         case "ckpt", "pt", "pth", "bin":
             return [.rejected(fileName: fileName, reason: "Old .\(ext) files can contain unsafe code and aren't supported. Please download the .safetensors version instead.")]
         case "gguf":
-            return [.rejected(fileName: fileName, reason: "GGUF files aren't supported. Please use an SD 1.5 .safetensors file.")]
+            return [.rejected(fileName: fileName, reason: "GGUF files aren't supported (they're used for Flux, Qwen and video models). Please use an SD 1.5 or SDXL .safetensors file.")]
         default:
             if isDir.boolValue {
                 if let folder = findCoreMLFolder(in: source) {
@@ -61,7 +61,7 @@ enum ModelImporter {
                 }
                 return [.rejected(fileName: fileName, reason: "This folder doesn't contain a Core ML model. It needs TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json and merges.txt.")]
             }
-            return [.rejected(fileName: fileName, reason: "This file type isn't supported. Import an SD 1.5 .safetensors file, or a Core ML model as a .zip or folder.")]
+            return [.rejected(fileName: fileName, reason: "This file type isn't supported. Import an SD 1.5 or SDXL .safetensors file, or a Core ML model as a .zip or folder.")]
         }
     }
 
@@ -105,6 +105,32 @@ enum ModelImporter {
 
         case .sd15LoRA:
             return importLoRA(source: source, move: move, name: name, size: size, family: .sd15)
+
+        case .sdxlLoRA:
+            return importLoRA(source: source, move: move, name: name, size: size, family: .sdxl)
+
+        case .sdxlCheckpoint(let inpainting):
+            // Convert once into our quantized MLX format (4-bit or 8-bit UNet).
+            let bits = SDXLConverter.chosenBits()
+            let meta = SafetensorsInspector.metadata(url: source)
+            let style = SDXLStyle.guess([name, meta["modelspec.title"] ?? "", meta["modelspec.description"] ?? ""].joined(separator: " "))
+            let dest = uniqueURL(in: AppPaths.modelsFolder, fileName: name + "-mlx")
+            switch convertSDXL(source: source, to: dest, bits: bits, progress: progress) {
+            case .failure(let message):
+                return .rejected(fileName: fileName, reason: message)
+            case .success:
+                break
+            }
+            progress?(1, "Fingerprinting the file…")
+            let fingerprint = Civitai.sha256(of: source)
+            var model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                      engine: .mlx, sizeBytes: AppPaths.sizeOfItem(at: dest),
+                                      architecture: inpainting ? "SDXL Inpainting" : "SDXL", importedAt: Date())
+            model.family = ModelFamily.sdxl.rawValue
+            model.quantBits = bits
+            model.style = style == .standard ? nil : style.rawValue
+            model.sha256 = fingerprint
+            return .model(model)
         }
     }
 
@@ -122,9 +148,10 @@ enum ModelImporter {
                                 sizeBytes: size, enabled: false, weight: 0.8, importedAt: Date())
         lora.triggerWords = SafetensorsInspector.triggerWords(url: dest)
         lora.family = family.rawValue
-        let analysis = SD15LoRA.analyze(shapes: SafetensorsInspector.shapes(url: dest))
+        let shapes = SafetensorsInspector.shapes(url: dest)
+        let analysis = family == .sdxl ? SDXLLoRA.analyze(shapes: shapes) : SD15LoRA.analyze(shapes: shapes)
         lora.layersTotal = analysis.total
-        lora.layersMatched = family == .sd15 ? analysis.matched : 0
+        lora.layersMatched = (family == .sd15 || family == .sdxl) ? analysis.matched : 0
         lora.customName = LoRANaming.betterName(fileName: name, url: dest)
         return .lora(lora)
     }
@@ -144,6 +171,26 @@ enum ModelImporter {
         }
         do {
             try SD15Converter.convert(source: source, to: dest) { fraction, message in
+                progress?(fraction, message)
+            }
+            return .success
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            return .failure(error.localizedDescription)
+        }
+    }
+
+    /// Runs the SDXL → MLX conversion; on any failure the partial folder is removed.
+    static func convertSDXL(source: URL, to dest: URL, bits: Int, progress: ProgressHandler?) -> ConvertResult {
+        let free = (try? URL(fileURLWithPath: NSHomeDirectory())
+            .resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]))?
+            .volumeAvailableCapacityForImportantUsage ?? 0
+        let need = SDXLConverter.estimatedBytes(bits: bits) + 500_000_000
+        if free > 0 && free < need {
+            return .failure("Not enough free space: converting this SDXL model needs about \(AppPaths.formatBytes(need)), and only \(AppPaths.formatBytes(free)) is free.")
+        }
+        do {
+            try SDXLConverter.convert(source: source, to: dest, bits: bits) { fraction, message in
                 progress?(fraction, message)
             }
             return .success
@@ -208,7 +255,12 @@ enum ModelImporter {
     static func makeCoreMLModel(name: String, dest: URL, info: CoreMLModelInfo) -> ImportedModel {
         var model = ImportedModel(id: UUID(), name: name, relativePath: dest.lastPathComponent,
                                   engine: .coreML, sizeBytes: AppPaths.sizeOfItem(at: dest),
-                                  architecture: "SD 1.5", importedAt: Date())
+                                  architecture: info.isXL ? "SDXL" : "SD 1.5", importedAt: Date())
+        if info.isXL {
+            model.family = ModelFamily.sdxl.rawValue
+            let style = SDXLStyle.guess(name)
+            model.style = style == .standard ? nil : style.rawValue
+        }
         model.nativeWidth = info.width
         model.nativeHeight = info.height
         model.supportsEdit = info.hasEncoder

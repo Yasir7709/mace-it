@@ -42,6 +42,13 @@ final class GenerationController: ObservableObject {
     private var preloadTask: Task<Void, Never>?
     /// True while the current run includes a hi-res pass (for the card text).
     @Published private(set) var activeHires = false
+    /// e.g. "About 2 min per image" (SDXL, from measured speed), shown in the card info.
+    @Published private(set) var activeEstimate: String?
+
+    static func minutesText(_ seconds: Double) -> String {
+        if seconds < 90 { return "\(Int(seconds.rounded())) s" }
+        return String(format: "%.1f min", seconds / 60)
+    }
     private var preloadedKey: String?
 
     var visibleJobs: [GenerationJob] {
@@ -74,6 +81,32 @@ final class GenerationController: ObservableObject {
         if let locked = model?.lockedSize {
             s.width = locked.width
             s.height = locked.height
+        }
+        // SDXL (MLX): no hi-res fix (already high resolution) and SDXL-sized images.
+        let isXL = model?.isSDXL == true
+        if isXL && kind == .mlx {
+            if s.hiresFix {
+                s.hiresFix = false
+                notice = "Hi-res fix is off for SDXL: it already makes high-resolution images."
+            }
+            if mode != .edit && max(s.width, s.height) < 640 {
+                let size = SizePresets.adapt(width: s.width, height: s.height, sdxl: true)
+                s.width = size.0
+                s.height = size.1
+                notice = "SDXL needs bigger sizes, so \(size.0)×\(size.1) was used."
+            }
+        }
+        if isXL, let model = model {
+            // An honest estimate before the first SDXL image with this model.
+            let key = "sdxlEstimateShown." + model.id.uuidString
+            if !UserDefaults.standard.bool(forKey: key) {
+                UserDefaults.standard.set(true, forKey: key)
+                notice = "SDXL is slower: about 1–3 minutes per image on this phone (\(s.width)×\(s.height), \(s.steps) steps). The first image also loads the model."
+            } else if let t = TimingStore.shared.timings[model.id.uuidString], t.samples > 0 {
+                let scale = Double(s.width * s.height) / Double(512 * 512)
+                let seconds = t.secondsPerStep512 * scale * Double(s.steps) + t.overheadSeconds
+                if seconds > 45 { activeEstimate = "About \(GenerationController.minutesText(seconds)) per image" }
+            }
         }
         if let model = model, model.needsConversion {
             errorMessage = "“\(model.displayName)” needs to be converted for MLX once. Open Models and tap “Convert for MLX”."
@@ -126,6 +159,8 @@ final class GenerationController: ObservableObject {
         activeInfo = "\(modelName) · \(s.steps) steps · CFG \(GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
         if !loraSelections.isEmpty { activeInfo += " · \(loraSelections.count) LoRA" + (loraSelections.count == 1 ? "" : "s") }
         if kind == .mlx && s.hiresFix && !(mode == .edit && mask != nil) { activeInfo += " · hi-res" }
+        if let e = activeEstimate { activeInfo += " · " + e }
+        activeEstimate = nil
         statusText = kind == .preview ? "Loading model…" : preparingText(kind: kind, modelPath: model?.url.path)
         errorMessage = nil
         isGenerating = true
@@ -424,9 +459,10 @@ final class GenerationController: ObservableObject {
             return
         }
         var s = settings
-        s.width = 512
-        s.height = 512
-        s.steps = min(max(s.steps, 10), 15)
+        let side = model.isSDXL ? 768 : 512
+        s.width = side
+        s.height = side
+        s.steps = min(max(s.steps, 10), model.isSDXL ? 12 : 15)
         s.hiresFix = false
         s.clamp()
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -449,7 +485,7 @@ final class GenerationController: ObservableObject {
             var images: [CGImage] = []
             var applied = ""
             for loras in [[LoRASelection](), [selection]] {
-                let request = GenerationRequest(prompt: text, negativePrompt: s.negativePrompt, width: 512, height: 512,
+                let request = GenerationRequest(prompt: text, negativePrompt: s.negativePrompt, width: side, height: side,
                                                 steps: s.steps, cfgScale: s.cfgScale, sampler: s.sampler, seed: 1234,
                                                 strength: 1.0, inputImage: nil, loras: loras, clipSkip: s.clipSkip,
                                                 tiledVAE: false, previewEvery: 0)

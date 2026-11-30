@@ -146,8 +146,8 @@ struct RecommendedSheet: View {
                 Text(f.modelName).font(.system(size: 15, weight: .semibold)).lineLimit(2)
                 Text("From Civitai: \(f.exampleCount) example image\(f.exampleCount == 1 ? "" : "s") · matched by \(f.matchedBy) · base \(f.baseModel)")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
-                if !f.isSD15 {
-                    Text("This looks like a \(f.baseModel) model, not SD 1.5 — check it's the right one.")
+                if !f.matches(current.familyValue) {
+                    Text("This looks like a \(f.baseModel) model, not \(current.familyValue.displayName) — check it's the right one.")
                         .font(Theme.caption).foregroundStyle(Color.orange)
                 }
                 Divider().opacity(0.3)
@@ -238,6 +238,8 @@ struct RecommendedSheet: View {
         rec.negativePrompt = f.negativePrompt
         rec.width = f.width
         rec.height = f.height
+        // Civitai says Pony / Illustrious / NoobAI: remember it (CLIP skip 2 default, card label).
+        if current.isSDXL && f.style != .standard { models.setStyle(model.id, f.style) }
         commit(rec)
         found = nil
     }
