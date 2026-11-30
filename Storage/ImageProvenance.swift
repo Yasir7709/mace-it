@@ -74,10 +74,15 @@ enum ImageProvenance {
     static func averageHash(_ image: CGImage) -> UInt64? {
         let side = 8
         var pixels = [UInt8](repeating: 0, count: side * side)
-        guard let ctx = CGContext(data: &pixels, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
-                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
-        ctx.interpolationQuality = .medium
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+        // Draw while the buffer's address is valid (not through a temporary pointer).
+        let drawn = pixels.withUnsafeMutableBytes { raw -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side,
+                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            ctx.interpolationQuality = .medium
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return true
+        }
+        guard drawn else { return nil }
         let mean = pixels.reduce(0) { $0 + Int($1) } / pixels.count
         var hash: UInt64 = 0
         for (i, p) in pixels.enumerated() where Int(p) > mean { hash |= (1 << UInt64(i)) }

@@ -29,7 +29,9 @@ packages:
   # mlx-swift-examples is NOT a dependency.
   MLXSwift:
     url: https://github.com/ml-explore/mlx-swift.git
-    from: "0.21.0"
+    # Pinned: newer releases need Swift 6.3, but the build uses Xcode 16.4 (Swift 6.1),
+    # which would pick 0.30.6 anyway. Pinning keeps every build the same.
+    exactVersion: "0.30.6"
 
 targets:
   MaceItAI:

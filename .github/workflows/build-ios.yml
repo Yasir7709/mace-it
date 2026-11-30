@@ -81,11 +81,17 @@ jobs:
             -scheme "${SCHEME}" \
             -skipPackagePluginValidation -skipMacroValidation \
             -clonedSourcePackagesDirPath SourcePackages
+          # Show which package versions were picked (helps when something breaks).
+          RESOLVED="${APP_NAME}.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved"
+          if [ -f "$RESOLVED" ]; then
+            cat "$RESOLVED"
+            grep -A6 '"mlx-swift"' "$RESOLVED" | grep '"version"' | sed 's/^ */::notice::mlx-swift /' || true
+          fi
 
       - name: Build (Release, unsigned)
         run: |
           set -o pipefail
-          xcodebuild build \
+          if ! xcodebuild build \
             -project "${APP_NAME}.xcodeproj" \
             -scheme "${SCHEME}" \
             -configuration Release \
@@ -96,7 +102,21 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
-            | tee build.log
+            | tee build.log; then
+            # Put the real compiler errors where they're easy to see: the run's
+            # Annotations box and its Summary page.
+            echo "## Build errors" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "(error|fatal error):" build.log | grep -v "^error: Exit status" | sort -u | head -20 > errors.txt || true
+            if [ ! -s errors.txt ]; then
+              grep -iE "error|failed" build.log | tail -20 > errors.txt || true
+            fi
+            while IFS= read -r line; do
+              short="${line#*/MaceItAI/}"
+              echo "::error::${short}"
+              echo "- ${short}" >> "$GITHUB_STEP_SUMMARY"
+            done < errors.txt
+            exit 65
+          fi
 
       - name: Package .ipa files
         run: |

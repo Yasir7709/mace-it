@@ -159,6 +159,8 @@ struct ImageContextMenu: ViewModifier {
     let item: GalleryItem
     var enabled: Bool = true
 
+    // Explicit @ViewBuilder: older SDKs (Xcode 16) don't add it to ViewModifier.body.
+    @ViewBuilder
     func body(content: Content) -> some View {
         if enabled {
             content
