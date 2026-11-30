@@ -30,6 +30,9 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     let schedule = SD15Schedule()
     /// The loaded SDXL model (nil when an SD 1.5 model or nothing is loaded).
     var xl: SDXLState?
+    /// Tiny decoders (TAESD for SD 1.5, TAESDXL for SDXL), loaded once.
+    var tinyDecoders: [Bool: TinyDecoder] = [:]
+    var tinyMissing: Set<Bool> = []
 
     var isLoaded: Bool {
         lock.lock(); defer { lock.unlock() }
@@ -155,6 +158,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             runXL(request, continuation: continuation)
             return
         }
+        Memory.peakMemory = 0   // measure this image only
         guard let (_, vae, folder) = current() else {
             continuation.yield(.failed("The MLX model isn't loaded. Please try again."))
             return
@@ -271,7 +275,9 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                            initLatents: batchInit, noise: noise1, seed: seed,
                                            cfg: Float(request.cfgScale), mask: blend,
                                            stepOffset: 0, totalSteps: totalSteps, batch: count,
-                                           previewEvery: request.previewEvery, continuation: continuation)
+                                           previewEvery: request.previewEvery,
+                                           tiny: request.previewEvery > 0 ? tinyDecoder(sdxl: false) : nil,
+                                           continuation: continuation)
             else { return }
             if isCancelled() { return }
 
@@ -279,13 +285,15 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             if count > 1 {
                 for part in split(latents, parts: count, axis: 0) {
                     if isCancelled() { return }
-                    if let img = decodeLatents(part, vae: vae, tiled: request.tiledVAE || bigImage) {
+                    if let img = finalDecode(part, vae: vae, tiled: request.tiledVAE || bigImage, fast: request.fastDecode) {
                         continuation.yield(.finished(img))
                     }
                 }
                 return
             }
-            var image = decodeLatents(latents, vae: vae, tiled: request.tiledVAE || bigImage)
+            // With hi-res fix the first image is only a step, so it uses the real VAE.
+            var image = doHires ? decodeLatents(latents, vae: vae, tiled: request.tiledVAE || bigImage)
+                                : finalDecode(latents, vae: vae, tiled: request.tiledVAE || bigImage, fast: request.fastDecode)
 
             // 6) Hi-res fix: enlarge (1.5×, or 1.25× when memory is tight; longest side at
             //    most 1024), then img2img at ~50 % with its own steps. Tiled VAE always.
@@ -328,7 +336,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                         else { return }
                         if isCancelled() { return }
                         GPU.clearCache()
-                        image = decodeLatents(latents2, vae: vae, tiled: true)
+                        image = finalDecode(latents2, vae: vae, tiled: true, fast: request.fastDecode)
                     }
                 } else {
                     continuation.yield(.notice("Not enough free memory for hi-res fix right now, so the normal-size image was kept."))
@@ -377,6 +385,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                     }
                 }
             }
+            continuation.yield(.memory(peakBytes: Int64(Memory.peakMemory)))
             continuation.yield(.finished(result))
         } catch {
             if isCancelled() { return }
@@ -390,11 +399,18 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                             seed: UInt64, cfg: Float, mask: MLXArray?, stepOffset: Int, totalSteps: Int,
                             batch: Int = 1,
                             previewEvery: Int,
+                            tiny: TinyDecoder? = nil,
                             continuation: AsyncStream<GenerationEvent>.Continuation) -> MLXArray? {
         // Classifier-free guidance: uncond + cond in one batch.
+        // CFG 1 (speed LoRAs): the negative prompt has no effect, so skip that half.
+        let skipNegative = cfg <= 1.0001
+        let condContext = skipNegative ? split(context, parts: 2, axis: 0)[1] : context
         func eps(_ x: MLXArray, _ t: Double) -> MLXArray {
             var input = x
             if let extras = extras { input = concatenated([x, extras], axis: -1) }
+            if skipNegative {
+                return unet.predictCond(input, timestep: t, context: condContext)
+            }
             let both = concatenated([input, input], axis: 0)
             let out = unet.predict(both, timestep: t, context: context)
             let parts = split(out, parts: 2, axis: 0)
@@ -406,7 +422,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             var preview: CGImage? = nil
             let wantPreview = previewEvery > 0 && (shown % previewEvery == 0 || shown == totalSteps)
             if wantPreview && batch == 1 {
-                preview = MLXImage.latentPreview(denoised)
+                preview = tiny?.preview(denoised) ?? MLXImage.latentPreview(denoised)
             }
             continuation.yield(.progress(step: shown, total: totalSteps, preview: preview))
             if wantPreview && batch > 1 {
@@ -446,9 +462,12 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                        onStep: onStep, afterStep: hook)
         }
 
-        var sigmas = sampler == .dpmpp2mKarras
-            ? schedule.karrasSigmas(steps: steps)
-            : schedule.normalSigmas(steps: steps)
+        var sigmas: [Double]
+        switch sampler {
+        case .dpmpp2mKarras: sigmas = schedule.karrasSigmas(steps: steps)
+        case .lcm, .eulerTrailing, .eulerATrailing: sigmas = schedule.trailingSigmas(steps: steps)
+        default: sigmas = schedule.normalSigmas(steps: steps)
+        }
         var x = noise * Float(sigmas[0])
         if let x0 = initLatents {
             sigmas = Array(sigmas.suffix(run + 1))
@@ -480,6 +499,12 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         let encoded = vae.encode(MLXArray(pixels, [1, height, width, 3]).asType(.float16))
         eval(encoded)
         return encoded
+    }
+
+    /// The final image: the tiny decoder when "Fast decode" is on (and bundled), else the VAE.
+    func finalDecode(_ latents: MLXArray, vae: SD15VAE, tiled: Bool, fast: Bool) -> CGImage? {
+        if fast, let tiny = tinyDecoder(sdxl: false), let img = tiny.image(latents) { return img }
+        return decodeLatents(latents, vae: vae, tiled: tiled)
     }
 
     func decodeLatents(_ latents: MLXArray, vae: SD15VAE, tiled: Bool) -> CGImage? {

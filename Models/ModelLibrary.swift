@@ -125,6 +125,8 @@ struct ImportedLoRA: Codable, Identifiable, Hashable {
     var customName: String? = nil
     /// Turned off automatically because the selected model can't use it.
     var autoDisabled: Bool? = nil
+    /// Metadata text used to recognise speed LoRAs ("" = checked, nothing found).
+    var speedHint: String? = nil
 
     var familyValue: ModelFamily { ModelFamily(rawValue: family ?? "") ?? .sd15 }
 
@@ -235,6 +237,16 @@ final class ModelStore: ObservableObject {
         return loras.filter { $0.enabled && compatibility($0).isUsable }
     }
 
+    /// The enabled speed LoRA (Lightning, Hyper-SD, DMD2, LCM, Turbo) that works with the selected model.
+    var activeSpeedLoRA: ImportedLoRA? {
+        enabledLoRAs.first { $0.speed != nil }
+    }
+
+    /// Imported speed LoRAs that work with the selected model.
+    var availableSpeedLoRAs: [ImportedLoRA] {
+        loras.filter { $0.speed != nil && compatibility($0).isUsable }
+    }
+
     /// LoRAs that are on but can't be used with the selected model.
     var enabledIncompatibleLoRAs: [ImportedLoRA] {
         return loras.filter { $0.enabled && !compatibility($0).isUsable }
@@ -317,6 +329,19 @@ final class ModelStore: ObservableObject {
 
     /// Fills in family / layer counts / names for LoRAs imported before this version.
     func refreshLoRAAnalysis() {
+        // Speed-LoRA hints from metadata for LoRAs imported before this version.
+        let unhinted = loras.filter { $0.speedHint == nil }.map { ($0.id, $0.url) }
+        if !unhinted.isEmpty {
+            Task.detached(priority: .utility) {
+                let hints = unhinted.map { ($0.0, SpeedLoRAInfo.metadataText(SafetensorsInspector.metadata(url: $0.1))) }
+                await MainActor.run {
+                    for (id, hint) in hints {
+                        if let i = self.loras.firstIndex(where: { $0.id == id }) { self.loras[i].speedHint = hint }
+                    }
+                    self.save()
+                }
+            }
+        }
         // Also SDXL LoRAs imported before SDXL support (they were counted as 0 matching).
         let pending = loras.filter { $0.layersTotal == nil || ($0.familyValue == .sdxl && ($0.layersMatched ?? 0) == 0) }
             .map { ($0.id, $0.url, $0.name) }
@@ -430,6 +455,9 @@ final class ModelStore: ObservableObject {
                 case .lora(let lora):
                     loras.append(lora)
                     let fam = lora.familyValue
+                    if let sp = lora.speed {
+                        messages.append("“\(lora.displayName)” is a \(sp.kind.label) speed LoRA: turn it on and tap “Use fast settings” (\(sp.summary)).")
+                    }
                     messages.append(fam == .sd15 || fam == .sdxl
                         ? "Added \(fam.displayName) LoRA “\(lora.displayName)” (\(lora.layersMatched ?? 0) of \(lora.layersTotal ?? 0) layers match). It works with \(fam.displayName) MLX models only."
                         : "Added LoRA “\(lora.displayName)”, but it's made for \(fam.displayName), which this app can't run.")

@@ -44,6 +44,12 @@ struct ImageMetadata: Codable, Hashable {
     var safeHidden: Bool? = nil
     /// Steps of the hi-res second pass (part of stepsRun).
     var hiresStepsRun: Int? = nil
+    /// SDXL (MLX): "Small · 4-bit" / "Balanced · 8-bit".
+    var quantization: String? = nil
+    /// Peak memory MLX used while making this image (bytes).
+    var peakMemoryBytes: Int64? = nil
+    /// Final image decoded with the tiny decoder ("Fast decode").
+    var fastDecode: Bool? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

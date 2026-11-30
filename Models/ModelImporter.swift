@@ -153,6 +153,7 @@ enum ModelImporter {
         lora.layersTotal = analysis.total
         lora.layersMatched = (family == .sd15 || family == .sdxl) ? analysis.matched : 0
         lora.customName = LoRANaming.betterName(fileName: name, url: dest)
+        lora.speedHint = SpeedLoRAInfo.metadataText(SafetensorsInspector.metadata(url: dest))
         return .lora(lora)
     }
 

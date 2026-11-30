@@ -41,6 +41,12 @@ targets:
         excludes:
           - "Info.plist"
           - "*.entitlements"
+          - "Resources/TAESD"
+          - "Resources/TAESD/**"
+      # Tiny preview decoders (TAESD / TAESDXL by madebyollin, MIT), ~2.4 MB each.
+      - path: App/Resources/TAESD
+        type: folder
+        buildPhase: resources
       - path: UI
       - path: Engines
       - path: Models

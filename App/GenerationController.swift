@@ -44,6 +44,8 @@ final class GenerationController: ObservableObject {
     @Published private(set) var activeHires = false
     /// e.g. "About 2 min per image" (SDXL, from measured speed), shown in the card info.
     @Published private(set) var activeEstimate: String?
+    /// SDXL quantization of the model making the current image (for Info).
+    private var activeQuantLabel: String?
 
     static func minutesText(_ seconds: Double) -> String {
         if seconds < 90 { return "\(Int(seconds.rounded())) s" }
@@ -144,6 +146,7 @@ final class GenerationController: ObservableObject {
             activeHires = false
         }
         let modelName = model?.displayName ?? "Preview"
+        activeQuantLabel = kind == .mlx ? model?.quantLabel : nil
 
         // LoRAs only apply to MLX models (Phase 4).
         let loraSelections: [LoRASelection] = (kind == .mlx)
@@ -270,10 +273,12 @@ final class GenerationController: ObservableObject {
                 batchCount: group.count,
                 photoPad: s.coreMLPhotoPad,
                 safeMode: s.safeMode,
-                isExtend: isExtend && mask != nil
+                isExtend: isExtend && mask != nil,
+                fastDecode: kind == .mlx && s.fastDecode
             )
 
             var finished: [CGImage] = []
+            var peakMemory: Int64? = nil
             var blockedCount = 0
             var finishedAt: Date?
             var failure: String?
@@ -304,6 +309,8 @@ final class GenerationController: ObservableObject {
                     lastLoRAReports[name] = (applied, total)
                 case .blocked:
                     blockedCount += 1
+                case .memory(let bytes):
+                    peakMemory = bytes
                 case .imagePreview(let k, let image):
                     // Batch: each card gets its own image's preview.
                     if k < group.count, group[k] < jobs.count {
@@ -396,7 +403,10 @@ final class GenerationController: ObservableObject {
                     paintedArea: mask != nil ? true : nil,
                     safeMode: s.safeMode ? true : nil,
                     safeHidden: (n < hiddenFlags.count && hiddenFlags[n]) ? true : nil,
-                    hiresStepsRun: hiresRun > 0 ? hiresRun : nil
+                    hiresStepsRun: hiresRun > 0 ? hiresRun : nil,
+                    quantization: activeQuantLabel,
+                    peakMemoryBytes: peakMemory,
+                    fastDecode: (kind == .mlx && s.fastDecode) ? true : nil
                 )
                 loadSeconds = 0 // later images reuse the loaded model
                 do {

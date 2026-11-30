@@ -150,6 +150,9 @@ struct RootView: View {
         } message: {
             Text(generator.errorMessage ?? "")
         }
+        .onChange(of: models.enabledLoRAs.map(\.id)) { _, _ in
+            speedLoRAsChanged()
+        }
         .onChange(of: models.selectedModelID) { _, _ in
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
             applySettingsForSelectedModel(announce: true)
@@ -171,6 +174,7 @@ struct RootView: View {
             }
         }
         .onAppear {
+            settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
             if let level = settingsStore.settings.qualityLevel {
                 settingsStore.applyQuality(level, model: models.selectedModel)
@@ -198,6 +202,18 @@ struct RootView: View {
         }
         if let level = settingsStore.settings.qualityLevel {
             settingsStore.applyQuality(level, model: model)
+        }
+    }
+
+    /// A speed LoRA was turned on or off: keep "Fast" in step and restore settings.
+    private func speedLoRAsChanged() {
+        settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
+        if FastSettings.restoreIfNeeded(settings: settingsStore, models: models) {
+            app.showToast("Speed LoRA off: your previous settings are back")
+            return
+        }
+        if settingsStore.settings.qualityLevel == .fast {
+            settingsStore.applyQuality(.fast, model: models.selectedModel)
         }
     }
 

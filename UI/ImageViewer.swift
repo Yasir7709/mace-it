@@ -497,7 +497,13 @@ struct MetadataSheet: View {
                         LabeledContent("Seconds per step", value: String(format: "%.2f s", sps))
                     }
                     if let decode = m.decodeSeconds {
-                        LabeledContent("Image decode", value: String(format: "%.1f s", decode))
+                        LabeledContent("Image decode", value: String(format: "%.1f s", decode) + (m.fastDecode == true ? " (fast)" : ""))
+                    }
+                    if let q = m.quantization {
+                        LabeledContent("Model size", value: q)
+                    }
+                    if let peak = m.peakMemoryBytes, peak > 0 {
+                        LabeledContent("Memory used", value: AppPaths.formatBytes(peak) + " peak")
                     }
                     LabeledContent("Total", value: formatElapsed(m.durationSeconds))
                     if let units = m.computeUnits {

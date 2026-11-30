@@ -86,6 +86,8 @@ struct GenerationSettings: Codable, Equatable {
     var previewEvery: Int = 3
     /// Core ML (fixed size) edits: true = fit the whole photo with padding, false = centre crop.
     var coreMLPhotoPad: Bool = true
+    /// MLX: decode the final image with the tiny decoder (much faster, slightly lower quality).
+    var fastDecode: Bool = false
     /// Safe mode: tries to prevent nude or explicit images (off by default).
     var safeMode: Bool = false
     /// Make several images in ONE batch instead of one by one (more memory).
@@ -130,6 +132,7 @@ struct GenerationSettings: Codable, Equatable {
         parallelBatch = (try? c.decode(Bool.self, forKey: .parallelBatch)) ?? defaults.parallelBatch
         safeMode = (try? c.decode(Bool.self, forKey: .safeMode)) ?? defaults.safeMode
         coreMLPhotoPad = (try? c.decode(Bool.self, forKey: .coreMLPhotoPad)) ?? defaults.coreMLPhotoPad
+        fastDecode = (try? c.decode(Bool.self, forKey: .fastDecode)) ?? defaults.fastDecode
         simpleMode = (try? c.decode(Bool.self, forKey: .simpleMode)) ?? defaults.simpleMode
         qualityLevel = (try? c.decode(QualityLevel?.self, forKey: .qualityLevel)) ?? nil
         presetName = (try? c.decode(String?.self, forKey: .presetName)) ?? nil

@@ -156,6 +156,35 @@ whether the extra-memory entitlement is active. For SDXL, install the
 `…-memory-entitlement.ipa` if your Apple ID allows it.
 
 
+### Speed: fast LoRAs and faster decoding (MLX)
+
+**Speed LoRAs** (SDXL-Lightning, Hyper-SD, DMD2, LCM-LoRA, Turbo) make good images in
+4–8 steps. Import one like any LoRA; the app recognises it from its name or metadata and
+shows a yellow **⚡ Speed** badge.
+
+- Turn it on: a bar above the composer offers **Use fast settings** (for example
+  "4 steps · CFG 1 · Euler · Trailing"). One tap sets steps, CFG, the right sampler and
+  the LoRA weight (from its metadata, or 1.0). Turn the LoRA off and your previous
+  settings come back.
+- New samplers for these LoRAs: **LCM**, **Euler · Trailing** (sgm_uniform) and
+  **Euler A · Trailing**. They work for SD 1.5 and SDXL.
+- At **CFG 1** the app skips the negative prompt's half of the work, so each step is
+  about twice as fast.
+- **Simple › Fast** (SDXL models): uses an imported speed LoRA (turning it on if
+  needed). Without one it explains where to get one (search Civitai or Hugging Face for
+  "SDXL Lightning 4-step", "Hyper-SDXL 8-step" or "DMD2 SDXL").
+
+**Faster SDXL decode:** the VAE now runs in fp16, and only a stage that would overflow
+(the cause of black images) is redone in fp32. The whole image is decoded at once
+when there's enough memory, and in 512 px tiles otherwise.
+
+**Tiny decoder (TAESD / TAESDXL, bundled, ~2.4 MB each, MIT licence):** used for live
+previews, so previews no longer slow sampling. **Settings › Advanced › Image › Fast decode**
+also uses it for the final image (much quicker, slightly softer).
+
+**Info › Speed** now also shows the SDXL model size (Small · 4-bit / Balanced · 8-bit)
+and the peak memory used for that image.
+
 ### Core ML model to test Phase 2 (recommended)
 
 Apple publishes ready-made SD 1.5 Core ML models. Use the **6-bit "palettized"**

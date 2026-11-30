@@ -7,10 +7,15 @@ import os
 /// A UNet the samplers can call (SD 1.5 directly, SDXL with its extra conditioning).
 protocol DenoiserUNet {
     func predict(_ x: MLXArray, timestep: Double, context: MLXArray) -> MLXArray
+    /// Prompt only (no negative half): used when CFG is 1, which halves the work.
+    func predictCond(_ x: MLXArray, timestep: Double, context: MLXArray) -> MLXArray
 }
 
 extension SD15UNet: DenoiserUNet {
     func predict(_ x: MLXArray, timestep: Double, context: MLXArray) -> MLXArray {
+        self(x, timestep: timestep, context: context)
+    }
+    func predictCond(_ x: MLXArray, timestep: Double, context: MLXArray) -> MLXArray {
         self(x, timestep: timestep, context: context)
     }
 }
@@ -22,6 +27,10 @@ struct XLDenoiser: DenoiserUNet {
     let added: MLXArray
     func predict(_ x: MLXArray, timestep: Double, context: MLXArray) -> MLXArray {
         unet(x, timestep: timestep, context: context, added: added)
+    }
+    func predictCond(_ x: MLXArray, timestep: Double, context: MLXArray) -> MLXArray {
+        let cond = added.dim(0) >= 2 ? split(added, parts: 2, axis: 0)[1] : added
+        return unet(x, timestep: timestep, context: context, added: cond)
     }
 }
 
@@ -48,6 +57,18 @@ final class SDXLState {
 }
 
 extension MLXEngine {
+
+    /// The bundled tiny decoder (nil if missing); loaded once on the engine queue.
+    func tinyDecoder(sdxl: Bool) -> TinyDecoder? {
+        if let t = tinyDecoders[sdxl] { return t }
+        if tinyMissing.contains(sdxl) { return nil }
+        if let t = TinyDecoder.load(sdxl: sdxl) {
+            tinyDecoders[sdxl] = t
+            return t
+        }
+        tinyMissing.insert(sdxl)
+        return nil
+    }
 
     func xlState() -> SDXLState? {
         lock.lock(); defer { lock.unlock() }
@@ -136,10 +157,11 @@ extension MLXEngine {
         guard !files.isEmpty else {
             throw MLXEngineError.friendly("The converted VAE is missing. Delete the model and import it again.")
         }
-        try checkMemory(filesSize(files) * 2 + 0.9e9, for: "run the SDXL VAE")
+        try checkMemory(filesSize(files) + 0.9e9, for: "run the SDXL VAE")
         let vae = SD15VAE()
         vae.scale = SDXL.vaeScale
-        try loadInto(vae, files: files, what: "VAE", floatType: .float32)
+        // fp16 weights; decodeMixed switches single stages to fp32 only when needed.
+        try loadInto(vae, files: files, what: "VAE", floatType: .float16)
         return vae
     }
 
@@ -294,8 +316,17 @@ extension MLXEngine {
         return latents
     }
 
+    /// Whole image at once when memory allows (fastest), otherwise 512 px tiles.
+    /// fp16 with fp32 only for stages that would overflow (see decodeMixed).
     func xlDecode(_ latents: MLXArray, vae: SD15VAE) -> CGImage? {
-        let out = VAETiler.decode(latents, vae: vae, dtype: .float32, tile: 48)
+        let pixels = Double(latents.dim(1) * latents.dim(2) * 64)
+        let needWhole = pixels * 128 * 4 * 5 + 0.4e9     // worst case: fp32 at full size
+        let available = Double(os_proc_available_memory())
+        if available <= 0 || available > needWhole {
+            let (image, _) = vae.decodeMixed(latents)
+            return MLXImage.toCGImage(image)
+        }
+        let out = VAETiler.decode(latents, vae: vae, dtype: .float32, tile: 64, mixed: true)
         return MLXImage.toCGImage(pixels: out.pixels, width: out.width, height: out.height)
     }
 
@@ -326,6 +357,7 @@ extension MLXEngine {
         if request.hiresFix {
             continuation.yield(.notice("Hi-res fix is off for SDXL: it already makes high-resolution images."))
         }
+        Memory.peakMemory = 0   // measure this image only
 
         do {
             // 1) LoRA files (attached to the text encoders and UNet when they're loaded).
@@ -427,7 +459,9 @@ extension MLXEngine {
                                            initLatents: initLatents, noise: noise, seed: seed,
                                            cfg: Float(request.cfgScale), mask: isInpaintModel ? nil : latentMask,
                                            stepOffset: 0, totalSteps: totalSteps,
-                                           previewEvery: request.previewEvery, continuation: continuation)
+                                           previewEvery: request.previewEvery,
+                                           tiny: request.previewEvery > 0 ? tinyDecoder(sdxl: true) : nil,
+                                           continuation: continuation)
             else { return }
             if isCancelled() { return }
             eval(latents)
@@ -439,8 +473,11 @@ extension MLXEngine {
                 state.unet = nil
                 GPU.clearCache()
             }
-            if vae == nil { vae = try MLXEngine.loadXLVAE(state) }
-            guard let decoder = vae, var result = xlDecode(latents, vae: decoder) else {
+            // Fast decode: the tiny decoder, no VAE needed (unless Extend's seam pass runs).
+            var fastImage: CGImage? = nil
+            if request.fastDecode, let tiny = tinyDecoder(sdxl: true) { fastImage = tiny.image(latents) }
+            if vae == nil && (fastImage == nil || doSeam) { vae = try MLXEngine.loadXLVAE(state) }
+            guard var result = fastImage ?? vae.flatMap({ xlDecode(latents, vae: $0) }) else {
                 continuation.yield(.failed("Couldn't turn the result into an image."))
                 return
             }
@@ -455,7 +492,7 @@ extension MLXEngine {
                 if let merged = MLXImage.composite(generated: generated, original: original, mask: mask, feather: 6) {
                     result = merged
                 }
-                if doSeam, let seamValues = MLXImage.seamBand(mask: mask, width: lw, height: lh),
+                if doSeam, let decoder = vae, let seamValues = MLXImage.seamBand(mask: mask, width: lw, height: lh),
                    let seamImage = MLXImage.grayImage(values: seamValues, width: lw, height: lh),
                    let px = MLXImage.toFloats(result, width: width, height: height) {
                     if isCancelled() { return }
@@ -479,6 +516,7 @@ extension MLXEngine {
             }
             vae = nil
             GPU.clearCache()
+            continuation.yield(.memory(peakBytes: Int64(Memory.peakMemory)))
             continuation.yield(.finished(result))
         } catch is CancellationError {
             return

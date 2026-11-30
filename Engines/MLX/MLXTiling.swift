@@ -74,12 +74,13 @@ enum VAETiler {
     }
 
     /// Latents [1,h,w,4] → image floats [-1,1] [H,W,3], decoding 64×64-latent tiles.
-    static func decode(_ latents: MLXArray, vae: SD15VAE, dtype: DType = .float16, tile: Int = 64) -> (pixels: [Float], width: Int, height: Int) {
+    static func decode(_ latents: MLXArray, vae: SD15VAE, dtype: DType = .float16, tile: Int = 64,
+                       mixed: Bool = false) -> (pixels: [Float], width: Int, height: Int) {
         let h = latents.dim(1), w = latents.dim(2)
         let values = latents.asType(.float32).asArray(Float.self)
         let out = tiled(input: values, h: h, w: w, c: 4, tile: tile, overlap: 16, num: 8, den: 1,
                         outC: 3, align: 8) { part in
-            vae.decode(part.asType(dtype))
+            mixed ? vae.decodeMixed(part).0 : vae.decode(part.asType(dtype))
         }
         return (out, w * 8, h * 8)
     }

@@ -140,7 +140,9 @@ enum Civitai {
         let n = name.lowercased()
         var result: Sampler
         var exact = true
-        if n == "euler a" || n == "euler_a" || n.hasPrefix("euler a") { result = .eulerA }
+        if n == "lcm" || n.hasPrefix("lcm") { result = .lcm }
+        else if n.contains("sgm") || n.contains("trailing") { result = n.contains(" a") || n.contains("_a") ? .eulerATrailing : .eulerTrailing; exact = false }
+        else if n == "euler a" || n == "euler_a" || n.hasPrefix("euler a") { result = .eulerA }
         else if n == "euler" { result = .euler }
         else if n == "ddim" { result = .ddim }
         else if n == "dpm++ 2m karras" { result = .dpmpp2mKarras }

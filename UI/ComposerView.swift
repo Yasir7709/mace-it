@@ -28,6 +28,7 @@ struct ComposerView: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            SpeedSuggestionBar()
             QuickChips()
 
             HStack(alignment: .bottom, spacing: 10) {
@@ -665,5 +666,67 @@ struct AttachmentRow: View {
         }
         .padding(.horizontal, 4)
         .padding(.top, 4)
+    }
+}
+
+/// "⚡ Lightning LoRA is on · Use fast settings" — one tap sets its steps, CFG and
+/// sampler (the previous settings come back when the LoRA is turned off).
+struct SpeedSuggestionBar: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @State private var dismissed: Set<UUID> = []
+
+    var body: some View {
+        if models.activeEngine == .mlx, let lora = models.activeSpeedLoRA, let sp = lora.speed,
+           !dismissed.contains(lora.id), !FastSettings.isUsing(lora),
+           !FastSettings.looksFast(settingsStore.settings, for: sp) {
+            HStack(spacing: 8) {
+                Image(systemName: "bolt.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(Color(red: 1.0, green: 0.82, blue: 0.3))
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("\(sp.kind.label) LoRA is on")
+                        .font(.system(size: 13, weight: .semibold))
+                        .lineLimit(1)
+                    Text(sp.summary)
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button {
+                    Haptics.light()
+                    withAnimation(appSpring) { FastSettings.use(lora, settings: settingsStore, models: models) }
+                    app.showToast("Fast settings on. Turn the LoRA off to undo.")
+                } label: {
+                    Text("Use fast settings")
+                        .font(.system(size: 12, weight: .semibold))
+                        .lineLimit(1)
+                        .fixedSize()
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .background(Capsule().fill(Theme.accentGradient))
+                        .foregroundStyle(.white)
+                }
+                .buttonStyle(PressableStyle())
+                Button {
+                    withAnimation(appSpring) { _ = dismissed.insert(lora.id) }
+                } label: {
+                    Image(systemName: "xmark")
+                        .font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Theme.textSecondary)
+                        .frame(width: 26, height: 26)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Hide suggestion")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
     }
 }

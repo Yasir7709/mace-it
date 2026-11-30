@@ -355,9 +355,34 @@ struct LoRACard: View {
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         CompatibilityBadge(compat: compat)
+                        if let sp = lora.speed { SpeedBadge(kind: sp.kind) }
                         Text("\(lora.familyValue.displayName) LoRA · \(AppPaths.formatBytes(lora.sizeBytes))")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    if let sp = lora.speed, compat.isUsable {
+                        if FastSettings.isUsing(lora) && lora.enabled {
+                            Text("Fast settings in use (\(sp.summary)). Turn the LoRA off to get your previous settings back.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Button {
+                                Haptics.light()
+                                FastSettings.use(lora, settings: settingsStore, models: models)
+                                weight = sp.weight
+                                app.showToast("Fast settings: \(sp.summary)")
+                            } label: {
+                                Label("Use fast settings · \(sp.summary)", systemImage: "bolt.fill")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 10)
+                                    .frame(height: 28)
+                                    .background(Capsule().fill(Theme.accentGradient).opacity(0.85))
+                                    .foregroundStyle(.white)
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                     if let t = lora.layersTotal, t > 0 {
                         let m = lora.layersMatched ?? 0
@@ -461,6 +486,7 @@ struct LoRACard: View {
         .padding(.vertical, 4)
         .opacity(compat.isUsable ? 1 : 0.6)
         .onAppear { weight = lora.weight }
+        .onChange(of: lora.weight) { _, w in weight = w }
         .alert("Rename LoRA", isPresented: $renaming) {
             TextField("Name", text: $newName)
             Button("Save") { models.renameLoRA(lora.id, to: newName) }
@@ -575,5 +601,23 @@ struct SDXLImportSizeRow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// Yellow "⚡ Speed" badge for Lightning / Hyper-SD / DMD2 / LCM / Turbo LoRAs.
+struct SpeedBadge: View {
+    let kind: SpeedLoRAKind
+
+    var body: some View {
+        HStack(spacing: 3) {
+            Image(systemName: "bolt.fill").font(.system(size: 9, weight: .bold))
+            Text("Speed").font(.system(size: 10, weight: .bold))
+        }
+        .padding(.horizontal, 6)
+        .padding(.vertical, 2)
+        .background(Capsule().fill(Color(red: 1.0, green: 0.78, blue: 0.2).opacity(0.22)))
+        .foregroundStyle(Color(red: 1.0, green: 0.82, blue: 0.3))
+        .fixedSize()
+        .accessibilityLabel("Speed LoRA (\(kind.label))")
     }
 }

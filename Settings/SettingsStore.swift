@@ -21,10 +21,13 @@ final class SettingsStore: ObservableObject {
     /// Set while the app itself changes values (quality level, model switch).
     private var suppressCustom = false
 
+    /// The enabled speed LoRA's needs (kept up to date by the root view), used by "Fast".
+    var currentSpeed: SpeedLoRAInfo?
+
     /// Applies a quality level for the selected model.
     func applyQuality(_ level: QualityLevel, model: ImportedModel?) {
         suppressCustom = true
-        settings = level.apply(to: settings, model: model)
+        settings = level.apply(to: settings, model: model, speed: currentSpeed)
         suppressCustom = false
     }
 

@@ -255,10 +255,18 @@ struct SimpleSettings: View {
             }
             .frame(minHeight: 36)
             HStack(spacing: 3) {
-                ForEach(QualityLevel.allCases) { level in
+                ForEach(QualityLevel.levels(for: model)) { level in
                     let selected = s.qualityLevel == level
                     Button {
                         Haptics.light()
+                        if level == .fast {
+                            // Use an imported speed LoRA (turn it on if needed).
+                            if models.activeSpeedLoRA == nil, let l = models.availableSpeedLoRAs.first {
+                                models.setLoRAEnabled(l.id, true)
+                                models.setLoRAWeight(l.id, l.speed?.weight ?? 1.0)
+                            }
+                            settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
+                        }
                         withAnimation(appSpring) { settingsStore.applyQuality(level, model: model) }
                     } label: {
                         Text(level.shortName)
@@ -281,6 +289,16 @@ struct SimpleSettings: View {
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)
                 .padding(.vertical, 4)
+            if s.qualityLevel == .fast {
+                if let l = models.activeSpeedLoRA, let sp = l.speed {
+                    Text("Using the speed LoRA “\(l.displayName)” (\(sp.kind.label)).")
+                        .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                } else {
+                    Text("Fast works best with a speed LoRA. Download an SDXL speed LoRA such as SDXL-Lightning 4-step, Hyper-SDXL 8-step or DMD2 4-step (.safetensors, from Civitai or Hugging Face) and import it in Models. Until then Fast just uses the quick size and 12 steps.")
+                        .font(Theme.caption).foregroundStyle(Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
         }
         CompactGroup {
             CompactRow(title: "Safe mode", topic: .safeMode) {
@@ -419,6 +437,14 @@ struct AdvancedSettings: View {
                           valueText: "\(Int((s.strength * 100).rounded()))%")
             Text("Edit Picture runs \(GenerationSettings.stepsRun(steps: s.steps, strength: s.strength)) of \(s.steps) steps.")
                 .font(Theme.caption).foregroundStyle(Theme.textTertiary)
+            if models.activeEngine == .mlx {
+                CompactRow(title: "Fast decode", topic: nil) {
+                    Toggle("Fast decode", isOn: $settingsStore.settings.fastDecode).labelsHidden()
+                }
+                Text("Fast decode (slightly lower quality): the final image uses the tiny decoder, which is much quicker than the full one. Live previews always use it.")
+                    .font(Theme.caption).foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             CompactRow(title: "Live preview", topic: .livePreview) {
                 Menu {
                     ForEach(PreviewFrequency.choices, id: \.self) { every in

@@ -63,6 +63,19 @@ struct SD15Schedule {
         return result
     }
 
+    /// "Trailing" spacing (diffusers) ≈ sgm_uniform: 999, 749, 499, 249 for 4 steps, then 0.
+    /// Used by speed LoRAs (Lightning, Hyper-SD, DMD2, LCM, Turbo).
+    func trailingSigmas(steps: Int) -> [Double] {
+        let n = max(1, steps)
+        var result: [Double] = []
+        for i in 0..<n {
+            let t = (1000.0 - Double(i) * 1000.0 / Double(n)).rounded() - 1
+            result.append(sigma(atTimestep: t))
+        }
+        result.append(0)
+        return result
+    }
+
     /// Karras et al. (2022) schedule, rho = 7.
     func karrasSigmas(steps: Int) -> [Double] {
         let n = max(1, steps)
@@ -106,11 +119,11 @@ enum SD15Sampler {
             let denoised = denoise(x, sigma)
 
             switch sampler {
-            case .euler:
+            case .euler, .eulerTrailing:
                 let d = (x - denoised) / Float(sigma)
                 x = x + d * Float(sigmaNext - sigma)
 
-            case .eulerA:
+            case .eulerA, .eulerATrailing:
                 // Ancestral step (eta = 1).
                 var sigmaUp = 0.0
                 if sigmaNext > 0 {
@@ -123,6 +136,15 @@ enum SD15Sampler {
                 if sigmaNext > 0 && sigmaUp > 0 {
                     let n = noise(shape: x.shape, seed: seed &+ UInt64(i + 1) &* 7919).asType(x.dtype)
                     x = x + n * Float(sigmaUp)
+                }
+
+            case .lcm:
+                // Latent consistency: jump to the clean prediction, then add fresh noise
+                // for the next (lower) level.
+                x = denoised
+                if sigmaNext > 0 {
+                    let n = noise(shape: x.shape, seed: seed &+ UInt64(i + 1) &* 7919).asType(x.dtype)
+                    x = x + n * Float(sigmaNext)
                 }
 
             default:

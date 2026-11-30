@@ -22,8 +22,8 @@ enum EngineKind: String, Codable, CaseIterable, Identifiable {
     var supportedSamplers: [Sampler] {
         switch self {
         case .coreML: return [.dpmpp2m, .pndm]
-        case .mlx: return [.eulerA, .euler, .ddim, .dpmpp2m, .dpmpp2mKarras]
-        case .preview: return [.eulerA, .euler, .ddim, .dpmpp2m, .dpmpp2mKarras, .pndm]
+        case .mlx: return [.eulerA, .euler, .ddim, .dpmpp2m, .dpmpp2mKarras, .lcm, .eulerTrailing, .eulerATrailing]
+        case .preview: return [.eulerA, .euler, .ddim, .dpmpp2m, .dpmpp2mKarras, .pndm, .lcm, .eulerTrailing, .eulerATrailing]
         }
     }
 }
@@ -35,8 +35,17 @@ enum Sampler: String, Codable, CaseIterable, Identifiable {
     case dpmpp2m = "dpmpp_2m"
     case dpmpp2mKarras = "dpmpp_2m_karras"
     case pndm = "pndm"
+    /// For speed LoRAs (LCM, DMD2): few steps, CFG 1–2.
+    case lcm = "lcm"
+    /// Euler with "trailing" / sgm_uniform timesteps (SDXL-Lightning, Hyper-SD).
+    case eulerTrailing = "euler_trailing"
+    /// Euler A with trailing timesteps (Turbo-style LoRAs).
+    case eulerATrailing = "euler_a_trailing"
 
     var id: String { rawValue }
+
+    /// Samplers made for speed LoRAs (trailing timesteps).
+    var isFastSampler: Bool { self == .lcm || self == .eulerTrailing || self == .eulerATrailing }
 
     var displayName: String {
         switch self {
@@ -46,6 +55,9 @@ enum Sampler: String, Codable, CaseIterable, Identifiable {
         case .dpmpp2m: return "DPM++ 2M"
         case .dpmpp2mKarras: return "DPM++ 2M Karras"
         case .pndm: return "PNDM"
+        case .lcm: return "LCM"
+        case .eulerTrailing: return "Euler · Trailing"
+        case .eulerATrailing: return "Euler A · Trailing"
         }
     }
 }
@@ -90,6 +102,8 @@ struct GenerationRequest {
     var safeMode: Bool = false
     /// Extend Picture: match colours at the seam and run a light second pass along it (MLX).
     var isExtend: Bool = false
+    /// MLX: decode the final image with the tiny decoder (TAESD), much faster, a bit softer.
+    var fastDecode: Bool = false
 }
 
 /// Progress events streamed by an engine while it works.
@@ -105,6 +119,8 @@ enum GenerationEvent {
     case imagePreview(index: Int, image: CGImage)
     /// The model's own safety checker hid an image (Safe mode).
     case blocked
+    /// Peak memory MLX used for this image (bytes).
+    case memory(peakBytes: Int64)
 }
 
 /// Description of the model an engine should load.

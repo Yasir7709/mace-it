@@ -3,11 +3,21 @@ import Foundation
 /// Beginner "Simple" mode: one quality choice that sets steps, sampler, CFG, hi-res fix…
 enum QualityLevel: String, Codable, CaseIterable, Identifiable {
     case veryLow, low, medium, high, ultra
+    /// SDXL only: a few steps with a speed LoRA (Lightning, Hyper-SD, DMD2, LCM, Turbo).
+    case fast
 
     var id: String { rawValue }
 
+    /// Levels shown in Simple mode: SDXL models also get "Fast".
+    static func levels(for model: ImportedModel?) -> [QualityLevel] {
+        let base: [QualityLevel] = [.veryLow, .low, .medium, .high, .ultra]
+        if let m = model, m.isSDXL, m.engine == .mlx { return [.fast] + base }
+        return base
+    }
+
     var displayName: String {
         switch self {
+        case .fast: return "Fast"
         case .veryLow: return "Very Low"
         case .low: return "Low"
         case .medium: return "Medium"
@@ -19,6 +29,7 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
     /// Fits the 5-step control.
     var shortName: String {
         switch self {
+        case .fast: return "Fast"
         case .veryLow: return "V. Low"
         case .low: return "Low"
         case .medium: return "Medium"
@@ -29,6 +40,7 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
 
     var blurb: String {
         switch self {
+        case .fast: return "A few steps with a speed LoRA"
         case .veryLow: return "Quick sketch to try ideas"
         case .low: return "Fast, a bit rough"
         case .medium: return "Good balance (recommended)"
@@ -40,6 +52,7 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
     /// Step multiplier relative to the model's recommended (or default) steps.
     var stepFactor: Double {
         switch self {
+        case .fast: return 0.3
         case .veryLow: return 0.4
         case .low: return 0.6
         case .medium: return 1.0
@@ -49,7 +62,11 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
     }
 
     /// Settings for this level, adapted to the model type and its recommended values.
-    func apply(to base: GenerationSettings, model: ImportedModel?) -> GenerationSettings {
+    func apply(to base: GenerationSettings, model: ImportedModel?, speed: SpeedLoRAInfo? = nil) -> GenerationSettings {
+        // "Fast" only exists for SDXL (MLX); other models use Low instead.
+        if self == .fast && !(model?.isSDXL == true && model?.engine == .mlx) {
+            return QualityLevel.low.apply(to: base, model: model)
+        }
         var s = base
         let kind = model?.engine ?? .preview
         let rec = model?.recommended
@@ -77,7 +94,7 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
                 s.width = size.0
                 s.height = size.1
             }
-            let xlSteps: [QualityLevel: Int] = [.veryLow: 10, .low: 16, .medium: 25, .high: 32, .ultra: 40]
+            let xlSteps: [QualityLevel: Int] = [.fast: 12, .veryLow: 10, .low: 16, .medium: 25, .high: 32, .ultra: 40]
             if let r = rec?.steps {
                 s.steps = min(50, max(6, Int((Double(r) * stepFactor).rounded())))
             } else {
@@ -87,6 +104,23 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
             if rec?.sampler == nil && kind == .mlx {
                 s.sampler = m.sdxlStyle == .standard ? .dpmpp2mKarras : .eulerA
             }
+        }
+        if self == .fast, let m = model, m.isSDXL {
+            if let sp = speed {
+                // Speed LoRA on: its own steps, CFG and sampler, at full SDXL size.
+                if m.lockedSize == nil {
+                    let size = SizePresets.sdxl(width: s.width, height: s.height, fast: false)
+                    s.width = size.0
+                    s.height = size.1
+                }
+                s.steps = sp.steps
+                s.cfgScale = sp.cfg
+                if kind.supportedSamplers.contains(sp.sampler) { s.sampler = sp.sampler }
+            } else {
+                // No speed LoRA: just the quickest normal settings (Fast size, 12 steps).
+                s.steps = 12
+            }
+            s.hiresFix = false
         }
         s.hiresSteps = 15
         s.hiresStrength = 0.5
