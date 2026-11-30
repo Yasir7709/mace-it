@@ -575,13 +575,22 @@ impl LuminaPreview {
         });
         ui.add_space(12.0);
         Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
-            section(ui, "BASE MODELS", |ui| {
-                ui.label(
-                    RichText::new("No models yet. Import an SD 1.5 .safetensors checkpoint or a Core ML model (.zip / .mlmodelc).")
-                        .color(DIM)
-                        .size(12.5),
-                );
-            });
+            ui.label(RichText::new("   BASE MODELS").color(DIM).size(12.0));
+            ui.add_space(6.0);
+            let mlx = Some(Color32::from_rgb(140, 115, 255));
+            let coreml = Some(Color32::from_rgb(51, 191, 242));
+            let samples: [(&str, Vec<(&str, Option<Color32>)>, &str, bool); 3] = [
+                ("Realistic Vision XL", vec![("MLX Swift", mlx), ("SDXL", None), ("8-bit", None), ("4.18 GB", None)], "3/7 LoRAs · ~1024×1024 · 1–3 min", true),
+                ("Dreamy Anime v5", vec![("MLX Swift", mlx), ("SD 1.5", None), ("2.13 GB", None)], "7/7 LoRAs · ~512×512 · any size ×64", false),
+                ("SD 1.5 Palettized", vec![("Core ML", coreml), ("SD 1.5", None), ("1.02 GB", None)], "0/7 LoRAs · 512×512 only", false),
+            ];
+            for (title, badges, summary, sel) in samples.iter() {
+                if model_card(ui, title, badges, summary, *sel) {
+                    self.show_toast("Recommended settings open here on iPhone");
+                }
+                ui.add_space(8.0);
+            }
+            ui.add_space(8.0);
             section(ui, "LORAS", |ui| {
                 ui.label(RichText::new("No LoRAs yet. Import an SD 1.5 LoRA (.safetensors).").color(DIM).size(12.5));
             });
@@ -1064,4 +1073,74 @@ impl LuminaPreview {
             _ => {}
         }
     }
+}
+
+/// Compact model card: title + radio, wrapping badge pills, summary + "Recommended" pill.
+/// Returns true when the Recommended pill was clicked.
+fn model_card(
+    ui: &mut egui::Ui,
+    title: &str,
+    badges: &[(&str, Option<Color32>)],
+    summary: &str,
+    selected: bool,
+) -> bool {
+    let mut clicked = false;
+    let border = if selected { Color32::from_gray(105) } else { Color32::from_gray(48) };
+    let fill = if selected { Color32::from_gray(18) } else { Color32::from_gray(9) };
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(14)
+        .inner_margin(Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 7.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(title).size(15.0).strong().color(WHITE));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(21.0), Sense::hover());
+                    if selected {
+                        ui.painter().circle_filled(r.center(), 10.0, WHITE);
+                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "✔", FontId::proportional(11.0), Color32::BLACK);
+                    } else {
+                        ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.5, Color32::from_gray(70)));
+                    }
+                });
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                for (text, color) in badges {
+                    let fg = color.unwrap_or(DIM);
+                    let bg = match color {
+                        Some(c) => Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 40),
+                        None => Color32::from_gray(38),
+                    };
+                    Frame::new()
+                        .fill(bg)
+                        .corner_radius(10)
+                        .inner_margin(Margin::symmetric(8, 3))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new(*text).size(11.0).strong().color(fg));
+                        });
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(summary).size(11.0).color(DIM));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let r = Frame::new()
+                        .fill(Color32::from_gray(38))
+                        .corner_radius(12)
+                        .inner_margin(Margin::symmetric(9, 4))
+                        .show(ui, |ui| {
+                            ui.label(RichText::new("☰ Recommended").size(11.0).strong().color(WHITE));
+                        })
+                        .response
+                        .interact(Sense::click());
+                    if r.clicked() {
+                        clicked = true;
+                    }
+                });
+            });
+        });
+    clicked
 }

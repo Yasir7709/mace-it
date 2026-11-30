@@ -114,6 +114,8 @@ struct EngineBadge: View {
     var body: some View {
         Text(engine.displayName)
             .font(.system(size: 11, weight: .bold))
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: true)
             .foregroundStyle(color)
             .padding(.horizontal, 8)
             .padding(.vertical, 3)

@@ -266,7 +266,7 @@ impl LuminaPreview {
         }
 
         LuminaPreview {
-            tab: Tab::Imagine,
+            tab: if std::env::var("PREVIEW_TAB").as_deref() == Ok("models") { Tab::Models } else { Tab::Imagine },
             prompt: String::new(),
             focused: false,
             mode: Mode::Generate,

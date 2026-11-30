@@ -90,7 +90,9 @@ struct ModelsView: View {
                          text: "No models yet. Import an SD 1.5 or SDXL .safetensors checkpoint (Pony, Illustrious and NoobAI work too), or a Core ML model (.zip or folder).")
             }
             PreviewModelRow(selected: models.selectedModelID == nil)
-                .contentShape(Rectangle())
+                .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+                .listRowBackground(Color.clear)
+                .listRowSeparator(.hidden)
                 .onTapGesture {
                     withAnimation(appSpring) { models.selectPreview() }
                     settingsStore.ensureSamplerSupported(by: .preview)
@@ -106,7 +108,9 @@ struct ModelsView: View {
     private func modelRow(_ model: ImportedModel) -> some View {
         ModelCard(model: model, selected: models.selectedModelID == model.id,
                   onRecommended: { recommendedFor = model })
-            .contentShape(Rectangle())
+            .listRowInsets(EdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12))
+            .listRowBackground(Color.clear)
+            .listRowSeparator(.hidden)
             .contextMenu {
                 Button { startRename(model) } label: { Label("Rename", systemImage: "pencil") }
                 Button(role: .destructive) {
@@ -243,115 +247,6 @@ struct EmptyRow: View {
                 .foregroundStyle(.secondary)
         }
         .padding(.vertical, 6)
-    }
-}
-
-struct ModelCard: View {
-    let model: ImportedModel
-    let selected: Bool
-    var onRecommended: (() -> Void)? = nil
-    @EnvironmentObject private var models: ModelStore
-
-    var body: some View {
-        HStack(spacing: 12) {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .fill(LinearGradient(colors: [Color.purple.opacity(0.7), Color.blue.opacity(0.6)],
-                                     startPoint: .topLeading, endPoint: .bottomTrailing))
-                .frame(width: 44, height: 44)
-                .overlay(Image(systemName: "cube.fill").foregroundStyle(.white))
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text(model.displayName)
-                    .font(.system(size: 15, weight: .semibold))
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                Text(model.name)
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                HStack(spacing: 6) {
-                    EngineBadge(engine: model.engine)
-                    Text(model.isSDXL ? model.familyLabel + (model.architecture.contains("Inpainting") ? " Inpainting" : "") : model.architecture)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    if let q = model.quantLabel {
-                        Text(q)
-                            .font(.system(size: 10, weight: .semibold))
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background(Capsule().fill(Theme.fillStrong))
-                            .foregroundStyle(Theme.textSecondary)
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                    Text("· \(AppPaths.formatBytes(model.sizeBytes))")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .fixedSize()
-                }
-                if let locked = model.lockedSize {
-                    Text(model.canEditPictures
-                         ? "\(locked.width)×\(locked.height) only · Edit Picture supported"
-                         : "\(locked.width)×\(locked.height) only · no Edit Picture (no VAEEncoder)")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                if model.engine != .preview, let open = onRecommended {
-                    Button(action: open) {
-                        Label(model.recommended == nil ? "Recommended settings" : "Recommended settings · saved",
-                              systemImage: "slider.horizontal.3")
-                            .font(.system(size: 12, weight: .medium))
-                            .padding(.horizontal, 10)
-                            .frame(height: 28)
-                            .background(Capsule().fill(Theme.fillStrong))
-                            .foregroundStyle(Theme.textPrimary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                if let summary = models.loraSummary(for: model) {
-                    Text(summary)
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                if model.engine == .mlx {
-                    if model.needsConversion {
-                        Button {
-                            Task { await models.convert(model) }
-                        } label: {
-                            Label("Convert for MLX", systemImage: "arrow.triangle.2.circlepath")
-                                .font(.system(size: 12, weight: .semibold))
-                        }
-                        .buttonStyle(.bordered)
-                        .tint(Theme.accent)
-                        .disabled(models.isImporting)
-                        Text("Imported before Phase 3: convert once to use it.")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(model.isSDXL
-                             ? "Best at about 1024×1024 · Edit Picture supported · about 1–3 min per image"
-                             : "Any size (multiples of 64) · Edit Picture supported")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-            Spacer()
-            if selected {
-                Image(systemName: "checkmark.circle.fill")
-                    .font(.system(size: 22))
-                    .foregroundStyle(.white)
-                    .transition(.scale.combined(with: .opacity))
-            } else {
-                Image(systemName: "circle")
-                    .font(.system(size: 22))
-                    .foregroundStyle(Color.white.opacity(0.25))
-            }
-        }
-        .padding(.vertical, 4)
     }
 }
 
@@ -608,7 +503,7 @@ struct PreviewModelRow: View {
                 .font(.system(size: 22))
                 .foregroundStyle(selected ? Color.white : Color.white.opacity(0.25))
         }
-        .padding(.vertical, 4)
+        .modifier(CardChrome(selected: selected))
     }
 }
 
