@@ -48,8 +48,7 @@ struct ModelCard: View {
             parts.append("~1024×1024")
             parts.append("1–3 min")
         } else {
-            parts.append("~512×512")
-            parts.append("any size ×64")
+            parts.append("any size")
         }
         return parts.joined(separator: " · ")
     }
@@ -108,12 +107,13 @@ struct ModelCardTitleRow: View {
     let selected: Bool
 
     var body: some View {
-        HStack(alignment: .center, spacing: 10) {
+        HStack(alignment: .top, spacing: 10) {
             Text(title)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Color.white)
-                .lineLimit(1)
+                .lineLimit(2)
                 .truncationMode(.tail)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 8)
             SelectionRadio(selected: selected)
         }
@@ -177,6 +177,7 @@ struct ModelCardSummaryRow: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
                 .lineLimit(1)
+                .minimumScaleFactor(0.85)
                 .truncationMode(.tail)
             Spacer(minLength: 6)
             if let open = onRecommended {

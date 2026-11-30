@@ -179,13 +179,31 @@ extension MLXEngine {
         return part
     }
 
-    /// Largest decode tile (in latents: 64 = 512 px, 32 = 256 px, 16 = 128 px) that fits
-    /// in the memory the app has right now (worst case: a stage redone in fp32).
+    /// Frees everything SDXL keeps between steps before the VAE decode: the UNet (with
+    /// its attached LoRA paths) and the LoRA files read for it. The text encoders only
+    /// live inside encodeTextXL, so they're already gone. Then MLX's cache is emptied.
+    static func unloadXLForDecode(_ state: SDXLState) {
+        state.unet = nil
+        state.unetLoRAKey = ""
+        state.unetReports = []
+        state.loraArrays = [:]
+        state.loraKey = ""          // forces the LoRA files to be read again next image
+        Memory.clearCache()
+    }
+
+    /// Memory cache limit while SDXL runs: small, so freed buffers go back to iOS.
+    static let xlCacheLimit: Int = 32 * 1024 * 1024
+    /// The normal cache limit (same as MLXEngine.configureMemory).
+    static let normalCacheLimit: Int = 256 * 1024 * 1024
+
+    /// Decode tile (in latents: 64 = 512 px, 32 = 256 px, 16 = 128 px) from the memory
+    /// the app has right now: 256 px tiles under about 2.5 GB free, 512 px otherwise,
+    /// 128 px only when memory is very low.
     static func xlDecodeTile(available: Double) -> Int? {
-        for t in [64, 32, 16] {
-            let px = Double(t * 8 * t * 8)
-            if available <= 0 || available > px * 128 * 4 * 6 + 0.25e9 { return t }
-        }
+        if available <= 0 { return 32 }            // unknown (simulator): play safe
+        if available >= 2.5e9 { return 64 }
+        if available >= 0.9e9 { return 32 }
+        if available >= 0.45e9 { return 16 }
         return nil
     }
 
@@ -394,6 +412,9 @@ extension MLXEngine {
             continuation.yield(.notice("Hi-res fix is off for SDXL: it already makes high-resolution images."))
         }
         Memory.peakMemory = 0   // measure this image only
+        // Small MLX cache while SDXL runs so freed memory really goes back to iOS.
+        Memory.cacheLimit = MLXEngine.xlCacheLimit
+        defer { Memory.cacheLimit = MLXEngine.normalCacheLimit }
         let keep = request.keepModelLoaded
         func free() -> String { MLXEngine.gigabytes(Double(os_proc_available_memory())) }
 
@@ -487,16 +508,13 @@ extension MLXEngine {
             eval(latents)
             PendingDecode.note("after sampling: \(free()) free")
 
-            // 5) Before decoding: free the UNet (the sampling references are gone now)
-            //    unless it's kept AND there's room for both, then clear MLX's cache.
-            let decodeNeed = Double(64 * 8 * 64 * 8) * 128 * 4 * 6 + 0.25e9 + 0.2e9
-            let freeNow = Double(os_proc_available_memory())
-            if !keep || (freeNow > 0 && freeNow < decodeNeed) {
-                state.unet = nil
-            }
-            Memory.clearCache()
-            PendingDecode.note("after freeing\(state.unet == nil ? " the UNet" : " (UNet kept)"): \(free()) free")
+            // 5) Before decoding: ALWAYS unload the UNet, its LoRA paths and the LoRA
+            //    files (even with "Keep model in memory" on). The text encoders were
+            //    already freed after encoding. They're reloaded for the next image.
+            //    Keeping the UNet during decode got the app killed by iOS on 8 GB phones.
             PendingDecode.saveLatents(latents)
+            MLXEngine.unloadXLForDecode(state)
+            PendingDecode.note("after full unload: \(free()) free")
 
             // 6) Decode: tiny decoder ("Fast decode"), or the VAE decoder in tiles sized
             //    from free memory, fp16 with fp32 only for stages that would overflow.
@@ -547,8 +565,7 @@ extension MLXEngine {
                                                       continuation: continuation, showPreviews: false)
                     else { PendingDecode.clear(); return }
                     eval(latents3)
-                    if !keep { state.unet = nil }
-                    Memory.clearCache()
+                    MLXEngine.unloadXLForDecode(state)
                     var seamed: CGImage? = nil
                     try autoreleasepool {
                         let decoder = try MLXEngine.loadXLVAEDecoder(state)
@@ -560,7 +577,8 @@ extension MLXEngine {
                     }
                 }
             }
-            if !keep { state.unet = nil }
+            // The UNet is already unloaded here; with "Keep model in memory" on it's
+            // reloaded at the start of the next image's sampling (a few seconds).
             Memory.clearCache()
             continuation.yield(.memory(peakBytes: Int64(Memory.peakMemory)))
             continuation.yield(.finished(image))

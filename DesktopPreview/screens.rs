@@ -577,11 +577,32 @@ impl LuminaPreview {
         Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
             ui.label(RichText::new("   BASE MODELS").color(DIM).size(12.0));
             ui.add_space(6.0);
+            card_frame(false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("SDXL import size").size(14.0).color(WHITE));
+                    ui.label(RichText::new("(i)").color(DIM).size(14.0));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        pill(ui, "Balanced (8-bit)", None);
+                    });
+                });
+            });
+            ui.add_space(8.0);
+            card_frame(false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 4.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Preview").size(15.0).strong().color(WHITE));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| radio(ui, false));
+                });
+                ui.label(RichText::new("Test images, no model needed").size(11.0).color(DIM));
+            });
+            ui.add_space(8.0);
             let mlx = Some(Color32::from_rgb(140, 115, 255));
             let coreml = Some(Color32::from_rgb(51, 191, 242));
             let samples: [(&str, Vec<(&str, Option<Color32>)>, &str, bool); 3] = [
                 ("Realistic Vision XL", vec![("MLX Swift", mlx), ("SDXL", None), ("8-bit", None), ("4.18 GB", None)], "3/7 LoRAs · ~1024×1024 · 1–3 min", true),
-                ("Dreamy Anime v5", vec![("MLX Swift", mlx), ("SD 1.5", None), ("2.13 GB", None)], "7/7 LoRAs · ~512×512 · any size ×64", false),
+                ("epiCRealism naturalSin VAE fix pruned fp16 final edition", vec![("MLX Swift", mlx), ("SD 1.5", None), ("2.13 GB", None)], "4/7 LoRAs · any size", false),
                 ("SD 1.5 Palettized", vec![("Core ML", coreml), ("SD 1.5", None), ("1.02 GB", None)], "0/7 LoRAs · 512×512 only", false),
             ];
             for (title, badges, summary, sel) in samples.iter() {
@@ -591,9 +612,17 @@ impl LuminaPreview {
                 ui.add_space(8.0);
             }
             ui.add_space(8.0);
-            section(ui, "LORAS", |ui| {
-                ui.label(RichText::new("No LoRAs yet. Import an SD 1.5 LoRA (.safetensors).").color(DIM).size(12.5));
+            ui.label(RichText::new("   LORAS").color(DIM).size(12.0));
+            ui.add_space(6.0);
+            lora_card(ui, "Hyper-SDXL 8 steps", true, true, "SDXL LoRA", "787 MB", 1.0);
+            ui.add_space(8.0);
+            lora_card(ui, "Film grain style", false, false, "SDXL LoRA", "228 MB", 1.0);
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new("›  Not compatible with this model (2)").size(13.0).color(DIM));
             });
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 ui.label(
@@ -1095,17 +1124,13 @@ fn model_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 7.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(15.0).strong().color(WHITE));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(21.0), Sense::hover());
-                    if selected {
-                        ui.painter().circle_filled(r.center(), 10.0, WHITE);
-                        ui.painter().text(r.center(), Align2::CENTER_CENTER, "✔", FontId::proportional(11.0), Color32::BLACK);
-                    } else {
-                        ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.5, Color32::from_gray(70)));
-                    }
+            ui.horizontal_top(|ui| {
+                let w = ui.available_width() - 30.0;
+                ui.allocate_ui(Vec2::new(w, 0.0), |ui| {
+                    ui.set_max_width(w);
+                    ui.add(egui::Label::new(RichText::new(title).size(15.0).strong().color(WHITE)).wrap());
                 });
+                ui.with_layout(Layout::right_to_left(Align::Min), |ui| radio(ui, selected));
             });
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
@@ -1143,4 +1168,88 @@ fn model_card(
             });
         });
     clicked
+}
+
+fn card_frame(selected: bool) -> Frame {
+    let border = if selected { Color32::from_gray(105) } else { Color32::from_gray(48) };
+    let fill = if selected { Color32::from_gray(18) } else { Color32::from_gray(9) };
+    Frame::new()
+        .fill(fill)
+        .stroke(Stroke::new(1.0, border))
+        .corner_radius(14)
+        .inner_margin(Margin::symmetric(12, 9))
+}
+
+fn pill(ui: &mut egui::Ui, text: &str, color: Option<Color32>) {
+    let fg = color.unwrap_or(DIM);
+    let bg = match color {
+        Some(c) => Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 40),
+        None => Color32::from_gray(38),
+    };
+    Frame::new()
+        .fill(bg)
+        .corner_radius(10)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(text).size(11.0).strong().color(fg));
+        });
+}
+
+fn radio(ui: &mut egui::Ui, selected: bool) {
+    let (r, _) = ui.allocate_exact_size(Vec2::splat(21.0), Sense::hover());
+    if selected {
+        ui.painter().circle_filled(r.center(), 10.0, WHITE);
+        ui.painter().text(r.center(), Align2::CENTER_CENTER, "✔", FontId::proportional(11.0), Color32::BLACK);
+    } else {
+        ui.painter().circle_stroke(r.center(), 9.5, Stroke::new(1.5, Color32::from_gray(70)));
+    }
+}
+
+fn switch(ui: &mut egui::Ui, on: bool) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(44.0, 26.0), Sense::hover());
+    let bg = if on { Color32::from_rgb(140, 115, 255) } else { Color32::from_gray(60) };
+    ui.painter().rect_filled(r, 13.0, bg);
+    let x = if on { r.max.x - 13.0 } else { r.min.x + 13.0 };
+    ui.painter().circle_filled(Pos2::new(x, r.center().y), 11.0, WHITE);
+}
+
+/// Compact LoRA card: name + "..." + switch, pills; when on, weight and fast-settings pill.
+fn lora_card(ui: &mut egui::Ui, name: &str, on: bool, speed: bool, family: &str, size: &str, weight: f32) {
+    card_frame(on).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.spacing_mut().item_spacing = Vec2::new(6.0, 7.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(name).size(15.0).strong().color(WHITE));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                switch(ui, on);
+                ui.label(RichText::new("•••").size(12.0).color(DIM));
+            });
+        });
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+            pill(ui, "Works", Some(Color32::from_rgb(77, 217, 115)));
+            if speed {
+                pill(ui, "⚡ Speed", Some(Color32::from_rgb(255, 210, 77)));
+            }
+            pill(ui, family, None);
+            pill(ui, size, None);
+        });
+        if on {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Weight").size(12.0).strong().color(WHITE));
+                let w = ui.available_width() - 50.0;
+                let (r, _) = ui.allocate_exact_size(Vec2::new(w, 20.0), Sense::hover());
+                let t = (weight + 1.0) / 3.0;
+                let y = r.center().y;
+                ui.painter().line_segment([Pos2::new(r.min.x, y), Pos2::new(r.max.x, y)], Stroke::new(4.0, Color32::from_gray(60)));
+                let kx = r.min.x + r.width() * t;
+                ui.painter().line_segment([Pos2::new(r.min.x, y), Pos2::new(kx, y)], Stroke::new(4.0, Color32::from_rgb(140, 115, 255)));
+                ui.painter().circle_filled(Pos2::new(kx, y), 10.0, WHITE);
+                ui.label(RichText::new(format!("{weight:.2}")).size(12.0).color(WHITE));
+            });
+            if speed {
+                pill(ui, "⚡ Fast settings · 8 steps · CFG 1", Some(Color32::from_rgb(255, 210, 77)));
+            }
+        }
+    });
 }
