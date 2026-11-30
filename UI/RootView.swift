@@ -51,6 +51,11 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .top) { toastOverlay }
+        .overlay(alignment: .top) {
+            UpscaleStatusPill()
+                .padding(.top, 112)
+                .animation(appSpring, value: generator.upscaleStatus == nil)
+        }
         .animation(appSpring, value: app.tab)
     }
 

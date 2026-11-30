@@ -1,5 +1,6 @@
 import Foundation
 import ZIPFoundation
+import MLX
 
 /// Copies picked files into Application Support and decides what they are.
 /// All functions here are plain (non-UI) code and run on a background thread.
@@ -8,6 +9,7 @@ enum ModelImporter {
     enum Outcome {
         case model(ImportedModel)
         case lora(ImportedLoRA)
+        case upscaler(ImportedUpscaler)
         case rejected(fileName: String, reason: String)
         case info(String)
     }
@@ -50,7 +52,10 @@ enum ModelImporter {
                 return [importCoreMLFolder(folder, name: source.deletingPathExtension().lastPathComponent)]
             }
             return [.rejected(fileName: fileName, reason: "This is only one part of a Core ML model. Please import the whole folder (or .zip) that contains TextEncoder.mlmodelc, Unet.mlmodelc, VAEDecoder.mlmodelc, vocab.json and merges.txt.")]
-        case "ckpt", "pt", "pth", "bin":
+        case "pth", "pt":
+            // Only ESRGAN / Real-ESRGAN upscalers are read from .pth (safely, no code runs).
+            return [importPthUpscaler(at: source, progress: progress)]
+        case "ckpt", "bin":
             return [.rejected(fileName: fileName, reason: "Old .\(ext) files can contain unsafe code and aren't supported. Please download the .safetensors version instead.")]
         case "gguf":
             return [.rejected(fileName: fileName, reason: "GGUF files aren't supported (they're used for Flux, Qwen and video models). Please use an SD 1.5 or SDXL .safetensors file.")]
@@ -69,6 +74,15 @@ enum ModelImporter {
 
     static func importSafetensors(at source: URL, move: Bool, progress: ProgressHandler? = nil) -> Outcome {
         let fileName = source.lastPathComponent
+        // Upscalers (ESRGAN / Real-ESRGAN) first: their names never look like SD.
+        switch UpscalerDetect.detect(shapes: SafetensorsInspector.shapes(url: source)) {
+        case .upscaler(let info):
+            return importSafetensorsUpscaler(at: source, info: info, progress: progress)
+        case .unsupportedUpscaler(let reason):
+            return .rejected(fileName: fileName, reason: reason)
+        case .notUpscaler:
+            break
+        }
         let result = SafetensorsInspector.inspect(url: source)
         let name = source.deletingPathExtension().lastPathComponent
         let size = AppPaths.sizeOfItem(at: source)
@@ -132,6 +146,60 @@ enum ModelImporter {
             model.sha256 = fingerprint
             return .model(model)
         }
+    }
+
+    // MARK: Upscalers
+
+    static func importSafetensorsUpscaler(at source: URL, info: UpscalerInfo, progress: ProgressHandler?) -> Outcome {
+        let fileName = source.lastPathComponent
+        let name = source.deletingPathExtension().lastPathComponent
+        progress?(0.3, "Preparing the upscaler…")
+        let dest = uniqueURL(in: AppPaths.upscalersFolder, fileName: name + ".safetensors")
+        do {
+            let arrays = try loadArrays(url: source)
+            try UpscalerConverter.convert(arrays: arrays, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            return .rejected(fileName: fileName, reason: "The upscaler couldn't be read: \(error.localizedDescription)")
+        }
+        return .upscaler(makeUpscaler(name: name, dest: dest, info: info))
+    }
+
+    static func importPthUpscaler(at source: URL, progress: ProgressHandler?) -> Outcome {
+        let fileName = source.lastPathComponent
+        let name = source.deletingPathExtension().lastPathComponent
+        progress?(0.2, "Reading the .pth file (no code is run)…")
+        let raw: [String: RawTensor]
+        do {
+            raw = try PyTorchReader.readStateDict(url: source)
+        } catch {
+            return .rejected(fileName: fileName, reason: error.localizedDescription + " Only ESRGAN / Real-ESRGAN upscalers can be imported as .pth; Stable Diffusion models must be .safetensors.")
+        }
+        var shapes: [String: [Int]] = [:]
+        for (k, t) in raw { shapes[k] = t.shape }
+        let info: UpscalerInfo
+        switch UpscalerDetect.detect(shapes: shapes) {
+        case .upscaler(let found):
+            info = found
+        case .unsupportedUpscaler(let reason):
+            return .rejected(fileName: fileName, reason: reason)
+        case .notUpscaler:
+            return .rejected(fileName: fileName, reason: "This .pth file isn't an ESRGAN / Real-ESRGAN upscaler. Stable Diffusion models and LoRAs must be .safetensors files.")
+        }
+        progress?(0.6, "Preparing the upscaler…")
+        let dest = uniqueURL(in: AppPaths.upscalersFolder, fileName: name + ".safetensors")
+        do {
+            try UpscalerConverter.convert(raw: raw, to: dest)
+        } catch {
+            try? FileManager.default.removeItem(at: dest)
+            return .rejected(fileName: fileName, reason: "The upscaler couldn't be saved: \(error.localizedDescription)")
+        }
+        return .upscaler(makeUpscaler(name: name, dest: dest, info: info))
+    }
+
+    static func makeUpscaler(name: String, dest: URL, info: UpscalerInfo) -> ImportedUpscaler {
+        return ImportedUpscaler(id: UUID(), name: name, relativePath: dest.lastPathComponent,
+                                sizeBytes: AppPaths.sizeOfItem(at: dest), importedAt: Date(), info: info)
     }
 
     /// Copies a LoRA in and stores what we know about it: family, how many of its layers
@@ -293,14 +361,18 @@ enum ModelImporter {
         let fm = FileManager.default
         var found: [URL] = []
         if let enumerator = fm.enumerator(at: scratch, includingPropertiesForKeys: nil) {
-            for case let url as URL in enumerator where url.pathExtension.lowercased() == "safetensors" {
+            for case let url as URL in enumerator where ["safetensors", "pth"].contains(url.pathExtension.lowercased()) {
                 if !url.path.contains("__MACOSX") { found.append(url) }
             }
         }
         if found.isEmpty {
             return [.rejected(fileName: fileName, reason: "No model was found inside this zip.")]
         }
-        return found.map { importSafetensors(at: $0, move: true, progress: progress) }
+        return found.map { (url: URL) -> Outcome in
+            url.pathExtension.lowercased() == "pth"
+                ? importPthUpscaler(at: url, progress: progress)
+                : importSafetensors(at: url, move: true, progress: progress)
+        }
     }
 
     /// The zip's root itself holds the .mlmodelc items: move them into a new folder.

@@ -324,6 +324,28 @@ then runs a second pass at about 50 % strength with its own steps (e.g. 512×768
 low. It takes roughly twice as long. The bigger side is capped at 1024 px; memory is
 freed first, and if there still isn't enough it uses 1.25× or skips the pass with a note.
 
+### Upscaler (make an image 2x or 4x bigger)
+
+1. Download an ESRGAN / Real-ESRGAN upscaler, for example **RealESRGAN_x4plus.pth**
+   (photos) or **RealESRGAN_x4plus_anime_6B.pth** (anime), from the Real-ESRGAN
+   GitHub releases page or Hugging Face. `.pth` and `.safetensors` both work.
+2. Models › **Import File** › pick it. The app checks that it is an upscaler (RRDBNet)
+   and reads its scale (2x / 4x) and type (Standard 23 blocks or Anime 6B). It appears
+   under **Upscalers**; tap a card to choose which one is used.
+   (.pth files are read safely: no code inside them is ever run.)
+3. Open an image (or long-press it in the feed or Gallery) › **Upscale** › 2x or 4x.
+   A pill shows "Upscaling 4x · tile 3 of 12" with a Stop button. If an image is being
+   made, the upscale waits for it.
+4. The result is saved as a **new** image (the original stays). Its Info says
+   "Upscaled 4x with …" and keeps the original prompt.
+
+Notes: any loaded Stable Diffusion model is unloaded first so memory stays free. The
+image is processed in overlapping tiles (96–256 px, chosen from free memory) and blended,
+so there are no seams. The longest side is capped at 4096 px (you get a note if that
+happened). A 4x model used for 2x runs at 4x and is then scaled down with high quality.
+"Compact" upscalers (realesr-general, animevideo) and other types (SwinIR, DAT) aren't
+supported. Expect roughly 20 s–2 min per image, depending on size and phone.
+
 ### Extend picture (outpainting, MLX models)
 
 1. Attach a photo (Edit Picture) and tap **Extend**.

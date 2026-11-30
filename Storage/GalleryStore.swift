@@ -50,6 +50,12 @@ struct ImageMetadata: Codable, Hashable {
     var peakMemoryBytes: Int64? = nil
     /// Final image decoded with the tiny decoder ("Fast decode").
     var fastDecode: Bool? = nil
+    /// Upscaled copy: the upscaler's name, the factor asked for, and the original size.
+    var upscaledWith: String? = nil
+    var upscaleFactor: Int? = nil
+    var upscaledFrom: String? = nil
+    /// e.g. "Capped at 4096 px".
+    var upscaleNote: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

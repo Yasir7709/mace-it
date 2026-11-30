@@ -60,6 +60,7 @@ struct ModelsView: View {
         List {
             modelsSection
             lorasSection
+            UpscalersSection()
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)

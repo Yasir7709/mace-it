@@ -629,6 +629,31 @@ impl LuminaPreview {
                     RichText::new("LoRAs work with MLX models only. Swipe left on a card to delete it.").color(DIM).size(11.0),
                 );
             });
+            ui.add_space(14.0);
+            ui.label(RichText::new("   UPSCALERS").color(DIM).size(12.0));
+            ui.add_space(6.0);
+            card_frame(true).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 7.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("RealESRGAN_x4plus").size(15.0).strong().color(WHITE));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| radio(ui, true));
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                    pill(ui, "Upscaler", Some(Color32::from_rgb(89, 217, 191)));
+                    pill(ui, "4x", None);
+                    pill(ui, "Standard", None);
+                    pill(ui, "33.5 MB", None);
+                });
+            });
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(12.0);
+                ui.label(
+                    RichText::new("ESRGAN / Real-ESRGAN models. Long-press an image and choose Upscale.").color(DIM).size(11.0),
+                );
+            });
         });
     }
 

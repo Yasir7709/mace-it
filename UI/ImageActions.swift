@@ -77,6 +77,7 @@ struct ImageContextMenuItems: View {
         Button { ImageActions.copyPrompt(item, app: app) } label: { Label("Copy prompt", systemImage: "doc.on.doc") }
         Button { ImageActions.useForEdit(item, app: app) } label: { Label("Use for Edit", systemImage: "wand.and.rays") }
         Button { ImageActions.extend(item, app: app) } label: { Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right") }
+        UpscaleMenu(item: item)
         Button { ImageActions.showInGallery(app: app) } label: { Label("Show in Gallery", systemImage: "photo.on.rectangle") }
         Divider()
         Button(role: .destructive) { app.pendingDelete = item } label: { Label("Delete", systemImage: "trash") }

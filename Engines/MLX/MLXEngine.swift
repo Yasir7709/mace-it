@@ -750,3 +750,16 @@ enum MLXEngineError: LocalizedError {
         return MLXEngineError.friendly("The MLX engine failed: \(text)")
     }
 }
+
+extension MLXEngine {
+    /// Unloads every model part (UNet, VAE, text encoders, LoRAs) on the engine's own
+    /// queue and returns only when that has finished (used before upscaling).
+    func unloadAndWait() async {
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            queue.async {
+                self.unloadOnQueue()
+                cont.resume()
+            }
+        }
+    }
+}

@@ -6,9 +6,12 @@ struct ImageViewer: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var gallery: GalleryStore
     @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var generator: GenerationController
     @Environment(\.dismiss) private var dismiss
 
     @State private var selection: String
+    @State private var showUpscale = false
     @State private var showMetadata = false
     @State private var confirmDelete = false
     @State private var chromeVisible = true
@@ -58,6 +61,13 @@ struct ImageViewer: View {
                     .appSheetStyle(detents: [.medium, .large])
             }
         }
+        .confirmationDialog("Upscale", isPresented: $showUpscale, titleVisibility: .visible) {
+            Button("2x") { upscaleCurrent(2) }
+            Button("4x") { upscaleCurrent(4) }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text(upscaleMessage)
+        }
         .confirmationDialog("Delete this image?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { deleteCurrent() }
             Button("Cancel", role: .cancel) {}
@@ -67,6 +77,11 @@ struct ImageViewer: View {
                 ToastView(text: toast).padding(.top, 60)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
+        }
+        .overlay(alignment: .top) {
+            UpscaleStatusPill()
+                .padding(.top, 64)
+                .animation(appSpring, value: generator.upscaleStatus == nil)
         }
         .onChange(of: gallery.items.count) { _, newCount in
             if newCount == 0 { dismiss() }
@@ -149,6 +164,7 @@ struct ImageViewer: View {
                 .buttonStyle(BarButtonStyle())
                 barButton("Remix", "arrow.triangle.2.circlepath") { remix(item) }
                 barButton("Edit", "wand.and.rays") { edit(item) }
+                barButton("Upscale", "arrow.up.left.and.arrow.down.right.magnifyingglass") { upscaleTapped() }
                 barButton("Info", "info.circle") { showMetadata = true }
             }
             .padding(.vertical, 6)
@@ -268,6 +284,24 @@ struct ImageViewer: View {
             dismiss()
             app.focusRequest += 1
         }
+    }
+
+    private var upscaleMessage: String {
+        let name: String = models.activeUpscaler?.displayName ?? ""
+        return "Saved as a new image with \(name). The longest side is at most \(UpscaleRunner.maxSide) px."
+    }
+
+    private func upscaleTapped() {
+        if models.activeUpscaler == nil {
+            app.showToast(UpscaleActions.noUpscalerNote)
+        } else {
+            showUpscale = true
+        }
+    }
+
+    private func upscaleCurrent(_ factor: Int) {
+        guard let item = current else { return }
+        UpscaleActions.start(item, factor: factor, models: models, generator: generator, gallery: gallery, app: app)
     }
 
     private func deleteCurrent() {
@@ -440,12 +474,29 @@ struct MetadataSheet: View {
         VStack(spacing: 0) {
             SheetHeader(title: "Info") { dismiss() }
             List {
+                upscaleSection
                 promptSection
                 settingsSection
                 speedSection
                 lorasSection
             }
             .scrollContentBackground(.hidden)
+        }
+    }
+
+    /// "Upscaled 4x with RealESRGAN_x4plus", shown first for upscaled copies.
+    @ViewBuilder
+    private var upscaleSection: some View {
+        if let name = m.upscaledWith {
+            Section("Upscale") {
+                Label("Upscaled \(m.upscaleFactor ?? 0)x with \(name)", systemImage: "arrow.up.left.and.arrow.down.right.magnifyingglass")
+                if let from = m.upscaledFrom {
+                    LabeledContent("Original size", value: from)
+                }
+                if let note = m.upscaleNote {
+                    LabeledContent("Note", value: note)
+                }
+            }
         }
     }
 

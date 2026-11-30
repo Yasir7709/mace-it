@@ -83,6 +83,11 @@ final class GenerationController: ObservableObject {
     @Published private(set) var queuePaused = false
     static let maxQueue = 10
     private weak var queueGallery: GalleryStore?
+    /// "Upscale" requests waiting for the current image to finish.
+    @Published fileprivate(set) var pendingUpscales: [UpscaleRequest] = []
+    /// Progress of the running upscale (nil when none runs).
+    @Published var upscaleStatus: UpscaleStatus?
+    fileprivate var upscaleCancel: UpscaleCancel?
 
     /// Send: starts right away when nothing is running, otherwise waits in the queue.
     /// Returns false when the queue is full.
@@ -116,6 +121,10 @@ final class GenerationController: ObservableObject {
 
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
     func startNextIfIdle() {
+        if !isGenerating && !queuePaused && !pendingUpscales.isEmpty {
+            runUpscale(pendingUpscales.removeFirst())
+            return
+        }
         while !isGenerating && !queuePaused && !queue.isEmpty {
             let next = queue.removeFirst()
             run(next)
@@ -143,6 +152,7 @@ final class GenerationController: ObservableObject {
 
     /// Stops the current image and empties the queue.
     func stopAll() {
+        pendingUpscales.removeAll()
         clearQueue()
         stop()
     }
@@ -289,6 +299,7 @@ final class GenerationController: ObservableObject {
     }
 
     func stop() {
+        upscaleCancel?.cancel()
         engine?.cancel()
         runTask?.cancel()
         statusText = "Stopping…"
@@ -785,4 +796,129 @@ enum ModelLoadState: Equatable {
     case loading(String)
     case ready
     case failed(String)
+}
+
+// MARK: - Upscaling
+
+/// One "Upscale" request (waits in line while an image is being made).
+struct UpscaleRequest: Identifiable {
+    let id = UUID()
+    let item: GalleryItem
+    let factor: Int
+    let upscaler: ImportedUpscaler
+}
+
+/// Shown in the floating upscale pill: "Upscaling 4x · tile 3 of 12".
+struct UpscaleStatus: Equatable {
+    var factor: Int
+    var modelName: String
+    var done: Int
+    var total: Int
+}
+
+extension GenerationController {
+    /// Starts now, or after the current image when one is being made.
+    func upscale(_ item: GalleryItem, factor: Int, upscaler: ImportedUpscaler?, gallery: GalleryStore) {
+        guard let upscaler = upscaler else {
+            notice = "Import an upscaler model (e.g. RealESRGAN_x4plus) from the Models screen."
+            return
+        }
+        queueGallery = gallery
+        let request = UpscaleRequest(item: item, factor: factor, upscaler: upscaler)
+        if isGenerating || queuePaused {
+            pendingUpscales.append(request)
+            notice = "Upscale \(factor)x will start after the current image."
+            return
+        }
+        runUpscale(request)
+    }
+
+    func runUpscale(_ request: UpscaleRequest) {
+        guard let gallery = queueGallery else { return }
+        guard let source = UIImage(contentsOfFile: request.item.imageURL.path)?.cgImage else {
+            errorMessage = "Couldn't open the image to upscale."
+            DispatchQueue.main.async { [weak self] in self?.startNextIfIdle() }
+            return
+        }
+        isGenerating = true
+        statusText = "Upscaling…"
+        let cancel = UpscaleCancel()
+        upscaleCancel = cancel
+        upscaleStatus = UpscaleStatus(factor: request.factor, modelName: request.upscaler.displayName, done: 0, total: 0)
+        runTask = Task { [weak self] in
+            guard let self = self else { return }
+            await self.freeModelsForUpscale()
+            let started = Date()
+            let controller: GenerationController = self
+            do {
+                let outcome = try await UpscaleRunner.run(
+                    image: source, modelURL: request.upscaler.url, info: request.upscaler.info,
+                    factor: request.factor, cancel: cancel,
+                    progress: { (done: Int, total: Int) in
+                        DispatchQueue.main.async {
+                            controller.upscaleStatus?.done = done
+                            controller.upscaleStatus?.total = total
+                        }
+                    })
+                let metadata = GenerationController.upscaledMetadata(request, image: outcome.image,
+                                                                     capped: outcome.capped, seconds: Date().timeIntervalSince(started))
+                _ = try await gallery.add(image: outcome.image, metadata: metadata, original: nil)
+                Haptics.success()
+                self.notice = outcome.capped
+                    ? "Upscaled and saved as a new image (capped at \(UpscaleRunner.maxSide) px: \(outcome.image.width)×\(outcome.image.height))."
+                    : "Upscaled \(request.factor)x and saved as a new image (\(outcome.image.width)×\(outcome.image.height))."
+            } catch is CancellationError {
+                self.notice = "Upscale stopped."
+            } catch {
+                self.errorMessage = "Upscale failed: \(error.localizedDescription)"
+            }
+            self.finishUpscale()
+        }
+    }
+
+    /// No SD model may be in memory while upscaling: unload the engine completely first.
+    private func freeModelsForUpscale() async {
+        preloadTask?.cancel()
+        preloadTask = nil
+        if let mlx = engine as? MLXEngine {
+            await mlx.unloadAndWait()
+        } else {
+            engine?.unload()
+        }
+        engine = nil
+        engineKind = nil
+        loadedModelPath = nil
+        preloadedKey = nil
+        modelState = .idle
+    }
+
+    private func finishUpscale() {
+        upscaleStatus = nil
+        upscaleCancel = nil
+        isGenerating = false
+        statusText = ""
+        runTask = nil
+        DispatchQueue.main.async { [weak self] in self?.startNextIfIdle() }
+    }
+
+    func stopUpscale() {
+        upscaleCancel?.cancel()
+        statusText = "Stopping…"
+    }
+
+    static func upscaledMetadata(_ request: UpscaleRequest, image: CGImage, capped: Bool, seconds: Double) -> ImageMetadata {
+        var m = request.item.metadata
+        let original = "\(m.width)×\(m.height)"
+        m.width = image.width
+        m.height = image.height
+        m.createdAt = Date()
+        m.durationSeconds = seconds
+        m.upscaledWith = request.upscaler.displayName
+        m.upscaleFactor = request.factor
+        m.upscaledFrom = original
+        m.upscaleNote = capped ? "Capped at \(UpscaleRunner.maxSide) px" : nil
+        m.safeHidden = nil
+        m.appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        return m
+    }
 }

@@ -24,6 +24,13 @@ enum AppPaths {
         return url
     }
 
+    /// ESRGAN / Real-ESRGAN upscalers (converted to the app's format at import).
+    static var upscalersFolder: URL {
+        let url = applicationSupport.appendingPathComponent("Upscalers", isDirectory: true)
+        ensureDirectory(url)
+        return url
+    }
+
     /// Documents (visible in the Files app). Generated images + JSON sidecars live here.
     static var documents: URL {
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first

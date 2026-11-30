@@ -138,11 +138,33 @@ struct ImportedLoRA: Codable, Identifiable, Hashable {
     var url: URL { AppPaths.lorasFolder.appendingPathComponent(relativePath) }
 }
 
+/// An ESRGAN / Real-ESRGAN (RRDBNet) upscaler the user imported.
+struct ImportedUpscaler: Codable, Identifiable, Hashable {
+    var id: UUID
+    var name: String
+    /// The converted .safetensors inside the Upscalers folder.
+    var relativePath: String
+    var sizeBytes: Int64
+    var importedAt: Date
+    var info: UpscalerInfo
+    var customName: String? = nil
+
+    var displayName: String {
+        if let c = customName?.trimmingCharacters(in: .whitespacesAndNewlines), !c.isEmpty { return c }
+        return name
+    }
+
+    var url: URL { AppPaths.upscalersFolder.appendingPathComponent(relativePath) }
+}
+
 /// What the library file stores.
 struct LibraryFile: Codable {
     var models: [ImportedModel] = []
     var loras: [ImportedLoRA] = []
     var selectedModelID: UUID?
+    /// Optional so library files from before upscalers still load.
+    var upscalers: [ImportedUpscaler]? = nil
+    var selectedUpscalerID: UUID? = nil
 }
 
 /// The list of models and LoRAs, saved as Application Support/library.json.
@@ -150,6 +172,11 @@ struct LibraryFile: Codable {
 final class ModelStore: ObservableObject {
     @Published private(set) var models: [ImportedModel] = []
     @Published private(set) var loras: [ImportedLoRA] = []
+    @Published private(set) var upscalers: [ImportedUpscaler] = []
+    /// The upscaler used by "Upscale" (nil = the first one).
+    @Published var selectedUpscalerID: UUID? {
+        didSet { if oldValue != selectedUpscalerID { save() } }
+    }
     @Published var selectedModelID: UUID? {
         didSet {
             if oldValue != selectedModelID {
@@ -180,6 +207,8 @@ final class ModelStore: ObservableObject {
             // Drop entries whose files were removed outside the app.
             models = file.models.filter { FileManager.default.fileExists(atPath: $0.url.path) }
             loras = file.loras.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+            upscalers = (file.upscalers ?? []).filter { FileManager.default.fileExists(atPath: $0.url.path) }
+            selectedUpscalerID = file.selectedUpscalerID
             selectedModelID = file.selectedModelID
             if let sel = selectedModelID, !models.contains(where: { $0.id == sel }) {
                 selectedModelID = models.first?.id
@@ -368,7 +397,8 @@ final class ModelStore: ObservableObject {
     }
 
     func save() {
-        let file = LibraryFile(models: models, loras: loras, selectedModelID: selectedModelID)
+        let file = LibraryFile(models: models, loras: loras, selectedModelID: selectedModelID,
+                               upscalers: upscalers, selectedUpscalerID: selectedUpscalerID)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .iso8601
@@ -408,6 +438,32 @@ final class ModelStore: ObservableObject {
     func deleteLoRA(_ lora: ImportedLoRA) {
         try? FileManager.default.removeItem(at: lora.url)
         loras.removeAll { $0.id == lora.id }
+        save()
+    }
+
+    // MARK: Upscalers
+
+    /// The upscaler "Upscale" uses: the selected one, or the first imported.
+    var activeUpscaler: ImportedUpscaler? {
+        if let id = selectedUpscalerID, let u = upscalers.first(where: { $0.id == id }) { return u }
+        return upscalers.first
+    }
+
+    func selectUpscaler(_ upscaler: ImportedUpscaler) {
+        selectedUpscalerID = upscaler.id
+    }
+
+    func deleteUpscaler(_ upscaler: ImportedUpscaler) {
+        try? FileManager.default.removeItem(at: upscaler.url)
+        upscalers.removeAll { $0.id == upscaler.id }
+        if selectedUpscalerID == upscaler.id { selectedUpscalerID = upscalers.first?.id }
+        save()
+    }
+
+    func renameUpscaler(_ id: UUID, to newName: String) {
+        guard let index = upscalers.firstIndex(where: { $0.id == id }) else { return }
+        let trimmed = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        upscalers[index].customName = trimmed.isEmpty ? nil : String(trimmed.prefix(40))
         save()
     }
 
@@ -463,6 +519,10 @@ final class ModelStore: ObservableObject {
                         : "Added LoRA “\(lora.displayName)”, but it's made for \(fam.displayName), which this app can't run.")
                 case .rejected(let fileName, let reason):
                     messages.append("\(fileName): \(reason)")
+                case .upscaler(let up):
+                    upscalers.append(up)
+                    if selectedUpscalerID == nil { selectedUpscalerID = up.id }
+                    messages.append("Added upscaler “\(up.displayName)” (\(up.info.scale)x, \(up.info.variantLabel)). Use it from an image: Upscale.")
                 case .info(let text):
                     messages.append(text)
                 }
@@ -518,8 +578,9 @@ final class ModelStore: ObservableObject {
     func storageUsed() async -> Int64 {
         let modelsURL = AppPaths.modelsFolder
         let lorasURL = AppPaths.lorasFolder
+        let upscalersURL = AppPaths.upscalersFolder
         return await Task.detached(priority: .utility) { () -> Int64 in
-            return AppPaths.sizeOfItem(at: modelsURL) + AppPaths.sizeOfItem(at: lorasURL)
+            return AppPaths.sizeOfItem(at: modelsURL) + AppPaths.sizeOfItem(at: lorasURL) + AppPaths.sizeOfItem(at: upscalersURL)
         }.value
     }
 
