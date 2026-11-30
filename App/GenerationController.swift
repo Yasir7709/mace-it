@@ -88,6 +88,8 @@ final class GenerationController: ObservableObject {
     /// Progress of the running upscale (nil when none runs).
     @Published var upscaleStatus: UpscaleStatus?
     fileprivate var upscaleCancel: UpscaleCancel?
+    /// Set when an upscale was saved (new id each time).
+    @Published var lastUpscaled: UpscaleDone?
 
     /// Send: starts right away when nothing is running, otherwise waits in the queue.
     /// Returns false when the queue is full.
@@ -806,18 +808,45 @@ struct UpscaleRequest: Identifiable {
     let item: GalleryItem
     let factor: Int
     let upscaler: ImportedUpscaler
+
+    /// Final size (capped at 4096 px on the longest side).
+    var target: (width: Int, height: Int, capped: Bool) {
+        UpscaleRunner.targetSize(width: item.metadata.width, height: item.metadata.height, factor: factor)
+    }
 }
 
-/// Shown in the floating upscale pill: "Upscaling 4x · tile 3 of 12".
+/// The NEW image being made by an upscale (shown like a generating image).
 struct UpscaleStatus: Equatable {
+    let id: UUID
     var factor: Int
     var modelName: String
     var done: Int
     var total: Int
+    var width: Int
+    var height: Int
+    /// Blurred copy of the original that fills in sharp, tile by tile.
+    var preview: UIImage?
+    var startedAt: Date
+
+    var fraction: Double { total > 0 ? Double(done) / Double(total) : 0 }
+    var percent: Int { Int((fraction * 100).rounded()) }
+}
+
+/// Sent once when an upscale was saved (for the "Upscaled 4x · Saved — View" toast).
+struct UpscaleDone: Equatable {
+    let id: UUID
+    let item: GalleryItem
+    let factor: Int
+    /// The 4096 px limit made it smaller than asked.
+    var capped: Bool = false
+
+    var toastText: String {
+        capped ? "Upscaled \(factor)x · Saved (max 4096 px)" : "Upscaled \(factor)x · Saved"
+    }
 }
 
 extension GenerationController {
-    /// Starts now, or after the current image when one is being made.
+    /// Starts now, or waits in the queue when an image is being made.
     func upscale(_ item: GalleryItem, factor: Int, upscaler: ImportedUpscaler?, gallery: GalleryStore) {
         guard let upscaler = upscaler else {
             notice = UpscaleActions.noUpscalerNote
@@ -826,17 +855,21 @@ extension GenerationController {
         queueGallery = gallery
         let request = UpscaleRequest(item: item, factor: factor, upscaler: upscaler)
         if isGenerating || queuePaused {
-            pendingUpscales.append(request)
-            notice = "Upscale \(factor)x will start after the current image."
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { pendingUpscales.append(request) }
+            Haptics.light()
             return
         }
         runUpscale(request)
     }
 
+    func removePendingUpscale(_ id: UUID) {
+        withAnimation { pendingUpscales.removeAll { $0.id == id } }
+    }
+
     func runUpscale(_ request: UpscaleRequest) {
         guard let gallery = queueGallery else { return }
         guard let source = UIImage(contentsOfFile: request.item.imageURL.path)?.cgImage else {
-            errorMessage = "Couldn't open the image to upscale."
+            notice = "Couldn't open the image to upscale."
             DispatchQueue.main.async { [weak self] in self?.startNextIfIdle() }
             return
         }
@@ -844,7 +877,12 @@ extension GenerationController {
         statusText = "Upscaling…"
         let cancel = UpscaleCancel()
         upscaleCancel = cancel
-        upscaleStatus = UpscaleStatus(factor: request.factor, modelName: request.upscaler.displayName, done: 0, total: 0)
+        let target = request.target
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            upscaleStatus = UpscaleStatus(id: request.id, factor: request.factor, modelName: request.upscaler.displayName,
+                                          done: 0, total: 0, width: target.width, height: target.height,
+                                          preview: nil, startedAt: Date())
+        }
         runTask = Task { [weak self] in
             guard let self = self else { return }
             await self.freeModelsForUpscale()
@@ -854,23 +892,24 @@ extension GenerationController {
                 let outcome = try await UpscaleRunner.run(
                     image: source, modelURL: request.upscaler.url, info: request.upscaler.info,
                     factor: request.factor, cancel: cancel,
-                    progress: { (done: Int, total: Int) in
+                    progress: { (done: Int, total: Int, preview: CGImage?) in
+                        let picture: UIImage? = preview.map { (cg: CGImage) -> UIImage in UIImage(cgImage: cg) }
                         DispatchQueue.main.async {
+                            guard controller.upscaleStatus?.id == request.id else { return }
                             controller.upscaleStatus?.done = done
                             controller.upscaleStatus?.total = total
+                            if let p = picture { controller.upscaleStatus?.preview = p }
                         }
                     })
                 let metadata = GenerationController.upscaledMetadata(request, image: outcome.image,
                                                                      capped: outcome.capped, seconds: Date().timeIntervalSince(started))
-                _ = try await gallery.add(image: outcome.image, metadata: metadata, original: nil)
-                Haptics.success()
-                self.notice = outcome.capped
-                    ? "Upscaled and saved as a new image (capped at \(UpscaleRunner.maxSide) px: \(outcome.image.width)×\(outcome.image.height))."
-                    : "Upscaled \(request.factor)x and saved as a new image (\(outcome.image.width)×\(outcome.image.height))."
+                let saved = try await gallery.add(image: outcome.image, metadata: metadata, original: nil)
+                Haptics.light()
+                self.lastUpscaled = UpscaleDone(id: UUID(), item: saved, factor: request.factor, capped: outcome.capped)
             } catch is CancellationError {
-                self.notice = "Upscale stopped."
+                self.notice = "Upscale stopped. The original is unchanged."
             } catch {
-                self.errorMessage = "Upscale failed: \(error.localizedDescription)"
+                self.notice = "Upscale failed: \(error.localizedDescription)"
             }
             self.finishUpscale()
         }
@@ -893,9 +932,11 @@ extension GenerationController {
     }
 
     private func finishUpscale() {
-        upscaleStatus = nil
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            upscaleStatus = nil
+            isGenerating = false
+        }
         upscaleCancel = nil
-        isGenerating = false
         statusText = ""
         runTask = nil
         DispatchQueue.main.async { [weak self] in self?.startNextIfIdle() }

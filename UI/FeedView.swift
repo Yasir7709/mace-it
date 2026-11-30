@@ -7,36 +7,68 @@ struct FeedView: View {
     @EnvironmentObject private var gallery: GalleryStore
     @EnvironmentObject private var generator: GenerationController
 
+    // Split into pieces so Xcode 16.4 type-checks it quickly.
     var body: some View {
         ScrollView {
             VStack(spacing: 10) {
-                if generator.isGenerating {
-                    GeneratingSection()
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-                // Waiting jobs, in order (#2, #3, …).
-                ForEach(Array(generator.queue.enumerated()), id: \.element.id) { index, job in
-                    QueuedJobSection(job: job, position: index + 2, paused: generator.queuePaused)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
-
-                if gallery.items.isEmpty && !generator.isGenerating && generator.queue.isEmpty {
-                    EmptyFeedView()
-                        .padding(.top, 60)
-                } else {
-                    MasonryGrid(items: gallery.items) { item in
-                        app.viewerItem = item
-                    }
-                }
+                activeSections
+                waitingSections
+                feed
             }
             .padding(.horizontal, 10)
             .padding(.top, 6)
             .padding(.bottom, 260) // room for the floating composer
             .animation(appSpring, value: generator.isGenerating)
             .animation(appSpring, value: generator.queue.count)
+            .animation(appSpring, value: generator.upscaleStatus == nil)
+            .animation(appSpring, value: generator.pendingUpscales.count)
             .animation(appSpring, value: gallery.items.count)
         }
         .scrollDismissesKeyboard(.interactively)
+    }
+
+    /// The image being made, or the NEW image being upscaled.
+    @ViewBuilder
+    private var activeSections: some View {
+        // Only real generations (an upscale has no prompt or jobs: that left an
+        // empty grey bubble on the right before).
+        if generator.isGenerating && !generator.visibleJobs.isEmpty {
+            GeneratingSection()
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+        if let status = generator.upscaleStatus {
+            UpscaleFeedSection(status: status) { generator.stopUpscale() }
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    /// Waiting upscales and jobs, in order (#2, #3, …).
+    @ViewBuilder
+    private var waitingSections: some View {
+        ForEach(Array(generator.pendingUpscales.enumerated()), id: \.element.id) { (index: Int, request: UpscaleRequest) in
+            QueuedUpscaleSection(request: request, position: index + 2, paused: generator.queuePaused)
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+        ForEach(Array(generator.queue.enumerated()), id: \.element.id) { (index: Int, job: QueuedGeneration) in
+            QueuedJobSection(job: job, position: index + 2, paused: generator.queuePaused)
+                .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+
+    private var isEmpty: Bool {
+        gallery.items.isEmpty && !generator.isGenerating && generator.queue.isEmpty && generator.pendingUpscales.isEmpty
+    }
+
+    @ViewBuilder
+    private var feed: some View {
+        if isEmpty {
+            EmptyFeedView()
+                .padding(.top, 60)
+        } else {
+            MasonryGrid(items: gallery.items) { (item: GalleryItem) in
+                app.viewerItem = item
+            }
+        }
     }
 }
 

@@ -129,83 +129,20 @@ struct UpscaleMenu: View {
             Button {
                 app.showToast(UpscaleActions.noUpscalerNote)
             } label: {
-                Label("Upscale", systemImage: "arrow.up.left.and.arrow.down.right.magnifyingglass")
+                Label("Upscale", systemImage: "arrow.up.left.and.arrow.down.right")
             }
         } else {
             Menu {
                 Button("2x") { run(2) }
                 Button("4x") { run(4) }
             } label: {
-                Label("Upscale", systemImage: "arrow.up.left.and.arrow.down.right.magnifyingglass")
+                Label("Upscale", systemImage: "arrow.up.left.and.arrow.down.right")
             }
         }
     }
 
     private func run(_ factor: Int) {
         UpscaleActions.start(item, factor: factor, models: models, generator: generator, gallery: gallery, app: app)
-    }
-}
-
-// MARK: - Progress
-
-/// Floating pill while an upscale runs: "Upscaling 4x · tile 3 of 12" + Stop.
-struct UpscaleStatusPill: View {
-    @EnvironmentObject private var generator: GenerationController
-
-    var body: some View {
-        if let status = generator.upscaleStatus {
-            UpscaleStatusContent(status: status) { generator.stopUpscale() }
-                .transition(.move(edge: .top).combined(with: .opacity))
-        }
-    }
-}
-
-struct UpscaleStatusContent: View {
-    let status: UpscaleStatus
-    let onStop: () -> Void
-
-    private var detail: String {
-        if status.total == 0 { return "Preparing…" }
-        return "tile \(min(status.done + 1, status.total)) of \(status.total)"
-    }
-
-    private var fraction: Double {
-        status.total > 0 ? Double(status.done) / Double(status.total) : 0
-    }
-
-    var body: some View {
-        HStack(spacing: 10) {
-            ProgressView(value: fraction)
-                .progressViewStyle(.circular)
-                .tint(UpscalerCard.tint)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Upscaling \(status.factor)x · \(detail)")
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                Text(status.modelName)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Theme.textSecondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 6)
-            Button(action: onStop) {
-                Image(systemName: "stop.fill")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(Color.black)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.white))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Stop upscaling")
-        }
-        .foregroundStyle(Theme.textPrimary)
-        .padding(.leading, 14)
-        .padding(.trailing, 8)
-        .padding(.vertical, 8)
-        .frame(maxWidth: 360)
-        .background(.ultraThinMaterial, in: Capsule())
-        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
-        .padding(.horizontal, 16)
     }
 }
 

@@ -50,6 +50,9 @@ final class AppState: ObservableObject {
     @Published var showImageFileImporter: Bool = false
 
     @Published var toast: String?
+    /// Optional button on the toast (e.g. "View" after an upscale).
+    @Published var toastActionTitle: String?
+    var toastAction: (() -> Void)?
     /// Bumped to ask the composer to focus its text field.
     @Published var focusRequest: Int = 0
 
@@ -109,6 +112,8 @@ final class AppState: ObservableObject {
     }
 
     func showToast(_ text: String) {
+        toastActionTitle = nil
+        toastAction = nil
         withAnimation(.spring()) { toast = text }
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) { [weak self] in
             guard let self = self else { return }
@@ -116,5 +121,30 @@ final class AppState: ObservableObject {
                 withAnimation(.easeOut) { self.toast = nil }
             }
         }
+    }
+}
+
+extension AppState {
+    /// A toast with a button ("Upscaled 4x · Saved   View"); stays a little longer.
+    func showToast(_ text: String, actionTitle: String, action: @escaping () -> Void) {
+        toastActionTitle = actionTitle
+        toastAction = action
+        withAnimation(.spring()) { toast = text }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) { [weak self] in
+            guard let self = self else { return }
+            if self.toast == text {
+                withAnimation(.easeOut) { self.toast = nil }
+                self.toastActionTitle = nil
+                self.toastAction = nil
+            }
+        }
+    }
+
+    func runToastAction() {
+        let action = toastAction
+        withAnimation(.easeOut) { toast = nil }
+        toastActionTitle = nil
+        toastAction = nil
+        action?()
     }
 }

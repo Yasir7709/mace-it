@@ -335,11 +335,19 @@ freed first, and if there still isn't enough it uses 1.25× or skips the pass wi
    and reads its scale (2x / 4x) and type (Standard 23 blocks or Anime 6B). It appears
    under **Upscalers**; tap a card to choose which one is used.
    (.pth files are read safely: no code inside them is ever run.)
-3. Open an image (or long-press it in the feed or Gallery) › **Upscale** › 2x or 4x.
-   A pill shows "Upscaling 4x · tile 3 of 12" with a Stop button. If an image is being
-   made, the upscale waits for it.
-4. The result is saved as a **new** image (the original stays). Its Info says
-   "Upscaled 4x with …" and keeps the original prompt.
+3. Open an image and tap **Upscale** in the action bar: a small glass popover shows
+   **2x** and **4x** with the final size under each (capped sizes say "max"), plus a
+   Realistic / Anime chip when both are installed (your choice is remembered). Tap 2x
+   or 4x to start. (Or long-press an image in the feed or Gallery › Upscale.)
+4. The NEW image appears like a generating one: in the feed and Gallery a card that
+   starts blurred and fills in sharp tile by tile, with a 2x/4x badge, a progress ring
+   and a Stop button. In the viewer a small floating card (bottom-right) shows the same;
+   drag it to another corner, or fling it off the side to shrink it to a pill. The
+   original is never changed and you can keep zooming it. If an image is being made,
+   the upscale waits in the queue.
+5. When it is done: "Upscaled 4x · Saved" with a **View** button. The new image sits
+   next to the original in the Gallery; its Info says "Upscaled 4x with …" and keeps
+   the original prompt. Stopped or failed upscales leave nothing behind.
 
 Notes: any loaded Stable Diffusion model is unloaded first so memory stays free. The
 image is processed in overlapping tiles (96–256 px, chosen from free memory) and blended,

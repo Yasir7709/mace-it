@@ -12,6 +12,8 @@ struct ImageViewer: View {
 
     @State private var selection: String
     @State private var showUpscale = false
+    /// The upscale that just finished (the floating card shows "View" for a moment).
+    @State private var finishedUpscale: UpscaleDone?
     @State private var showMetadata = false
     @State private var confirmDelete = false
     @State private var chromeVisible = true
@@ -53,6 +55,8 @@ struct ImageViewer: View {
                 }
                 .transition(.opacity)
             }
+            floatingLayer
+            popoverLayer
         }
         .sheet(isPresented: $showMetadata) {
             if let item = current {
@@ -61,27 +65,18 @@ struct ImageViewer: View {
                     .appSheetStyle(detents: [.medium, .large])
             }
         }
-        .confirmationDialog("Upscale", isPresented: $showUpscale, titleVisibility: .visible) {
-            Button("2x") { upscaleCurrent(2) }
-            Button("4x") { upscaleCurrent(4) }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(upscaleMessage)
-        }
         .confirmationDialog("Delete this image?", isPresented: $confirmDelete, titleVisibility: .visible) {
             Button("Delete", role: .destructive) { deleteCurrent() }
             Button("Cancel", role: .cancel) {}
         }
         .overlay(alignment: .top) {
             if let toast = app.toast {
-                ToastView(text: toast).padding(.top, 60)
+                AppToastView(text: toast).padding(.top, 60)
                     .transition(.move(edge: .top).combined(with: .opacity))
             }
         }
-        .overlay(alignment: .top) {
-            UpscaleStatusPill()
-                .padding(.top, 64)
-                .animation(appSpring, value: generator.upscaleStatus == nil)
+        .onChange(of: generator.lastUpscaled) { (_: UpscaleDone?, done: UpscaleDone?) in
+            upscaleSaved(done)
         }
         .onChange(of: gallery.items.count) { _, newCount in
             if newCount == 0 { dismiss() }
@@ -164,7 +159,7 @@ struct ImageViewer: View {
                 .buttonStyle(BarButtonStyle())
                 barButton("Remix", "arrow.triangle.2.circlepath") { remix(item) }
                 barButton("Edit", "wand.and.rays") { edit(item) }
-                barButton("Upscale", "arrow.up.left.and.arrow.down.right.magnifyingglass") { upscaleTapped() }
+                barButton("Upscale", "arrow.up.left.and.arrow.down.right") { upscaleTapped() }
                 barButton("Info", "info.circle") { showMetadata = true }
             }
             .padding(.vertical, 6)
@@ -286,20 +281,90 @@ struct ImageViewer: View {
         }
     }
 
-    private var upscaleMessage: String {
-        let name: String = models.activeUpscaler?.displayName ?? ""
-        return "Saved as a new image with \(name). The longest side is at most \(UpscaleRunner.maxSide) px."
+    // MARK: Upscale layers
+
+    /// Picture-in-picture card of the NEW image being upscaled (the original stays untouched).
+    @ViewBuilder
+    private var floatingLayer: some View {
+        if generator.upscaleStatus != nil || finishedUpscale != nil {
+            UpscaleFloatingPreview(status: generator.upscaleStatus, done: finishedUpscale,
+                                   bottomInset: chromeVisible ? 150 : 24,
+                                   onOpen: { (item: GalleryItem) in openUpscaled(item) },
+                                   onStop: { generator.stopUpscale() },
+                                   onTapWhileRunning: { stillRunningHint() })
+                .transition(.opacity)
+        }
+    }
+
+    /// The small glass popover above the Upscale button (tap outside to close).
+    @ViewBuilder
+    private var popoverLayer: some View {
+        if showUpscale, let item = current {
+            ZStack {
+                Color.black.opacity(0.001)
+                    .ignoresSafeArea()
+                    .onTapGesture { closeUpscalePopover() }
+                GeometryReader { (geo: GeometryProxy) in
+                    UpscalePopover(sourceWidth: item.metadata.width, sourceHeight: item.metadata.height,
+                                   upscalers: models.upscalers, selectedID: models.activeUpscaler?.id,
+                                   onSelectUpscaler: { (up: ImportedUpscaler) in models.selectUpscaler(up) },
+                                   onPick: { (factor: Int) in upscaleCurrent(factor) })
+                        .position(x: popoverX(width: geo.size.width), y: geo.size.height - 132)
+                }
+            }
+            .transition(.scale(scale: 0.85, anchor: .bottomTrailing).combined(with: .opacity))
+        }
+    }
+
+    /// Centre of the Upscale button (5th of 6 in the bar), kept on screen.
+    private func popoverX(width: CGFloat) -> CGFloat {
+        let bar: CGFloat = width - 28
+        let centre: CGFloat = 14 + bar * (4.5 / 6)
+        return min(max(centre, 12 + 118), width - 12 - 118)
+    }
+
+    private func closeUpscalePopover() {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showUpscale = false }
+    }
+
+    private func openUpscaled(_ item: GalleryItem) {
+        withAnimation(appSpring) {
+            selection = item.id
+            finishedUpscale = nil
+        }
+    }
+
+    private func stillRunningHint() {
+        let pct: Int = generator.upscaleStatus?.percent ?? 0
+        app.showToast("The new image opens when it is ready · \(pct)%")
+    }
+
+    /// "Upscaled 4x · Saved   View", and the floating card shows "View" for a few seconds.
+    private func upscaleSaved(_ done: UpscaleDone?) {
+        guard let done = done else { return }
+        let item: GalleryItem = done.item
+        withAnimation(appSpring) { finishedUpscale = done }
+        app.showToast(done.toastText, actionTitle: "View") {
+            openUpscaled(item)
+        }
+        let id: UUID = done.id
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6) {
+            if finishedUpscale?.id == id {
+                withAnimation(appSpring) { finishedUpscale = nil }
+            }
+        }
     }
 
     private func upscaleTapped() {
         if models.activeUpscaler == nil {
             app.showToast(UpscaleActions.noUpscalerNote)
         } else {
-            showUpscale = true
+            withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { showUpscale.toggle() }
         }
     }
 
     private func upscaleCurrent(_ factor: Int) {
+        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { showUpscale = false }
         guard let item = current else { return }
         UpscaleActions.start(item, factor: factor, models: models, generator: generator, gallery: gallery, app: app)
     }
@@ -489,7 +554,7 @@ struct MetadataSheet: View {
     private var upscaleSection: some View {
         if let name = m.upscaledWith {
             Section("Upscale") {
-                Label("Upscaled \(m.upscaleFactor ?? 0)x with \(name)", systemImage: "arrow.up.left.and.arrow.down.right.magnifyingglass")
+                Label("Upscaled \(m.upscaleFactor ?? 0)x with \(name)", systemImage: "arrow.up.left.and.arrow.down.right")
                 if let from = m.upscaledFrom {
                     LabeledContent("Original size", value: from)
                 }

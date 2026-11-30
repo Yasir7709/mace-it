@@ -335,7 +335,7 @@ enum UpscaleRunner {
 
     /// Runs on a background queue; `progress(done, total)` is called after each tile.
     static func run(image: CGImage, modelURL: URL, info: UpscalerInfo, factor: Int,
-                    cancel: UpscaleCancel, progress: @escaping (Int, Int) -> Void) async throws -> UpscaleOutcome {
+                    cancel: UpscaleCancel, progress: @escaping (Int, Int, CGImage?) -> Void) async throws -> UpscaleOutcome {
         return try await withCheckedThrowingContinuation { (cont: CheckedContinuation<UpscaleOutcome, Error>) in
             queue.async {
                 do {
@@ -350,7 +350,7 @@ enum UpscaleRunner {
     }
 
     private static func runSync(image: CGImage, modelURL: URL, info: UpscalerInfo, factor: Int,
-                                cancel: UpscaleCancel, progress: @escaping (Int, Int) -> Void) throws -> UpscaleOutcome {
+                                cancel: UpscaleCancel, progress: @escaping (Int, Int, CGImage?) -> Void) throws -> UpscaleOutcome {
         let target = targetSize(width: image.width, height: image.height, factor: factor)
         guard max(target.width, target.height) > max(image.width, image.height) else {
             throw PyTorchReaderError.message("This image is already \(max(image.width, image.height)) px, the largest size the upscaler makes (4096 px).")
@@ -369,7 +369,9 @@ enum UpscaleRunner {
         var total = 0
         for (w, h) in passes { total += tileCount(width: w, height: h, tile: sizing.tile, overlap: sizing.overlap) }
         var done = 0
-        progress(0, total)
+        // Live preview: a blurred, dimmed copy that fills in sharp tile by tile.
+        let preview = UpscalePreview(original: image, targetWidth: target.width, targetHeight: target.height)
+        progress(0, total, preview?.image())
 
         var current: CGImage = image
         for (w, h) in passes {
@@ -379,9 +381,10 @@ enum UpscaleRunner {
                 }
                 current = resized
             }
-            current = try runPass(current, net: net, tile: sizing.tile, overlap: sizing.overlap, cancel: cancel) {
+            current = try runPass(current, net: net, tile: sizing.tile, overlap: sizing.overlap, cancel: cancel) { (piece: UpscaleTilePiece) in
                 done += 1
-                progress(done, total)
+                preview?.paste(piece)
+                progress(done, total, preview?.image())
             }
             Memory.clearCache()
         }
@@ -396,7 +399,7 @@ enum UpscaleRunner {
 
     /// One model pass over the whole image, tile by tile, blending the overlaps.
     private static func runPass(_ image: CGImage, net: RRDBNet, tile: Int, overlap: Int,
-                                cancel: UpscaleCancel, tileDone: () -> Void) throws -> CGImage {
+                                cancel: UpscaleCancel, tileDone: (UpscaleTilePiece) -> Void) throws -> CGImage {
         let w = image.width, h = image.height
         let s = net.info.scale
         let r = net.info.unshuffle
@@ -454,7 +457,8 @@ enum UpscaleRunner {
                     }
                 }
                 Memory.clearCache()
-                tileDone()
+                tileDone(UpscaleTilePiece(values: values, stride: outW, x: x0 * s, y: y0 * s,
+                                          width: tws, height: ths, totalWidth: ow, totalHeight: oh))
             }
         }
         for i in 0..<(ow * oh) {
@@ -515,6 +519,88 @@ enum ImageResize {
         let space = CGColorSpaceCreateDeviceRGB()
         let data = Data(bytes) as CFData
         guard let provider = CGDataProvider(data: data) else { return nil }
+        return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
+                       space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                       provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+}
+
+/// One finished tile in the coordinates of the pass's output image.
+struct UpscaleTilePiece {
+    /// RGB 0…1 of the whole model output for the tile (row length `stride`).
+    let values: [Float]
+    let stride: Int
+    let x: Int
+    let y: Int
+    let width: Int
+    let height: Int
+    let totalWidth: Int
+    let totalHeight: Int
+}
+
+/// Small live preview (≤ 480 px) of the image being upscaled: starts as a blurred,
+/// dimmed copy of the original; each finished tile is pasted in sharp.
+final class UpscalePreview {
+    let width: Int
+    let height: Int
+    private var bytes: [UInt8]
+
+    init?(original: CGImage, targetWidth: Int, targetHeight: Int) {
+        let longest = max(1, max(targetWidth, targetHeight))
+        let k = min(1.0, 480.0 / Double(longest))
+        let w = max(8, Int(Double(targetWidth) * k)), h = max(8, Int(Double(targetHeight) * k))
+        // Blur: draw tiny (1/12), then scale back up with smooth interpolation.
+        let tw = max(2, w / 12), th = max(2, h / 12)
+        guard let tiny = ImageResize.highQuality(original, width: tw, height: th) else { return nil }
+        var buffer = [UInt8](repeating: 0, count: w * h * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        let ok: Bool = buffer.withUnsafeMutableBytes { (raw: UnsafeMutableRawBufferPointer) -> Bool in
+            guard let ctx = CGContext(data: raw.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: space, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return false }
+            ctx.interpolationQuality = .high
+            ctx.draw(tiny, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
+        // Dim it so the sharp tiles stand out.
+        for i in 0..<(w * h) {
+            buffer[i * 4] = UInt8(Double(buffer[i * 4]) * 0.5)
+            buffer[i * 4 + 1] = UInt8(Double(buffer[i * 4 + 1]) * 0.5)
+            buffer[i * 4 + 2] = UInt8(Double(buffer[i * 4 + 2]) * 0.5)
+            buffer[i * 4 + 3] = 255
+        }
+        self.width = w
+        self.height = h
+        self.bytes = buffer
+    }
+
+    /// Copies the tile (nearest pixel) into its place in the preview.
+    func paste(_ p: UpscaleTilePiece) {
+        guard p.totalWidth > 0, p.totalHeight > 0 else { return }
+        let sx = Double(p.totalWidth) / Double(width)
+        let sy = Double(p.totalHeight) / Double(height)
+        let px0 = max(0, Int(Double(p.x) / sx)), px1 = min(width, Int(ceil(Double(p.x + p.width) / sx)))
+        let py0 = max(0, Int(Double(p.y) / sy)), py1 = min(height, Int(ceil(Double(p.y + p.height) / sy)))
+        guard px0 < px1, py0 < py1 else { return }
+        for py in py0..<py1 {
+            let ty = Int((Double(py) + 0.5) * sy) - p.y
+            guard ty >= 0, ty < p.height else { continue }
+            for px in px0..<px1 {
+                let tx = Int((Double(px) + 0.5) * sx) - p.x
+                guard tx >= 0, tx < p.width else { continue }
+                let si = (ty * p.stride + tx) * 3
+                guard si + 2 < p.values.count else { continue }
+                let di = (py * width + px) * 4
+                bytes[di] = UInt8(max(0, min(255, p.values[si] * 255 + 0.5)))
+                bytes[di + 1] = UInt8(max(0, min(255, p.values[si + 1] * 255 + 0.5)))
+                bytes[di + 2] = UInt8(max(0, min(255, p.values[si + 2] * 255 + 0.5)))
+            }
+        }
+    }
+
+    func image() -> CGImage? {
+        let space = CGColorSpaceCreateDeviceRGB()
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
         return CGImage(width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: width * 4,
                        space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
                        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)

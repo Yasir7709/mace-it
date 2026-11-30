@@ -5,6 +5,7 @@ import SwiftUI
 struct GalleryView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var gallery: GalleryStore
+    @EnvironmentObject private var generator: GenerationController
 
     @State private var selecting = false
     @State private var selected: Set<String> = []
@@ -25,7 +26,7 @@ struct GalleryView: View {
         VStack(spacing: 0) {
             header
 
-            if gallery.items.isEmpty {
+            if gallery.items.isEmpty && !hasUpscaleCells {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 34, weight: .light))
@@ -43,6 +44,7 @@ struct GalleryView: View {
             } else {
                 ScrollView {
                     LazyVGrid(columns: columns, spacing: 3) {
+                        upscaleCells
                         ForEach(gallery.items) { item in
                             cell(item)
                         }
@@ -73,6 +75,21 @@ struct GalleryView: View {
     }
 
     // MARK: Pieces
+
+    private var hasUpscaleCells: Bool {
+        generator.upscaleStatus != nil || !generator.pendingUpscales.isEmpty
+    }
+
+    /// The NEW image being upscaled (and waiting ones), first in the grid.
+    @ViewBuilder
+    private var upscaleCells: some View {
+        if let status = generator.upscaleStatus {
+            UpscaleGalleryCell(status: status) { generator.stopUpscale() }
+        }
+        ForEach(Array(generator.pendingUpscales.enumerated()), id: \.element.id) { (index: Int, request: UpscaleRequest) in
+            QueuedUpscaleCard(request: request, position: index + 2, paused: generator.queuePaused, compact: true)
+        }
+    }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {

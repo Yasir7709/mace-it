@@ -51,18 +51,13 @@ struct RootView: View {
             }
         }
         .overlay(alignment: .top) { toastOverlay }
-        .overlay(alignment: .top) {
-            UpscaleStatusPill()
-                .padding(.top, 112)
-                .animation(appSpring, value: generator.upscaleStatus == nil)
-        }
         .animation(appSpring, value: app.tab)
     }
 
     @ViewBuilder
     private var toastOverlay: some View {
         if let toast = app.toast {
-            ToastView(text: toast)
+            AppToastView(text: toast)
                 .padding(.top, 56)
                 .transition(.move(edge: .top).combined(with: .opacity))
         }
@@ -151,6 +146,9 @@ struct RootView: View {
                     generator.notice = nil
                 }
             }
+            .onChange(of: generator.lastUpscaled) { (_: UpscaleDone?, done: UpscaleDone?) in
+                upscaleSaved(done)
+            }
             .onChange(of: generator.errorMessage) { (_: String?, message: String?) in
                 showError = message != nil
             }
@@ -165,6 +163,15 @@ struct RootView: View {
     }
 
     // MARK: Actions used by the body
+
+    /// "Upscaled 4x · Saved   View" (the viewer shows its own when it is open).
+    private func upscaleSaved(_ done: UpscaleDone?) {
+        guard let done = done, app.viewerItem == nil else { return }
+        let item: GalleryItem = done.item
+        app.showToast(done.toastText, actionTitle: "View") { [app] in
+            app.viewerItem = item
+        }
+    }
 
     private var deleteBinding: Binding<Bool> {
         Binding(get: { app.pendingDelete != nil },
