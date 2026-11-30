@@ -14,6 +14,10 @@ struct RootView: View {
 
     @State private var pickerItem: PhotosPickerItem?
     @State private var showError = false
+    /// Left over from last time: the app was closed before an SDXL image was saved.
+    @State private var pendingInfo: PendingDecodeInfo?
+    @State private var pendingNote = ""
+    @State private var showPending = false
 
     var body: some View {
         ZStack(alignment: .bottom) {
@@ -40,6 +44,10 @@ struct RootView: View {
         .animation(appSpring, value: app.tab)
         .sheet(isPresented: $app.showSettings) {
             stores(SettingsSheet())
+                .appSheetStyle(detents: [.medium, .large])
+        }
+        .sheet(isPresented: $app.showQueue) {
+            stores(QueueSheet())
                 .appSheetStyle(detents: [.medium, .large])
         }
         .sheet(isPresented: $app.showLoRASheet) {
@@ -98,7 +106,7 @@ struct RootView: View {
             Task {
                 if let data = try? await newItem.loadTransferable(type: Data.self),
                    let image = UIImage(data: data) {
-                    app.attach(image)
+                    app.attach(image, data: data)
                 } else {
                     app.showToast("Couldn't load that photo")
                 }
@@ -112,7 +120,7 @@ struct RootView: View {
                 let data = try? Data(contentsOf: url)
                 if accessed { url.stopAccessingSecurityScopedResource() }
                 if let data = data, let image = UIImage(data: data) {
-                    app.attach(image)
+                    app.attach(image, data: data)
                 } else {
                     app.showToast("Couldn't open that image")
                 }
@@ -170,16 +178,48 @@ struct RootView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active {
                 photos.refreshStatus()
-                preloadSelectedModel()
+                generator.resumeQueue()
+                if !generator.isGenerating { preloadSelectedModel() }
+            } else if phase == .background {
+                // Waiting jobs start again when the app is back.
+                generator.pauseQueue()
             }
         }
         .onAppear {
+            app.gallery = gallery
             settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
             settingsStore.ensureSamplerSupported(by: models.activeEngine)
             if let level = settingsStore.settings.qualityLevel {
                 settingsStore.applyQuality(level, model: models.selectedModel)
             }
-            preloadSelectedModel()
+            if let info = PendingDecode.leftover() {
+                // Don't load the big model first: "Finish last image" needs the memory.
+                pendingInfo = info
+                pendingNote = PendingDecode.crashNote(for: info)
+                showPending = true
+            } else {
+                preloadSelectedModel()
+            }
+        }
+        .alert(PendingDecode.hasLatents ? "Finish last image?" : "The last image didn't finish",
+               isPresented: $showPending, presenting: pendingInfo) { info in
+            if PendingDecode.hasLatents {
+                Button("Finish last image") {
+                    Task {
+                        let message = await generator.finishPending(info, gallery: gallery)
+                        app.showToast(message)
+                        preloadSelectedModel()
+                    }
+                }
+            }
+            Button(PendingDecode.hasLatents ? "Discard" : "OK", role: .cancel) {
+                PendingDecode.clear()
+                preloadSelectedModel()
+            }
+        } message: { _ in
+            Text(pendingNote + (PendingDecode.hasLatents
+                ? "\n\nThe finished picture data was saved, so it can still be turned into the image."
+                : "\n\nThis note is also saved in crash-notes.txt (Files app › Mace it AI)."))
         }
     }
 

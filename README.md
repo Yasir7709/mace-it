@@ -185,6 +185,38 @@ also uses it for the final image (much quicker, slightly softer).
 **Info › Speed** now also shows the SDXL model size (Small · 4-bit / Balanced · 8-bit)
 and the peak memory used for that image.
 
+### Reliability and workflow (Phase D)
+
+- **SDXL decode memory:** the SDXL model is now really freed before the picture is
+  decoded (unless "Keep model in memory" is on *and* there's room for both). Before,
+  it stayed in memory by mistake, which made 832×1216 crash at the end. "Keep model in
+  memory" now works for SDXL too: off = the model is loaded for each image (slower, less
+  memory). SDXL always decodes in tiles (Tiled VAE shows "Auto"); the tile size
+  (512, 256 or 128 px) is picked from free memory. Only the decoder half of the VAE is
+  loaded, in fp16, with fp32 only for a stage that would overflow.
+- **Finish last image:** the finished picture data is saved just before decoding. If iOS
+  closes the app at that moment, the next launch offers **Finish last image**. It also
+  shows a short note with free memory at each stage, also saved in
+  `crash-notes.txt` (Files app › On My iPhone › Mace it AI).
+- **Extend:** the new area is always made from fresh noise (100 %) with at least 25 steps;
+  the Strength slider is hidden while extending (it only affects painted areas).
+- **Auto prompt:** images made here keep their prompt inside the PNG file (even after
+  saving to Photos). Edit/Extend with an empty box uses that prompt, or finds the same
+  picture in the Gallery. Only outside photos get an on-device description such as
+  "photo of a person, indoors, soft warm light".
+- **Recommended settings:** the exact file fingerprint (SHA-256 of the original
+  .safetensors) is used; models imported earlier can **pick the original file** once.
+  Settings come from Civitai's example images with generation data (or the model
+  description). The result says where it came from ("Hash match · 32 example images").
+  Tap that line 3 times to see the web addresses and status codes, for reporting problems.
+- **Long-press menu:** standard iOS menu with a preview: Copy seed, Copy prompt, Use for
+  Edit, Extend, Show in Gallery, Delete.
+- **Queue:** while an image is being made, Send adds the next one to a queue (up to 10).
+  Each queued job keeps the settings, model, LoRAs and photo it had when you tapped Send.
+  Waiting jobs show as "Queued · #2" cards. **Queue · N** opens the list to remove,
+  reorder or clear. Stop stops only the current image; long-press Stop for **Stop all**.
+  In the background the queue pauses and continues when you come back.
+
 ### Core ML model to test Phase 2 (recommended)
 
 Apple publishes ready-made SD 1.5 Core ML models. Use the **6-bit "palettized"**

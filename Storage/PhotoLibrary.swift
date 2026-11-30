@@ -83,6 +83,16 @@ final class RecentPhotosStore: ObservableObject {
     }
 
     /// Larger version (max ~1024 px) used as the img2img input.
+    /// The original file data (to read a prompt saved inside it). nil if unavailable.
+    func originalData(for asset: PHAsset, completion: @escaping (Data?) -> Void) {
+        let options = PHImageRequestOptions()
+        options.isNetworkAccessAllowed = false
+        options.version = .original
+        imageManager.requestImageDataAndOrientation(for: asset, options: options) { data, _, _, _ in
+            DispatchQueue.main.async { completion(data) }
+        }
+    }
+
     func fullImage(for asset: PHAsset, completion: @escaping (UIImage?) -> Void) {
         let options = PHImageRequestOptions()
         options.deliveryMode = .highQualityFormat

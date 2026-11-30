@@ -19,7 +19,11 @@ enum Civitai {
         var width: Int?
         var height: Int?
         var negativePrompt: String?
-        var matchedBy: String       // "file fingerprint" or "name search"
+        var matchedBy: String       // "hash match" or "name search"
+        /// e.g. "Hash match · 32 example images" or "From the model description".
+        var source: String = ""
+        /// URLs and HTTP statuses (hidden; tap the result 3 times).
+        var debug: [String] = []
 
         var isSD15: Bool { baseModel.lowercased().contains("1.5") || baseModel.lowercased().contains("sd 1") }
         /// Pony / Illustrious / NoobAI / plain SDXL are all SDXL underneath.
@@ -44,39 +48,115 @@ enum Civitai {
             }
         }
     }
-
     // MARK: Lookup
 
-    /// Tries the file fingerprint first (exact match), then a name search.
-    static func find(sha256: String?, name: String, engine: EngineKind) async throws -> Found {
-        if let hash = sha256, !hash.isEmpty {
-            if let json = try await get("https://civitai.com/api/v1/model-versions/by-hash/\(hash)") as? [String: Any] {
-                return summarize(version: json, modelName: (json["model"] as? [String: Any])?["name"] as? String,
-                                 engine: engine, matchedBy: "file fingerprint")
-            }
-        }
-        let query = name.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-mlx", with: "")
-        let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
-        guard let json = try await get("https://civitai.com/api/v1/models?limit=3&types=Checkpoint&query=\(encoded)") as? [String: Any],
-              let items = json["items"] as? [[String: Any]], let first = items.first,
-              let versions = first["modelVersions"] as? [[String: Any]], let version = versions.first else {
-            throw LookupError.notFound
-        }
-        return summarize(version: version, modelName: first["name"] as? String, engine: engine, matchedBy: "name search")
+    /// URLs asked and their HTTP status (shown after tapping the result 3 times).
+    final class DebugLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private(set) var lines: [String] = []
+        func add(_ s: String) { lock.lock(); lines.append(s); lock.unlock() }
     }
 
-    /// GET returning parsed JSON, nil for 404.
-    private static func get(_ urlString: String) async throws -> Any? {
+    /// Exact file fingerprint first (by-hash), then a name search. Then the example
+    /// images WITH generation data (images API), then the description text.
+    static func find(sha256: String?, name: String, engine: EngineKind, log: DebugLog = DebugLog()) async throws -> Found {
+        var version: [String: Any]? = nil
+        var modelName: String? = nil
+        var modelDescription: String? = nil
+        var matchedBy = "name search"
+        if let hash = sha256, !hash.isEmpty {
+            if let json = try await get("https://civitai.com/api/v1/model-versions/by-hash/\(hash)", log: log) as? [String: Any] {
+                version = json
+                modelName = (json["model"] as? [String: Any])?["name"] as? String
+                matchedBy = "hash match"
+            }
+        } else {
+            log.add("no file fingerprint saved for this model")
+        }
+        if version == nil {
+            let query = name.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-mlx", with: "")
+            let encoded = query.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? query
+            guard let json = try await get("https://civitai.com/api/v1/models?limit=3&types=Checkpoint&query=\(encoded)", log: log) as? [String: Any],
+                  let items = json["items"] as? [[String: Any]], let first = items.first,
+                  let versions = first["modelVersions"] as? [[String: Any]], let v = versions.first else {
+                throw LookupError.notFound
+            }
+            version = v
+            modelName = first["name"] as? String
+            modelDescription = first["description"] as? String
+        }
+        guard let v = version else { throw LookupError.notFound }
+
+        // Example images with their generation data (most liked first).
+        var metas: [[String: Any]] = []
+        if let id = (v["id"] as? NSNumber)?.intValue,
+           let json = try? await get("https://civitai.com/api/v1/images?modelVersionId=\(id)&limit=50&sort=Most%20Reactions", log: log) as? [String: Any],
+           let items = json["items"] as? [[String: Any]] {
+            metas = items.compactMap { $0["meta"] as? [String: Any] }.filter { !$0.isEmpty }
+        }
+        if metas.isEmpty {
+            metas = ((v["images"] as? [[String: Any]]) ?? []).compactMap { $0["meta"] as? [String: Any] }
+        }
+        var found = summarize(metas: metas, version: v, modelName: modelName, engine: engine, matchedBy: matchedBy)
+        if metas.isEmpty {
+            // Last try: "Steps: 25", "CFG 7", "Sampler: …", "Clip skip 2" in the description.
+            if modelDescription == nil, let modelId = (v["modelId"] as? NSNumber)?.intValue,
+               let json = try? await get("https://civitai.com/api/v1/models/\(modelId)", log: log) as? [String: Any] {
+                modelDescription = json["description"] as? String
+            }
+            let text = [(v["description"] as? String) ?? "", modelDescription ?? ""].joined(separator: "\n")
+            let parsed = parseDescription(text, engine: engine)
+            if parsed.steps != nil || parsed.cfg != nil || parsed.sampler != nil || parsed.clipSkip != nil {
+                found.steps = parsed.steps
+                found.cfg = parsed.cfg
+                found.sampler = parsed.sampler
+                found.samplerNote = parsed.samplerNote
+                found.clipSkip = parsed.clipSkip
+                found.source = "From the model description"
+            }
+        }
+        found.debug = log.lines
+        return found
+    }
+
+    /// Reads common settings patterns from a (HTML) description.
+    static func parseDescription(_ html: String, engine: EngineKind) -> (steps: Int?, cfg: Double?, sampler: Sampler?, samplerNote: String?, clipSkip: Int?) {
+        var text = html.replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        text = text.replacingOccurrences(of: "&nbsp;", with: " ")
+        func first(_ pattern: String) -> String? {
+            guard let re = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                  let m = re.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)), m.numberOfRanges > 1,
+                  let r = Range(m.range(at: 1), in: text) else { return nil }
+            return String(text[r]).trimmingCharacters(in: .whitespaces)
+        }
+        let steps = first(#"steps?\s*[:=]?\s*(\d{1,2})"#).flatMap { Int($0) }.map { min(50, max(1, $0)) }
+        let cfg = first(#"cfg(?:\s*scale)?\s*[:=]?\s*(\d{1,2}(?:\.\d)?)"#).flatMap { Double($0) }.map { min(20, max(1, $0)) }
+        let clip = first(#"clip\s*skip\s*[:=]?\s*(\d)"#).flatMap { Int($0) }.map { min(2, max(1, $0)) }
+        var sampler: Sampler? = nil
+        var note: String? = nil
+        if let name = first(#"sampler\s*[:=]\s*([A-Za-z0-9+ _\-]{3,30}?)\s*(?:[,;\n|]|$|scheduler|steps|cfg)"#) {
+            let mapped = mapSampler(name, engine: engine)
+            sampler = mapped.0
+            note = mapped.1
+        }
+        return (steps, cfg, sampler, note, clip)
+    }
+
+    /// GET returning parsed JSON, nil for 404. Every URL and status goes into the log.
+    private static func get(_ urlString: String, log: DebugLog) async throws -> Any? {
         guard let url = URL(string: urlString) else { throw LookupError.notFound }
         var request = URLRequest(url: url, timeoutInterval: 20)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
+        request.setValue("MaceItAI/1.0 (iOS)", forHTTPHeaderField: "User-Agent")
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            log.add("\(status) \(urlString)")
             if status == 404 { return nil }
             guard (200..<300).contains(status) else { throw LookupError.failed("status \(status)") }
             return try JSONSerialization.jsonObject(with: data)
         } catch let error as URLError {
+            log.add("error \(error.code.rawValue) \(urlString)")
             switch error.code {
             case .notConnectedToInternet, .networkConnectionLost, .dataNotAllowed, .cannotFindHost, .timedOut:
                 throw LookupError.offline
@@ -88,9 +168,7 @@ enum Civitai {
 
     // MARK: Summary of the example images
 
-    static func summarize(version: [String: Any], modelName: String?, engine: EngineKind, matchedBy: String) -> Found {
-        let images = (version["images"] as? [[String: Any]]) ?? []
-        let metas = images.compactMap { $0["meta"] as? [String: Any] }
+    static func summarize(metas: [[String: Any]], version: [String: Any], modelName: String?, engine: EngineKind, matchedBy: String) -> Found {
 
         func mostCommon<T: Hashable>(_ values: [T]) -> T? {
             var counts: [T: Int] = [:]
@@ -131,7 +209,8 @@ enum Civitai {
             width: width,
             height: height,
             negativePrompt: negative.map { String($0.prefix(500)) },
-            matchedBy: matchedBy
+            matchedBy: matchedBy,
+            source: (matchedBy == "hash match" ? "Hash match" : "Name search") + " · \(metas.count) example image\(metas.count == 1 ? "" : "s")"
         )
     }
 

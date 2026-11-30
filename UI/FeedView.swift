@@ -14,8 +14,13 @@ struct FeedView: View {
                     GeneratingSection()
                         .transition(.move(edge: .top).combined(with: .opacity))
                 }
+                // Waiting jobs, in order (#2, #3, …).
+                ForEach(Array(generator.queue.enumerated()), id: \.element.id) { index, job in
+                    QueuedJobSection(job: job, position: index + 2, paused: generator.queuePaused)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
 
-                if gallery.items.isEmpty && !generator.isGenerating {
+                if gallery.items.isEmpty && !generator.isGenerating && generator.queue.isEmpty {
                     EmptyFeedView()
                         .padding(.top, 60)
                 } else {
@@ -28,6 +33,7 @@ struct FeedView: View {
             .padding(.top, 6)
             .padding(.bottom, 260) // room for the floating composer
             .animation(appSpring, value: generator.isGenerating)
+            .animation(appSpring, value: generator.queue.count)
             .animation(appSpring, value: gallery.items.count)
         }
         .scrollDismissesKeyboard(.interactively)
@@ -65,7 +71,7 @@ struct MasonryGrid: View {
                 ForEach(cols.0) { item in
                     FeedCard(item: item)
                         .onTapGesture { onTap(item) }
-                        .contextMenu { ImageContextMenuItems(item: item) }
+                        .imageContextMenu(item)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .top)
@@ -73,7 +79,7 @@ struct MasonryGrid: View {
                 ForEach(cols.1) { item in
                     FeedCard(item: item)
                         .onTapGesture { onTap(item) }
-                        .contextMenu { ImageContextMenuItems(item: item) }
+                        .imageContextMenu(item)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .top)
@@ -234,5 +240,53 @@ struct EmptyFeedView: View {
                 .padding(.horizontal, 40)
         }
         .frame(maxWidth: .infinity)
+    }
+}
+
+/// A job waiting in the queue: its prompt and placeholder cards ("Queued · #2").
+struct QueuedJobSection: View {
+    let job: QueuedGeneration
+    let position: Int
+    let paused: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            HStack {
+                Spacer(minLength: 40)
+                Text(job.prompt)
+                    .font(.system(size: 15))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color(white: 0.13), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+                    .lineLimit(4)
+            }
+            let size = job.size
+            let ratio = CGFloat(max(1, size.0)) / CGFloat(max(1, size.1))
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top),
+                                GridItem(.flexible(), spacing: 8, alignment: .top)], spacing: 8) {
+                ForEach(0..<max(1, job.settings.batchSize), id: \.self) { _ in
+                    Color.clear
+                        .aspectRatio(ratio, contentMode: .fit)
+                        .frame(maxWidth: .infinity)
+                        .background(Color(white: 0.09))
+                        .overlay(alignment: .bottomLeading) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(paused ? "Paused - open the app to continue" : "Queued · #\(position)")
+                                    .font(.system(size: 13, weight: .semibold))
+                                Text("\(job.modelName) · \(job.settings.steps) steps")
+                                    .font(.system(size: 10))
+                                    .opacity(0.7)
+                                    .lineLimit(1)
+                            }
+                            .foregroundStyle(.white)
+                            .padding(10)
+                        }
+                        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+                        .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous)
+                            .stroke(Color.white.opacity(0.08), style: StrokeStyle(lineWidth: 1, dash: [5, 4])))
+                }
+            }
+        }
     }
 }

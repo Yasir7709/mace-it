@@ -16,6 +16,28 @@ struct GenerationJob: Identifiable {
     var state: State = .waiting
 }
 
+/// A Send that waits its turn: a full copy of everything at the moment of tapping Send
+/// (later changes to settings, LoRAs or the photo don't affect it).
+struct QueuedGeneration: Identifiable {
+    let id = UUID()
+    let prompt: String
+    let mode: GenerationMode
+    let inputImage: UIImage?
+    let mask: UIImage?
+    let settings: GenerationSettings
+    let model: ImportedModel?
+    let loras: [ImportedLoRA]
+    let hiddenSuffix: String?
+    let isExtend: Bool
+    let queuedAt = Date()
+
+    var modelName: String { model?.displayName ?? "Preview" }
+    var size: (Int, Int) {
+        if let locked = model?.lockedSize { return (locked.width, locked.height) }
+        return (settings.width, settings.height)
+    }
+}
+
 /// Runs generations. Engines do the heavy work on background threads;
 /// this class lives on the main actor and only updates UI state.
 @MainActor
@@ -53,6 +75,86 @@ final class GenerationController: ObservableObject {
     }
     private var preloadedKey: String?
 
+    // MARK: Queue
+
+    /// Jobs waiting for their turn (the running one isn't in here).
+    @Published private(set) var queue: [QueuedGeneration] = []
+    /// True while the app is in the background: the next job waits for the app to return.
+    @Published private(set) var queuePaused = false
+    static let maxQueue = 10
+    private weak var queueGallery: GalleryStore?
+
+    /// Send: starts right away when nothing is running, otherwise waits in the queue.
+    /// Returns false when the queue is full.
+    @discardableResult
+    func enqueue(prompt: String, mode: GenerationMode, inputImage: UIImage?, mask: UIImage?,
+                 settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
+                 gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false) -> Bool {
+        queueGallery = gallery
+        let job = QueuedGeneration(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask,
+                                   settings: settings, model: model, loras: loras,
+                                   hiddenSuffix: hiddenSuffix, isExtend: isExtend)
+        if !isGenerating && queue.isEmpty && !queuePaused {
+            run(job)
+            return true
+        }
+        guard queue.count < GenerationController.maxQueue else {
+            notice = "The queue is full (\(GenerationController.maxQueue) waiting). Wait for one to finish."
+            return false
+        }
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { queue.append(job) }
+        Haptics.light()
+        return true
+    }
+
+    private func run(_ job: QueuedGeneration) {
+        guard let gallery = queueGallery else { return }
+        start(prompt: job.prompt, mode: job.mode, inputImage: job.inputImage, mask: job.mask,
+              settings: job.settings, model: job.model, loras: job.loras, gallery: gallery,
+              hiddenSuffix: job.hiddenSuffix, isExtend: job.isExtend)
+    }
+
+    /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
+    func startNextIfIdle() {
+        while !isGenerating && !queuePaused && !queue.isEmpty {
+            let next = queue.removeFirst()
+            run(next)
+        }
+    }
+
+    func removeFromQueue(_ id: UUID) {
+        withAnimation { queue.removeAll { $0.id == id } }
+    }
+
+    func moveInQueue(_ id: UUID, by offset: Int) {
+        guard let i = queue.firstIndex(where: { $0.id == id }) else { return }
+        let j = min(queue.count - 1, max(0, i + offset))
+        guard i != j else { return }
+        withAnimation { queue.swapAt(i, j) }
+    }
+
+    func moveQueue(from source: IndexSet, to destination: Int) {
+        queue.move(fromOffsets: source, toOffset: destination)
+    }
+
+    func clearQueue() {
+        withAnimation { queue.removeAll() }
+    }
+
+    /// Stops the current image and empties the queue.
+    func stopAll() {
+        clearQueue()
+        stop()
+    }
+
+    /// App went to the background: don't start new jobs until it's back.
+    func pauseQueue() { queuePaused = true }
+
+    func resumeQueue() {
+        queuePaused = false
+        startNextIfIdle()
+    }
+
     var visibleJobs: [GenerationJob] {
         return jobs.filter { $0.state != .done }
     }
@@ -83,6 +185,13 @@ final class GenerationController: ObservableObject {
         if let locked = model?.lockedSize {
             s.width = locked.width
             s.height = locked.height
+        }
+        // Extend: the new area is always generated from fresh noise (strength 100 %) with
+        // at least 25 steps (speed-LoRA samplers keep their few steps). The Strength slider
+        // only affects Repaint / painted areas.
+        if isExtend && mode == .edit && mask != nil {
+            s.strength = 1.0
+            if !s.sampler.isFastSampler { s.steps = max(25, s.steps) }
         }
         // SDXL (MLX): no hi-res fix (already high resolution) and SDXL-sized images.
         let isXL = model?.isSDXL == true
@@ -185,6 +294,37 @@ final class GenerationController: ObservableObject {
         statusText = "Stopping…"
     }
 
+    /// "Finish last image": decodes the SDXL latents saved before the app was closed and
+    /// adds the picture to the gallery. Returns a short message for a toast.
+    func finishPending(_ info: PendingDecodeInfo, gallery: GalleryStore) async -> String {
+        guard !isGenerating else { return "Wait for the current image to finish first." }
+        isGenerating = true
+        statusText = "Finishing last image…"
+        defer { isGenerating = false; statusText = ""; startNextIfIdle() }
+        let folder = AppPaths.modelsFolder.appendingPathComponent(info.modelFolderName)
+        guard let engine = obtainEngine(kind: .mlx, modelPath: folder.path) as? MLXEngine else {
+            return "Couldn't start the MLX engine."
+        }
+        do {
+            let started = Date()
+            let image = try await engine.decodePending(info)
+            let metadata = ImageMetadata(
+                prompt: info.prompt, negativePrompt: info.negativePrompt,
+                width: image.width, height: image.height, steps: info.steps, cfgScale: info.cfgScale,
+                sampler: info.sampler, seed: info.seed, strength: nil, mode: .generate,
+                modelName: info.modelName, engine: .mlx, clipSkip: info.clipSkip, tiledVAE: true,
+                loras: [], createdAt: Date(), durationSeconds: Date().timeIntervalSince(started),
+                appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0",
+                decodeSeconds: Date().timeIntervalSince(started))
+            _ = try await gallery.add(image: image, metadata: metadata, original: nil)
+            PendingDecode.clear()
+            Haptics.success()
+            return "Last image finished and saved"
+        } catch {
+            return "Couldn't finish the last image: \(error.localizedDescription)"
+        }
+    }
+
     private func obtainEngine(kind: EngineKind, modelPath: String?) -> ImageGenerationEngine {
         if let existing = engine, engineKind == kind, loadedModelPath == modelPath {
             return existing
@@ -274,7 +414,9 @@ final class GenerationController: ObservableObject {
                 photoPad: s.coreMLPhotoPad,
                 safeMode: s.safeMode,
                 isExtend: isExtend && mask != nil,
-                fastDecode: kind == .mlx && s.fastDecode
+                fastDecode: kind == .mlx && s.fastDecode,
+                keepModelLoaded: s.keepModelInMemory,
+                modelName: modelName
             )
 
             var finished: [CGImage] = []
@@ -519,6 +661,7 @@ final class GenerationController: ObservableObject {
             }
             self.isGenerating = false
             self.runTask = nil
+            self.startNextIfIdle()
         }
     }
 
@@ -565,6 +708,9 @@ final class GenerationController: ObservableObject {
         }
         statusText = ""
         runTask = nil
+        Haptics.light()
+        // Next queued job (after this update finishes).
+        DispatchQueue.main.async { [weak self] in self?.startNextIfIdle() }
     }
 
     /// Frees the model from memory (Settings › Keep model in memory off, or memory warning).

@@ -38,6 +38,12 @@ enum ImageActions {
         app.showToast("Seed copied")
     }
 
+    static func copyPrompt(_ item: GalleryItem, app: AppState) {
+        UIPasteboard.general.string = item.metadata.prompt
+        Haptics.light()
+        app.showToast("Prompt copied")
+    }
+
     static func useForEdit(_ item: GalleryItem, app: AppState) {
         guard let image = UIImage(contentsOfFile: item.imageURL.path) else { return }
         app.attach(image)
@@ -60,13 +66,15 @@ enum ImageActions {
     }
 }
 
-/// Long-press menu items for an image in the feed or gallery.
+/// Long-press menu items for an image in the feed or gallery (standard iOS menu:
+/// monochrome icons, only Delete in red).
 struct ImageContextMenuItems: View {
     let item: GalleryItem
     @EnvironmentObject private var app: AppState
 
     var body: some View {
         Button { ImageActions.copySeed(item, app: app) } label: { Label("Copy seed", systemImage: "number") }
+        Button { ImageActions.copyPrompt(item, app: app) } label: { Label("Copy prompt", systemImage: "doc.on.doc") }
         Button { ImageActions.useForEdit(item, app: app) } label: { Label("Use for Edit", systemImage: "wand.and.rays") }
         Button { ImageActions.extend(item, app: app) } label: { Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right") }
         Button { ImageActions.showInGallery(app: app) } label: { Label("Show in Gallery", systemImage: "photo.on.rectangle") }
@@ -143,5 +151,45 @@ struct BarButtonStyle: ButtonStyle {
             }
             .scaleEffect(configuration.isPressed ? 0.95 : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.7), value: configuration.isPressed)
+    }
+}
+
+/// Native long-press menu with a preview of the picture (like Photos).
+struct ImageContextMenu: ViewModifier {
+    let item: GalleryItem
+    var enabled: Bool = true
+
+    func body(content: Content) -> some View {
+        if enabled {
+            content
+                .contextMenu {
+                    ImageContextMenuItems(item: item)
+                        .tint(Color.primary)
+                } preview: {
+                    ImageContextPreview(item: item)
+                }
+                // The app's accent tint would colour the menu icons; menus stay monochrome.
+                .tint(Color.primary)
+        } else {
+            content
+        }
+    }
+}
+
+struct ImageContextPreview: View {
+    let item: GalleryItem
+
+    var body: some View {
+        let w = CGFloat(max(1, item.metadata.width)), h = CGFloat(max(1, item.metadata.height))
+        let scale = min(340 / w, 460 / h)
+        ThumbnailView(url: item.imageURL, maxPixel: 600)
+            .frame(width: w * scale, height: h * scale)
+            .clipped()
+    }
+}
+
+extension View {
+    func imageContextMenu(_ item: GalleryItem, enabled: Bool = true) -> some View {
+        modifier(ImageContextMenu(item: item, enabled: enabled))
     }
 }

@@ -148,9 +148,7 @@ struct GalleryView: View {
                     app.viewerItem = item
                 }
             }
-            .contextMenu {
-                if !selecting { ImageContextMenuItems(item: item) }
-            }
+            .imageContextMenu(item, enabled: !selecting)
     }
 
     private var actionBar: some View {

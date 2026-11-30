@@ -104,6 +104,10 @@ struct GenerationRequest {
     var isExtend: Bool = false
     /// MLX: decode the final image with the tiny decoder (TAESD), much faster, a bit softer.
     var fastDecode: Bool = false
+    /// "Keep model in memory": keep the UNet loaded between images (MLX SDXL reads it per image).
+    var keepModelLoaded: Bool = true
+    /// Shown in crash notes / "Finish last image".
+    var modelName: String = ""
 }
 
 /// Progress events streamed by an engine while it works.

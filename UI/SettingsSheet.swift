@@ -479,7 +479,12 @@ struct AdvancedSettings: View {
                               range: 0.2...0.8, step: 0.05, valueText: "\(Int((s.hiresStrength * 100).rounded()))%")
             }
             CompactRow(title: "Tiled VAE", topic: .tiledVAE) {
-                Toggle("Tiled VAE", isOn: $settingsStore.settings.tiledVAE).labelsHidden()
+                if xlModel {
+                    // SDXL always decodes in tiles sized from free memory (512, 256 or 128 px).
+                    Text("Auto").font(.system(size: 14, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                } else {
+                    Toggle("Tiled VAE", isOn: $settingsStore.settings.tiledVAE).labelsHidden()
+                }
             }
             if !mlx {
                 Text("CLIP skip, hi-res fix, Paint area and Extend need an MLX model.")

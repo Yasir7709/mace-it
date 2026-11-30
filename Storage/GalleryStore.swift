@@ -139,7 +139,8 @@ final class GalleryStore: ObservableObject {
         let pngURL = folder.appendingPathComponent(base + ".png")
         let jsonURL = folder.appendingPathComponent(base + ".json")
 
-        guard let png = UIImage(cgImage: image).pngData() else {
+        // The prompt is saved inside the PNG too, so it survives saving to Photos.
+        guard let png = ImageProvenance.pngData(image, metadata: metadata) else {
             throw NSError(domain: "Lumina", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not encode PNG."])
         }
         try png.write(to: pngURL, options: .atomic)

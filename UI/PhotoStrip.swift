@@ -39,7 +39,10 @@ struct PhotoStrip: View {
                             .onTapGesture {
                                 photos.fullImage(for: photo.asset) { image in
                                     if let image = image {
-                                        app.attach(image)
+                                        // Small files only: read the saved prompt (PNGs made here).
+                                        photos.originalData(for: photo.asset) { data in
+                                            app.attach(image, data: (data?.count ?? 0) < 40_000_000 ? data : nil)
+                                        }
                                         app.showToast("Edit Picture: describe the change")
                                     }
                                 }

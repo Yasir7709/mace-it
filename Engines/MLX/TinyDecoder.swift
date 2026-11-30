@@ -96,6 +96,29 @@ extension SD15VAE {
     /// Weights stay fp16 (MLX promotes to fp32 when the input is fp32).
     /// Returns the image [1, H, W, 3] in [-1, 1] and how many stages needed fp32.
     func decodeMixed(_ latents: MLXArray) -> (MLXArray, Int) {
+        VAEMixedDecode.run(latents, decoder: decoder, postQuantConv: postQuantConv, scale: scale)
+    }
+}
+
+/// Only the VAE's decoder (no encoder): about 70 MB less to load when nothing is edited.
+final class VAEDecoderPart: Module {
+    @ModuleInfo(key: "decoder") var decoder: VAEDecoder
+    @ModuleInfo(key: "post_quant_conv") var postQuantConv: Conv2d
+    var scale: Float = SDXL.vaeScale
+
+    override init() {
+        self._decoder.wrappedValue = VAEDecoder()
+        self._postQuantConv.wrappedValue = Conv2d(inputChannels: 4, outputChannels: 4, kernelSize: 1, stride: 1, padding: 0)
+        super.init()
+    }
+
+    func decodeMixed(_ latents: MLXArray) -> (MLXArray, Int) {
+        VAEMixedDecode.run(latents, decoder: decoder, postQuantConv: postQuantConv, scale: scale)
+    }
+}
+
+enum VAEMixedDecode {
+    static func run(_ latents: MLXArray, decoder: VAEDecoder, postQuantConv: Conv2d, scale: Float) -> (MLXArray, Int) {
         var dtype: DType = .float16
         var fp32Stages = 0
         func safe(_ a: MLXArray) -> Bool {
@@ -116,8 +139,8 @@ extension SD15VAE {
             return out
         }
         let z = latents.asType(.float32) * (1 / scale)
-        var h = run(z) { self.decoder.convIn(self.postQuantConv($0)) }
-        h = run(h) { self.decoder.midBlock($0) }
+        var h = run(z) { decoder.convIn(postQuantConv($0)) }
+        h = run(h) { decoder.midBlock($0) }
         for block in decoder.upBlocks {
             h = run(h) { x in
                 var y = x
@@ -126,7 +149,7 @@ extension SD15VAE {
                 return y
             }
         }
-        h = run(h) { self.decoder.convOut(SDOps.silu(self.decoder.convNormOut($0))) }
+        h = run(h) { decoder.convOut(SDOps.silu(decoder.convNormOut($0))) }
         return (clip(h.asType(.float32), min: Float(-1), max: Float(1)), fp32Stages)
     }
 }

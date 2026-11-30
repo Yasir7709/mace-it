@@ -15,7 +15,7 @@ import os
 final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
     let kind: EngineKind = .mlx
 
-    private let queue = DispatchQueue(label: "lumina.mlx.engine", qos: .userInitiated)
+    let queue = DispatchQueue(label: "lumina.mlx.engine", qos: .userInitiated)
     let lock = NSLock()
     private var unet: SD15UNet?
     private var vae: SD15VAE?

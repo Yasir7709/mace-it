@@ -12,6 +12,7 @@ struct ComposerView: View {
     @EnvironmentObject private var generator: GenerationController
 
     @FocusState private var focused: Bool
+    @State private var confirmStopAll = false
 
     private var hasText: Bool {
         !app.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -29,6 +30,7 @@ struct ComposerView: View {
     var body: some View {
         VStack(spacing: 10) {
             SpeedSuggestionBar()
+            QueueChip()
             QuickChips()
 
             HStack(alignment: .bottom, spacing: 10) {
@@ -202,11 +204,35 @@ struct ComposerView: View {
     @ViewBuilder
     private var rightButton: some View {
         if generator.isGenerating {
-            CircleIconButton(systemName: "stop.fill", size: 42, filled: true) {
-                Haptics.light()
-                generator.stop()
+            // While an image is being made: Send adds to the queue, Stop stops this one.
+            HStack(spacing: 8) {
+                if hasText || usesAutoPrompt {
+                    CircleIconButton(systemName: "arrow.up", size: 42, filled: true) {
+                        send()
+                    }
+                    .opacity(needsPhoto ? 0.4 : 1)
+                    .accessibilityLabel("Add to queue")
+                    .transition(.scale.combined(with: .opacity))
+                }
+                CircleIconLabel(systemName: "stop.fill", size: 42, filled: false)
+                    .contentShape(Circle())
+                    .onTapGesture {
+                        Haptics.light()
+                        generator.stop()
+                    }
+                    .onLongPressGesture(minimumDuration: 0.5) {
+                        Haptics.light()
+                        confirmStopAll = true
+                    }
+                    .accessibilityLabel("Stop")
+                    .accessibilityHint("Long-press to stop all")
+                    .confirmationDialog("Stop all?", isPresented: $confirmStopAll, titleVisibility: .visible) {
+                        Button("Stop all (\(generator.queue.count + 1))", role: .destructive) { generator.stopAll() }
+                        Button("Cancel", role: .cancel) {}
+                    } message: {
+                        Text("Stops the current image and removes everything waiting in the queue.")
+                    }
             }
-            .accessibilityLabel("Stop")
             .transition(.scale.combined(with: .opacity))
         } else if hasText || usesAutoPrompt {
             CircleIconButton(systemName: "arrow.up", size: 42, filled: true) {
@@ -233,16 +259,21 @@ struct ComposerView: View {
         }
         focused = false
         let auto = usesAutoPrompt
-        generator.start(prompt: auto ? app.autoPromptText : app.prompt,
-                        mode: app.mode,
-                        inputImage: app.attachedImage,
-                        mask: app.maskImage,
-                        settings: settingsStore.settings,
-                        model: models.selectedModel,
-                        loras: models.enabledLoRAs,
-                        gallery: gallery,
-                        hiddenSuffix: auto ? AutoPrompt.continuation : nil,
-                        isExtend: app.extendOriginal != nil)
+        let wasBusy = generator.isGenerating
+        // Everything is copied now, so later changes don't affect this job.
+        let added = generator.enqueue(prompt: auto ? app.autoPromptText : app.prompt,
+                                      mode: app.mode,
+                                      inputImage: app.mode == .edit ? app.attachedImage : nil,
+                                      mask: app.maskImage,
+                                      settings: settingsStore.settings,
+                                      model: models.selectedModel,
+                                      loras: models.enabledLoRAs,
+                                      gallery: gallery,
+                                      hiddenSuffix: auto ? AutoPrompt.continuation : nil,
+                                      isExtend: app.extendOriginal != nil)
+        if added && wasBusy {
+            app.showToast("Queued · #\(generator.queue.count + 1)")
+        }
     }
 }
 
@@ -590,20 +621,33 @@ struct AttachmentRow: View {
                     .accessibilityLabel("Remove photo")
                 }
 
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack {
-                        Text(app.maskImage == nil ? "Strength" : "Strength (painted area)")
+                if app.extendOriginal != nil {
+                    // Extend ignores Strength: the new area is always made from fresh noise.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label("New area is always fully generated", systemImage: "sparkles")
                             .font(.system(size: 13, weight: .medium))
-                        Spacer()
-                        Text("\(Int((settingsStore.settings.strength * 100).rounded()))%")
-                            .font(.system(size: 13, weight: .medium).monospacedDigit())
+                            .foregroundStyle(.white)
+                        Text("Strength only affects Repaint. Extend uses at least \(settingsStore.settings.sampler.isFastSampler ? settingsStore.settings.steps : max(25, settingsStore.settings.steps)) steps.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Color.white.opacity(0.7))
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .foregroundStyle(.white)
-                    Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
-                        .tint(Theme.accent)
-                    Text("Will run \(GenerationSettings.stepsRun(steps: settingsStore.settings.steps, strength: settingsStore.settings.strength)) of \(settingsStore.settings.steps) steps · 100% ignores the photo")
-                        .font(.system(size: 10).monospacedDigit())
-                        .foregroundStyle(Color.white.opacity(0.7))
+                } else {
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(app.maskImage == nil ? "Strength" : "Strength (painted area)")
+                                .font(.system(size: 13, weight: .medium))
+                            Spacer()
+                            Text("\(Int((settingsStore.settings.strength * 100).rounded()))%")
+                                .font(.system(size: 13, weight: .medium).monospacedDigit())
+                        }
+                        .foregroundStyle(.white)
+                        Slider(value: $settingsStore.settings.strength, in: 0...1, step: 0.01)
+                            .tint(Theme.accent)
+                        Text("Will run \(GenerationSettings.stepsRun(steps: settingsStore.settings.steps, strength: settingsStore.settings.strength)) of \(settingsStore.settings.steps) steps · 100% ignores the photo")
+                            .font(.system(size: 10).monospacedDigit())
+                            .foregroundStyle(Color.white.opacity(0.7))
+                }
                 }
             }
 
@@ -728,5 +772,112 @@ struct SpeedSuggestionBar: View {
             .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.12), lineWidth: 1))
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+}
+
+/// "Queue · 3" while jobs are waiting; opens the queue list.
+struct QueueChip: View {
+    @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var generator: GenerationController
+
+    var body: some View {
+        if !generator.queue.isEmpty {
+            HStack {
+                Button {
+                    Haptics.light()
+                    app.showQueue = true
+                } label: {
+                    PillLabel(text: generator.queuePaused ? "Queue · \(generator.queue.count) · paused" : "Queue · \(generator.queue.count)",
+                              systemImage: "list.number", highlighted: true, showsChevron: false)
+                        .fixedSize()
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Queue, \(generator.queue.count) waiting")
+                Spacer()
+            }
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+}
+
+/// The waiting jobs: remove, move up / down, or clear all.
+struct QueueSheet: View {
+    @EnvironmentObject private var generator: GenerationController
+    @Environment(\.dismiss) private var dismiss
+    @State private var confirmClear = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SheetHeader(title: "Queue") { dismiss() }
+            if generator.queue.isEmpty {
+                Text("Nothing is waiting. While an image is being made, tap Send to add more.")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .multilineTextAlignment(.center)
+                    .padding(30)
+                Spacer()
+            } else {
+                List {
+                    Section {
+                        ForEach(Array(generator.queue.enumerated()), id: \.element.id) { index, job in
+                            row(job, index: index)
+                        }
+                        .onDelete { offsets in
+                            for i in offsets.sorted(by: >) where i < generator.queue.count {
+                                generator.removeFromQueue(generator.queue[i].id)
+                            }
+                        }
+                        .onMove { from, to in generator.moveQueue(from: from, to: to) }
+                    } footer: {
+                        Text("Jobs run one after another with the settings they had when you tapped Send. Up to \(GenerationController.maxQueue) can wait.")
+                    }
+                    Section {
+                        Button(role: .destructive) { confirmClear = true } label: {
+                            Label("Clear queue", systemImage: "trash")
+                        }
+                    }
+                }
+                .scrollContentBackground(.hidden)
+            }
+        }
+        .confirmationDialog("Clear the queue?", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("Clear \(generator.queue.count)", role: .destructive) { generator.clearQueue() }
+            Button("Cancel", role: .cancel) {}
+        }
+    }
+
+    private func row(_ job: QueuedGeneration, index: Int) -> some View {
+        HStack(spacing: 10) {
+            Text("#\(index + 2)")
+                .font(.system(size: 12, weight: .bold).monospacedDigit())
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(job.prompt)
+                    .font(.system(size: 14, weight: .medium))
+                    .lineLimit(2)
+                Text("\(job.modelName) · \(job.settings.batchSize) image\(job.settings.batchSize == 1 ? "" : "s") · \(job.size.0)×\(job.size.1)")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            VStack(spacing: 2) {
+                Button { generator.moveInQueue(job.id, by: -1) } label: { Image(systemName: "chevron.up") }
+                    .disabled(index == 0)
+                Button { generator.moveInQueue(job.id, by: 1) } label: { Image(systemName: "chevron.down") }
+                    .disabled(index == generator.queue.count - 1)
+            }
+            .buttonStyle(.borderless)
+            .font(.system(size: 13, weight: .semibold))
+            Button { generator.removeFromQueue(job.id) } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 20))
+                    .foregroundStyle(Theme.textTertiary)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("Remove from queue")
+        }
+        .padding(.vertical, 2)
     }
 }

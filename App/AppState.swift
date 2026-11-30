@@ -28,10 +28,13 @@ final class AppState: ObservableObject {
     @Published var showMaskEditor: Bool = false
     @Published var showLoRASheet: Bool = false
     @Published var showExtendEditor: Bool = false
+    @Published var showQueue: Bool = false
     /// Prompt of the gallery image being edited (used for the automatic prompt).
     @Published var attachedSourcePrompt: String?
-    /// What Apple Vision sees in the attached photo (for the automatic prompt).
-    @Published var autoPromptLabels: [String] = []
+    /// On-device description of the attached photo (for the automatic prompt).
+    @Published var autoPromptDescription: String?
+    /// Used to find the saved prompt of gallery images picked from Photos / Files.
+    weak var gallery: GalleryStore?
     /// Image waiting for delete confirmation (from a long-press menu).
     @Published var pendingDelete: GalleryItem?
     /// The photo before Extend made the canvas bigger (to undo it). nil = not extended.
@@ -50,7 +53,8 @@ final class AppState: ObservableObject {
     /// Bumped to ask the composer to focus its text field.
     @Published var focusRequest: Int = 0
 
-    func attach(_ image: UIImage) {
+    /// `data`: the original file (when known), to read the prompt saved inside it.
+    func attach(_ image: UIImage, data: Data? = nil) {
         let normalized = image.normalizedForGeneration(maxSide: 1024)
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             attachedImage = normalized
@@ -62,18 +66,36 @@ final class AppState: ObservableObject {
             mode = .edit
             tab = .imagine
         }
-        autoPromptLabels = []
+        autoPromptDescription = nil
         let id = attachmentID
+        // Candidates for matching against the gallery (same picture saved by this app).
+        let candidates: [(url: URL, ratio: Double, prompt: String)] = (gallery?.items ?? []).map {
+            ($0.imageURL, Double($0.metadata.width) / Double(max(1, $0.metadata.height)), $0.metadata.prompt)
+        }
         Task { [weak self] in
-            let labels = await AutoPrompt.labels(for: normalized)
+            // 1) The prompt saved inside the file, 2) the same picture in the gallery.
+            var found: String? = data.flatMap { ImageProvenance.embeddedPrompt(in: $0) }
+            if found == nil, let cg = normalized.cgImage, !candidates.isEmpty {
+                found = await Task.detached(priority: .utility) {
+                    ImageProvenance.matchingPrompt(for: cg, candidates: candidates)
+                }.value
+            }
             guard let self = self, self.attachmentID == id else { return }
-            self.autoPromptLabels = labels
+            if let p = found, self.attachedSourcePrompt == nil {
+                self.attachedSourcePrompt = p
+                return
+            }
+            if self.attachedSourcePrompt != nil { return }
+            // 3) Outside photos only: describe what's in it.
+            let description = await AutoPrompt.describe(normalized)
+            guard self.attachmentID == id else { return }
+            self.autoPromptDescription = description
         }
     }
 
     /// The prompt used when the box is empty while editing a photo.
     var autoPromptText: String {
-        AutoPrompt.visible(sourcePrompt: attachedSourcePrompt, labels: autoPromptLabels)
+        AutoPrompt.visible(sourcePrompt: attachedSourcePrompt, description: autoPromptDescription)
     }
 
     func removeAttachment() {

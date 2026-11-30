@@ -85,6 +85,17 @@ enum VAETiler {
         return (out, w * 8, h * 8)
     }
 
+    /// Tiled decode with any decoder: tiles of `tile` latents (8× in pixels) with
+    /// `overlap` latents blended softly, so no seams show.
+    static func decodeTiles(_ latents: MLXArray, tile: Int, overlap: Int,
+                            run: (MLXArray) -> MLXArray) -> (pixels: [Float], width: Int, height: Int) {
+        let h = latents.dim(1), w = latents.dim(2)
+        let values = latents.asType(.float32).asArray(Float.self)
+        let out = tiled(input: values, h: h, w: w, c: 4, tile: tile, overlap: overlap, num: 8, den: 1,
+                        outC: 3, align: max(4, overlap / 2), run: run)
+        return (out, w * 8, h * 8)
+    }
+
     /// Image floats [-1,1] [H,W,3] → scaled latents [1,H/8,W/8,4], encoding 512 px tiles.
     static func encode(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE, dtype: DType = .float16) -> MLXArray {
         let out = tiled(input: pixels, h: height, w: width, c: 3, tile: 512, overlap: 128, num: 1, den: 8,

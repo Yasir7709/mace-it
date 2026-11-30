@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// A model's recommended settings: look them up on Civitai (optional, needs internet)
 /// or enter them by hand. Quality levels and model switching use the saved values.
@@ -17,6 +18,9 @@ struct RecommendedSheet: View {
     @State private var searching = false
     @State private var found: Civitai.Found?
     @State private var lookupMessage: String?
+    @State private var showDebug = false
+    @State private var pickOriginal = false
+    @State private var hashing = false
 
     private var current: ImportedModel { models.models.first { $0.id == model.id } ?? model }
 
@@ -30,6 +34,23 @@ struct RecommendedSheet: View {
                         .foregroundStyle(Theme.textSecondary)
 
                     findButton
+                    if current.sha256 == nil {
+                        // Older imports have no fingerprint: pick the original file once.
+                        Button {
+                            pickOriginal = true
+                        } label: {
+                            Label(hashing ? "Reading the file…" : "Match exactly: pick the original .safetensors file",
+                                  systemImage: "doc.text.magnifyingglass")
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Theme.accent)
+                        .disabled(hashing)
+                        Text("Without it the app searches Civitai by name, which can find the wrong model.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(Theme.textTertiary)
+                    }
                     if let message = lookupMessage {
                         Text(message)
                             .font(Theme.caption)
@@ -84,6 +105,27 @@ struct RecommendedSheet: View {
             }
         }
         .onAppear(perform: load)
+        .fileImporter(isPresented: $pickOriginal,
+                      allowedContentTypes: [UTType(filenameExtension: "safetensors") ?? .data],
+                      allowsMultipleSelection: false) { result in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            hashing = true
+            let id = model.id
+            Task {
+                let hash = await Task.detached(priority: .userInitiated) { () -> String? in
+                    let accessed = url.startAccessingSecurityScopedResource()
+                    defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+                    return Civitai.sha256(of: url)
+                }.value
+                hashing = false
+                if let h = hash {
+                    models.setSHA256(id, h)
+                    find()
+                } else {
+                    lookupMessage = "Couldn't read that file."
+                }
+            }
+        }
     }
 
     // MARK: Lookup
@@ -130,7 +172,7 @@ struct RecommendedSheet: View {
             do {
                 let result = try await Civitai.find(sha256: hash, name: m.name, engine: m.engine)
                 found = result
-                if result.exampleCount == 0 {
+                if result.exampleCount == 0 && result.source != "From the model description" {
                     lookupMessage = "Found the model, but its example images have no settings. Enter them by hand."
                 }
             } catch {
@@ -144,8 +186,17 @@ struct RecommendedSheet: View {
         CompactGroup {
             VStack(alignment: .leading, spacing: 6) {
                 Text(f.modelName).font(.system(size: 15, weight: .semibold)).lineLimit(2)
-                Text("From Civitai: \(f.exampleCount) example image\(f.exampleCount == 1 ? "" : "s") · matched by \(f.matchedBy) · base \(f.baseModel)")
+                Text("\(f.source) · base \(f.baseModel)")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 3) { withAnimation { showDebug.toggle() } }
+                if showDebug {
+                    Text(f.debug.isEmpty ? "(no requests logged)" : f.debug.joined(separator: "\n"))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(Theme.textTertiary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if !f.matches(current.familyValue) {
                     Text("This looks like a \(f.baseModel) model, not \(current.familyValue.displayName) — check it's the right one.")
                         .font(Theme.caption).foregroundStyle(Color.orange)
