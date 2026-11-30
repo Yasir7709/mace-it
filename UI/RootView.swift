@@ -67,7 +67,7 @@ struct RootView: View {
     private var withSheets: some View {
         layout
             .sheet(isPresented: $app.showSettings) {
-                stores(SettingsSheet()).appSheetStyle(detents: [.medium, .large])
+                stores(SettingsSheet()).settingsSheetStyle()
             }
             .sheet(isPresented: $app.showQueue) {
                 stores(QueueSheet()).appSheetStyle(detents: [.medium, .large])
