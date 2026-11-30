@@ -29,6 +29,9 @@ struct QueuedGeneration: Identifiable {
     let loras: [ImportedLoRA]
     let hiddenSuffix: String?
     let isExtend: Bool
+    /// Chat: the message this picture belongs to, and the character (saved in Info).
+    var tag: String? = nil
+    var characterName: String? = nil
     let queuedAt = Date()
 
     var modelName: String { model?.displayName ?? "Preview" }
@@ -74,6 +77,13 @@ final class GenerationController: ObservableObject {
         return String(format: "%.1f min", seconds / 60)
     }
     private var preloadedKey: String?
+    /// Called before any image work (generation, upscale): the chat frees its model.
+    var onWillUseGPU: (() -> Void)?
+    /// Chat pictures: the tag of the image being made, and finished / failed results by tag.
+    @Published private(set) var activeTag: String?
+    @Published var taggedResults: [String: GalleryItem] = [:]
+    @Published var taggedFailures: [String: String] = [:]
+    private var activeCharacterName: String?
 
     // MARK: Queue
 
@@ -96,11 +106,13 @@ final class GenerationController: ObservableObject {
     @discardableResult
     func enqueue(prompt: String, mode: GenerationMode, inputImage: UIImage?, mask: UIImage?,
                  settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
-                 gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false) -> Bool {
+                 gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false,
+                 tag: String? = nil, characterName: String? = nil) -> Bool {
         queueGallery = gallery
         let job = QueuedGeneration(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask,
                                    settings: settings, model: model, loras: loras,
-                                   hiddenSuffix: hiddenSuffix, isExtend: isExtend)
+                                   hiddenSuffix: hiddenSuffix, isExtend: isExtend,
+                                   tag: tag, characterName: characterName)
         if !isGenerating && queue.isEmpty && !queuePaused {
             run(job)
             return true
@@ -118,7 +130,8 @@ final class GenerationController: ObservableObject {
         guard let gallery = queueGallery else { return }
         start(prompt: job.prompt, mode: job.mode, inputImage: job.inputImage, mask: job.mask,
               settings: job.settings, model: job.model, loras: job.loras, gallery: gallery,
-              hiddenSuffix: job.hiddenSuffix, isExtend: job.isExtend)
+              hiddenSuffix: job.hiddenSuffix, isExtend: job.isExtend,
+              tag: job.tag, characterName: job.characterName)
     }
 
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
@@ -180,8 +193,22 @@ final class GenerationController: ObservableObject {
                loras: [ImportedLoRA],
                gallery: GalleryStore,
                hiddenSuffix: String? = nil,
-               isExtend: Bool = false) {
+               isExtend: Bool = false,
+               tag: String? = nil,
+               characterName: String? = nil) {
         guard !isGenerating else { return }
+        activeTag = tag
+        activeCharacterName = characterName
+        // A chat picture that can't start is reported back to the chat.
+        var started = false
+        defer {
+            if !started, let t = tag {
+                taggedFailures[t] = errorMessage ?? "The picture couldn't start."
+                activeTag = nil
+            }
+        }
+        // The chat model and an image model are never in memory together.
+        onWillUseGPU?()
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         // Automatic prompts get extra wording for the engine only (never shown or saved).
@@ -287,6 +314,7 @@ final class GenerationController: ObservableObject {
         activeEstimate = nil
         statusText = kind == .preview ? "Loading model…" : preparingText(kind: kind, modelPath: model?.url.path)
         errorMessage = nil
+        started = true
         isGenerating = true
 
         let descriptor: EngineModelDescriptor? = model.map { GenerationController.descriptor(for: $0, settings: s) }
@@ -483,7 +511,7 @@ final class GenerationController: ObservableObject {
                     queue.insert(contentsOf: group.map { [$0] }, at: 0)
                     continue
                 }
-                errorMessage = failure
+                if let t = activeTag { taggedFailures[t] = failure } else { errorMessage = failure }
                 if first < jobs.count { jobs[first].state = .failed }
                 break
             }
@@ -525,7 +553,7 @@ final class GenerationController: ObservableObject {
 
             for (n, image) in finished.enumerated() {
                 let jobIndex = n < group.count ? group[n] : group[group.count - 1]
-                let metadata = ImageMetadata(
+                var metadata = ImageMetadata(
                     prompt: text,
                     negativePrompt: s.negativePrompt,
                     width: image.width,
@@ -563,10 +591,12 @@ final class GenerationController: ObservableObject {
                     peakMemoryBytes: peakMemory,
                     fastDecode: (kind == .mlx && s.fastDecode) ? true : nil
                 )
+                metadata.characterName = activeCharacterName
                 loadSeconds = 0 // later images reuse the loaded model
                 do {
-                    _ = try await gallery.add(image: image, metadata: metadata,
-                                              original: n < originals.count ? originals[n] : nil)
+                    let saved = try await gallery.add(image: image, metadata: metadata,
+                                                      original: n < originals.count ? originals[n] : nil)
+                    if let t = activeTag, taggedResults[t] == nil { taggedResults[t] = saved }
                     if jobIndex < jobs.count {
                         withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
                             jobs[jobIndex].state = .done
@@ -707,6 +737,11 @@ final class GenerationController: ObservableObject {
     }
 
     private func finish(unloadEngine: Bool) {
+        if let t = activeTag, taggedResults[t] == nil, taggedFailures[t] == nil {
+            taggedFailures[t] = "The picture was stopped."
+        }
+        activeTag = nil
+        activeCharacterName = nil
         if unloadEngine {
             engine?.unload()
             engine = nil
@@ -873,6 +908,7 @@ extension GenerationController {
             DispatchQueue.main.async { [weak self] in self?.startNextIfIdle() }
             return
         }
+        onWillUseGPU?()
         isGenerating = true
         statusText = "Upscaling…"
         let cancel = UpscaleCancel()
@@ -961,5 +997,20 @@ extension GenerationController {
         m.safeHidden = nil
         m.appVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         return m
+    }
+}
+
+extension GenerationController {
+    /// Chat: frees the image model completely before the chat model loads
+    /// (only when nothing is being made; returns false otherwise).
+    func freeImageModelForChat() async -> Bool {
+        guard !isGenerating else { return false }
+        await freeModelsForUpscale()
+        return true
+    }
+
+    /// True while a picture with this tag is waiting in the queue.
+    func isQueued(tag: String) -> Bool {
+        queue.contains { $0.tag == tag }
     }
 }

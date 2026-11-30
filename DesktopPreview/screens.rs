@@ -45,6 +45,7 @@ impl LuminaPreview {
                                 });
                         });
                     }
+                    Tab::Chat => self.chat_tab(ui),
                     Tab::Models => self.models_tab(ui),
                     Tab::Gallery => self.gallery_tab(ui),
                 }
@@ -124,7 +125,7 @@ impl LuminaPreview {
         );
         for (k, (tab, name)) in [
             (Tab::Imagine, "Imagine"),
-            (Tab::Models, "Models"),
+            (Tab::Chat, "Chat"),
             (Tab::Gallery, "Gallery"),
         ]
         .into_iter()
@@ -1310,4 +1311,90 @@ fn lora_card(ui: &mut egui::Ui, name: &str, on: bool, speed: bool, family: &str,
             }
         }
     });
+}
+
+impl LuminaPreview {
+    /// Chat tab (mirrors ChatView): character header, bubbles, an Imagine card, composer.
+    fn chat_tab(&mut self, ui: &mut egui::Ui) {
+        Frame::new().inner_margin(Margin::symmetric(14, 0)).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 19.0, Color32::from_rgb(120, 110, 240));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "M", FontId::proportional(17.0), WHITE);
+                ui.vertical(|ui| {
+                    ui.label(RichText::new("Mia").size(16.0).strong().color(WHITE));
+                    ui.label(RichText::new("Online · Qwen2.5-3B-Instruct-4bit").size(11.0).color(DIM));
+                });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 20.0, GLASS);
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, "+", FontId::proportional(18.0), WHITE);
+                });
+            });
+            ui.add_space(10.0);
+            chat_bubble(ui, "hey! how was the beach today?", true);
+            chat_bubble(ui, "Amazing, the light at sunset was unreal. I'm still in my sundress, sitting on the pier.", false);
+            chat_bubble(ui, "send me a selfie", true);
+            chat_bubble(ui, "Okay, give me a sec… here you go", false);
+            ui.horizontal(|ui| {
+                ui.add_space(36.0);
+                let (r, _) = ui.allocate_exact_size(Vec2::new(230.0, 300.0), Sense::hover());
+                let p = ui.painter();
+                p.rect_filled(r, 20.0, Color32::from_rgb(40, 36, 52));
+                let mut top = r;
+                top.set_height(r.height() * 0.55);
+                p.rect_filled(top, 20.0, Color32::from_rgb(70, 60, 110));
+                p.text(r.min + Vec2::new(14.0, 18.0), Align2::LEFT_CENTER, "Imagine", FontId::proportional(11.0), WHITE);
+                p.text(Pos2::new(r.min.x + 12.0, r.max.y - 34.0), Align2::LEFT_CENTER, "Sampling… 9/20",
+                       FontId::proportional(12.0), WHITE);
+                let bar = Rect::from_min_size(Pos2::new(r.min.x + 12.0, r.max.y - 18.0), Vec2::new(206.0, 4.0));
+                p.rect_filled(bar, 2.0, Color32::from_gray(70));
+                let mut done = bar;
+                done.set_width(bar.width() * 0.45);
+                p.rect_filled(done, 2.0, Color32::from_rgb(107, 158, 255));
+            });
+            ui.add_space(16.0);
+            Frame::new()
+                .fill(GLASS)
+                .stroke(Stroke::new(1.0, GLASS_STROKE))
+                .corner_radius(26)
+                .inner_margin(Margin::symmetric(12, 8))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(" + ").size(16.0).color(WHITE));
+                        ui.label(RichText::new("Message Mia…").size(15.0).color(DIM));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let (r, _) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 17.0, Color32::from_gray(110));
+                            ui.painter().line_segment([r.center() + Vec2::new(0.0, 7.0), r.center() - Vec2::new(0.0, 7.0)], Stroke::new(2.0, Color32::BLACK));
+                            ui.painter().line_segment([r.center() - Vec2::new(0.0, 7.0), r.center() + Vec2::new(-5.0, -2.0)], Stroke::new(2.0, Color32::BLACK));
+                            ui.painter().line_segment([r.center() - Vec2::new(0.0, 7.0), r.center() + Vec2::new(5.0, -2.0)], Stroke::new(2.0, Color32::BLACK));
+                            pill(ui, "Fast", None);
+                        });
+                    });
+                });
+        });
+    }
+}
+
+fn chat_bubble(ui: &mut egui::Ui, text: &str, user: bool) {
+    let max = ui.available_width() * 0.72;
+    let layout = if user { Layout::right_to_left(Align::Min) } else { Layout::left_to_right(Align::Min) };
+    ui.with_layout(layout, |ui| {
+        if !user {
+            let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+            ui.painter().circle_filled(r.center(), 14.0, Color32::from_rgb(120, 110, 240));
+            ui.painter().text(r.center(), Align2::CENTER_CENTER, "M", FontId::proportional(13.0), WHITE);
+        }
+        Frame::new()
+            .fill(if user { Color32::from_gray(51) } else { Color32::from_gray(28) })
+            .corner_radius(20)
+            .inner_margin(Margin::symmetric(14, 10))
+            .show(ui, |ui| {
+                ui.set_max_width(max);
+                ui.add(egui::Label::new(RichText::new(text).size(15.0).color(WHITE)).wrap());
+            });
+    });
+    ui.add_space(8.0);
 }

@@ -27,6 +27,9 @@ struct RootView: View {
                 scenePhaseChanged(phase)
             }
             .onAppear { appeared() }
+            .onChange(of: app.tab) { (_: AppTab, tab: AppTab) in
+                tabChanged(tab)
+            }
             .alert(pendingTitle, isPresented: $showPending, presenting: pendingInfo) { (info: PendingDecodeInfo) in
                 pendingActions(info)
             } message: { (_: PendingDecodeInfo) in
@@ -249,8 +252,18 @@ struct RootView: View {
         }
     }
 
+    /// Leaving the Chat frees the chat model (Imagine needs the memory).
+    private func tabChanged(_ tab: AppTab) {
+        if tab == .imagine {
+            ChatController.shared.leaveChat()
+        } else if tab != .chat {
+            ChatController.shared.isVisible = false
+        }
+    }
+
     private func appeared() {
         app.gallery = gallery
+        ChatController.shared.connect(generator: generator, models: models, settings: settingsStore, gallery: gallery)
         settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
         settingsStore.ensureSamplerSupported(by: models.activeEngine)
         if let level = settingsStore.settings.qualityLevel {
@@ -356,8 +369,8 @@ struct RootView: View {
                 FeedView()
             }
             .transition(.opacity)
-        case .models:
-            ModelsView(isSheet: false)
+        case .chat:
+            ChatView()
                 .transition(.opacity)
         case .gallery:
             GalleryView()

@@ -108,6 +108,7 @@ pub const ASPECTS: [(&str, u32, u32); 5] = [
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Tab {
     Imagine,
+    Chat,
     Models,
     Gallery,
 }
@@ -266,7 +267,7 @@ impl LuminaPreview {
         }
 
         LuminaPreview {
-            tab: if std::env::var("PREVIEW_TAB").as_deref() == Ok("models") { Tab::Models } else { Tab::Imagine },
+            tab: match std::env::var("PREVIEW_TAB").as_deref() { Ok("models") => Tab::Models, Ok("chat") => Tab::Chat, _ => Tab::Imagine },
             prompt: String::new(),
             focused: false,
             mode: Mode::Generate,

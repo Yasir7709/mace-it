@@ -2,12 +2,12 @@ import SwiftUI
 import UIKit
 
 enum AppTab: String, CaseIterable, Identifiable {
-    case imagine, models, gallery
+    case imagine, chat, gallery
     var id: String { rawValue }
     var title: String {
         switch self {
         case .imagine: return "Imagine"
-        case .models: return "Models"
+        case .chat: return "Chat"
         case .gallery: return "Gallery"
         }
     }
@@ -45,6 +45,8 @@ final class AppState: ObservableObject {
     @Published var viewerItem: GalleryItem?
     @Published var showSettings: Bool = false
     @Published var showModelsSheet: Bool = false
+    /// Open the Models screen on its "Chat models" tab.
+    @Published var modelsShowChat: Bool = false
     @Published var showPhotoPicker: Bool = false
     @Published var showCamera: Bool = false
     @Published var showImageFileImporter: Bool = false

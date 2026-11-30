@@ -31,7 +31,14 @@ struct ModelsView: View {
     var body: some View {
         VStack(spacing: 0) {
             header
-            modelList
+            ModelsTabSwitcher(showChat: $app.modelsShowChat)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 6)
+            if app.modelsShowChat {
+                ChatModelsList()
+            } else {
+                modelList
+            }
         }
         .background(Color.black.ignoresSafeArea())
         .sheet(item: $recommendedFor) { (model: ImportedModel) in
@@ -232,22 +239,24 @@ struct ModelsView: View {
 
     private var header: some View {
         HStack {
-            Text("Models & LoRAs")
+            Text("Models")
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
             Spacer()
-            Button {
-                showImporter = true
-            } label: {
-                Label("Import File", systemImage: "square.and.arrow.down")
-                    .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(.black)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(Capsule().fill(Color.white))
+            if !app.modelsShowChat {
+                Button {
+                    showImporter = true
+                } label: {
+                    Label("Import File", systemImage: "square.and.arrow.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 9)
+                        .background(Capsule().fill(Color.white))
+                }
+                .buttonStyle(PressableStyle())
+                .disabled(models.isImporting)
             }
-            .buttonStyle(PressableStyle())
-            .disabled(models.isImporting)
             if isSheet {
                 CircleIconButton(systemName: "xmark", size: 36) { dismiss() }
             }

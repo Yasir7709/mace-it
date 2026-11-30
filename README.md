@@ -422,6 +422,47 @@ shield on images made with Safe mode on.
 - Tap an image › **Info** › **Speed** to see model load time, time before the first
   step, seconds per step, image decode time and compute units.
 
+### Chat (on-device AI character that sends pictures)
+
+The middle tab is now **Chat** (Imagine | Chat | Gallery). The ☰ button still opens
+Models, which now has two tabs: **Image models** and **Chat models**.
+
+1. ☰ › Models › **Chat models** › **Download** on "Qwen2.5 3B Instruct (4-bit, ~1.8 GB)"
+   (from Hugging Face: mlx-community/Qwen2.5-3B-Instruct-4bit). Use Wi-Fi. After that it
+   works offline. Other MLX chat models: paste a name such as
+   `mlx-community/Llama-3.2-3B-Instruct-4bit` under "Import from Hugging Face".
+2. Open **Chat**. The example character "Mia" is ready; tap her name to switch
+   characters, **Create character**, or **Edit**. A character has a name, an age (18 or
+   older, always), an avatar (pick from Gallery or generate one), a personality, a fixed
+   APPEARANCE used in every picture, an optional fixed seed, and an optional LoRA with
+   trigger words. The pencil button starts a **New chat**; each character keeps its own
+   conversation.
+3. Type and send. The reply appears word by word (Stop button while it writes). The
+   pill next to the text field switches **Fast** (short replies) / **Detailed**.
+4. Ask for a picture ("send me a selfie", "show me…"). The character answers and an
+   **Imagine** card appears under the reply, fills in while the picture is made, and
+   then shows it. Tap it for the normal viewer (Save, Share, Upscale…). The picture is
+   also saved in the Gallery (Info shows the character's name).
+
+How pictures are made: the chat model adds a hidden line `<image>…</image>` describing
+the current scene; the app removes it from the chat and makes the picture from
+*appearance + scene + quality words for your image model* (natural sentences for
+realistic SD 1.5/SDXL, tags for Pony / Illustrious / NoobAI). It uses the image model,
+LoRAs and quality chosen in Imagine (plus the character's LoRA and fixed seed). If the
+model forgets the line when you clearly ask for a picture, the app asks once more just
+for the prompt. Nothing is made if the chat or prompt describes anyone under 18.
+
+Memory: the chat model and an image model are never loaded together. Before a picture
+the chat model is unloaded, and it reloads afterwards (a few seconds). Switching to
+Imagine unloads it too.
+
+If the GitHub build fails while compiling **MLXLLM / MLXLMCommon / Tokenizers / Jinja**
+with a Swift-version error, the chat libraries need a newer Xcode than 16.4. Then, in
+`.github/workflows/build-ios.yml`, set `XCODE_VERSION: "26.0"` (or the newest 26.x on the
+macos-15 runner), and in `project.yml` remove the `exactVersion` pins of MLXSwift,
+MLXSwiftLM, SwiftTransformers, SwiftCollections, SwiftCrypto and SwiftASN1 (use
+`from:` instead). Everything else stays the same.
+
 ## 7. Known limits
 
 - **SD 1.5 and SDXL only.** Flux, SD3, SD 2.x, Qwen-Image, Anima/Cosmos, HiDream,

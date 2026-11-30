@@ -23,7 +23,9 @@ packages:
   # Apple's Core ML Stable Diffusion (Phase 2). "from: 1.0.0" = newest 1.x release.
   StableDiffusion:
     url: https://github.com/apple/ml-stable-diffusion.git
-    from: "1.0.0"
+    # Pinned to 1.1.1: the unreleased main branch depends on an old swift-transformers
+    # (0.1.8) that would clash with the chat libraries below.
+    exactVersion: "1.1.1"
   # MLX Swift: runs single-file SD 1.5 and SDXL .safetensors models on the GPU.
   # The Stable Diffusion model code lives in Engines/MLX (adapted for SD 1.5), so
   # mlx-swift-examples is NOT a dependency.
@@ -32,6 +34,25 @@ packages:
     # Pinned: newer releases need Swift 6.3, but the build uses Xcode 16.4 (Swift 6.1),
     # which would pick 0.30.6 anyway. Pinning keeps every build the same.
     exactVersion: "0.30.6"
+  # On-device chat (Phase: Chat tab): MLXLLM + MLXLMCommon. 2.30.6 is the release made for
+  # mlx-swift 0.30.6 and builds with Xcode 16.4 (Swift 6.1).
+  MLXSwiftLM:
+    url: https://github.com/ml-explore/mlx-swift-lm.git
+    exactVersion: "2.30.6"
+  # Pinned helpers of the chat libraries: newer releases of these need Swift 6.2+
+  # (Xcode 26), which the Xcode 16.4 build doesn't have.
+  SwiftTransformers:
+    url: https://github.com/huggingface/swift-transformers.git
+    exactVersion: "1.1.9"
+  SwiftCollections:
+    url: https://github.com/apple/swift-collections.git
+    exactVersion: "1.2.1"
+  SwiftCrypto:
+    url: https://github.com/apple/swift-crypto.git
+    exactVersion: "3.15.1"
+  SwiftASN1:
+    url: https://github.com/apple/swift-asn1.git
+    exactVersion: "1.5.1"
 
 targets:
   MaceItAI:
@@ -54,6 +75,7 @@ targets:
       - path: Models
       - path: Settings
       - path: Storage
+      - path: Chat
     dependencies:
       - package: ZIPFoundation
       - package: StableDiffusion
@@ -64,6 +86,10 @@ targets:
         product: MLXNN
       - package: MLXSwift
         product: MLXRandom
+      - package: MLXSwiftLM
+        product: MLXLLM
+      - package: MLXSwiftLM
+        product: MLXLMCommon
     settings:
       base:
         PRODUCT_NAME: MaceItAI

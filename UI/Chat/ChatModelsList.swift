@@ -1,0 +1,210 @@
+import SwiftUI
+
+/// "Image models | Chat models" at the top of the Models screen.
+struct ModelsTabSwitcher: View {
+    @Binding var showChat: Bool
+
+    var body: some View {
+        HStack(spacing: 3) {
+            SettingsModeButton(title: "Image models", selected: !showChat) { pick(false) }
+            SettingsModeButton(title: "Chat models", selected: showChat) { pick(true) }
+        }
+        .padding(3)
+        .background(Capsule().fill(Color.white.opacity(0.06)))
+        .overlay(Capsule().stroke(SettingsStyle.border, lineWidth: 1))
+    }
+
+    private func pick(_ chat: Bool) {
+        guard chat != showChat else { return }
+        Haptics.light()
+        withAnimation(appSpring) { showChat = chat }
+    }
+}
+
+/// Chat models: the built-in download, installed models, and Hugging Face import.
+struct ChatModelsList: View {
+    @EnvironmentObject private var store: ChatModelStore
+
+    /// Downloads of other repos (from "Import from Hugging Face") that aren't finished.
+    private var otherDownloads: [String] {
+        let builtIn = Set(BuiltInChatModel.all.map { $0.repo })
+        return store.states.keys.filter { (k: String) -> Bool in !builtIn.contains(k) && !store.isInstalled(k) }.sorted()
+    }
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(store.installed) { (m: InstalledChatModel) in
+                    InstalledChatModelCard(model: m, selected: store.activeModel?.repo == m.repo)
+                        .modifier(CardListRow())
+                        .onTapGesture { withAnimation(appSpring) { store.selectedRepo = m.repo } }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                            Button(role: .destructive) {
+                                withAnimation { store.delete(m) }
+                            } label: {
+                                Label("Delete", systemImage: "trash")
+                            }
+                        }
+                }
+                ForEach(BuiltInChatModel.all.filter { (b: BuiltInChatModel) -> Bool in !store.isInstalled(b.repo) }) { (b: BuiltInChatModel) in
+                    ChatDownloadCard(title: b.title, repo: b.repo, detail: b.detail)
+                        .modifier(CardListRow())
+                }
+                ForEach(otherDownloads, id: \.self) { (repo: String) in
+                    ChatDownloadCard(title: repo.split(separator: "/").last.map(String.init) ?? repo,
+                                     repo: repo, detail: "from Hugging Face")
+                        .modifier(CardListRow())
+                }
+            } header: {
+                Text("Chat models")
+            } footer: {
+                Text("Runs fully on this iPhone with MLX. The chat model and an image model are never loaded at the same time. Swipe left to delete.")
+            }
+            Section {
+                HuggingFaceImportCard()
+                    .modifier(CardListRow())
+            } header: {
+                Text("Import from Hugging Face")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .scrollContentBackground(.hidden)
+        .onAppear { store.refresh() }
+    }
+}
+
+/// An installed chat model: name + radio, then pills.
+struct InstalledChatModelCard: View {
+    let model: InstalledChatModel
+    let selected: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            ModelCardTitleRow(title: model.name, selected: selected)
+            ModelBadgeRow(badges: InstalledChatModelCard.badges(for: model))
+            Text(model.repo)
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+        }
+        .modifier(CardChrome(selected: selected))
+    }
+
+    static func badges(for model: InstalledChatModel) -> [BadgeItem] {
+        var items: [BadgeItem] = [BadgeItem(text: "Chat", color: Theme.accent),
+                                  BadgeItem(text: "MLX", color: nil)]
+        let lower = model.repo.lowercased()
+        if lower.contains("4bit") { items.append(BadgeItem(text: "4-bit", color: nil)) }
+        if lower.contains("8bit") { items.append(BadgeItem(text: "8-bit", color: nil)) }
+        items.append(BadgeItem(text: AppPaths.formatBytes(model.sizeBytes), color: nil))
+        return items
+    }
+}
+
+/// A chat model that isn't installed: Download / progress + Cancel / error + Retry.
+struct ChatDownloadCard: View {
+    let title: String
+    let repo: String
+    let detail: String
+    @EnvironmentObject private var store: ChatModelStore
+
+    private var state: ChatModelStore.DownloadState? { store.states[repo] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                trailing
+            }
+            ModelBadgeRow(badges: [BadgeItem(text: "Chat", color: Theme.accent),
+                                   BadgeItem(text: "MLX", color: nil),
+                                   BadgeItem(text: detail, color: nil)])
+            ChatDownloadStatus(state: state, repo: repo) { store.dismissError(repo) }
+        }
+        .modifier(CardChrome(selected: false))
+    }
+
+    @ViewBuilder
+    private var trailing: some View {
+        switch state {
+        case .downloading?:
+            SmallPillButton(title: "Cancel", systemImage: "xmark", filled: false) { store.cancel(repo) }
+        case .failed?:
+            SmallPillButton(title: "Retry", systemImage: "arrow.clockwise", filled: true) { store.download(repo) }
+        case nil:
+            SmallPillButton(title: "Download", systemImage: "arrow.down.circle", filled: true) { store.download(repo) }
+        }
+    }
+}
+
+struct ChatDownloadStatus: View {
+    let state: ChatModelStore.DownloadState?
+    let repo: String
+    let onDismiss: () -> Void
+
+    var body: some View {
+        switch state {
+        case .downloading(let fraction)?:
+            HStack(spacing: 8) {
+                ProgressView(value: fraction).tint(Theme.accent)
+                Text(fraction > 0 ? "\(Int((fraction * 100).rounded()))%" : "Starting…")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Color.secondary)
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+        case .failed(let message)?:
+            VStack(alignment: .leading, spacing: 3) {
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Dismiss", action: onDismiss)
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        case nil:
+            Text("Hugging Face: \(repo) · works offline after the download")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+                .lineLimit(2)
+        }
+    }
+}
+
+/// Paste an mlx-community repo name to download another chat model.
+struct HuggingFaceImportCard: View {
+    @EnvironmentObject private var store: ChatModelStore
+    @State private var repo: String = ""
+
+    private var valid: Bool { ChatModelStore.isValidRepo(repo.trimmingCharacters(in: .whitespaces)) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                TextField("mlx-community/Llama-3.2-3B-Instruct-4bit", text: $repo)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .font(.system(size: 14))
+                    .padding(.horizontal, 12)
+                    .frame(height: 36)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                SmallPillButton(title: "Download", systemImage: "arrow.down.circle", filled: valid) {
+                    store.download(repo.trimmingCharacters(in: .whitespaces))
+                    repo = ""
+                }
+                .disabled(!valid)
+            }
+            Text("Paste an MLX chat model name from huggingface.co (mlx-community, 4-bit, about 1–3B parameters fits best). Qwen, Llama, Gemma, Phi and Mistral types work.")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .modifier(CardChrome(selected: false))
+    }
+}

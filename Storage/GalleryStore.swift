@@ -50,6 +50,8 @@ struct ImageMetadata: Codable, Hashable {
     var peakMemoryBytes: Int64? = nil
     /// Final image decoded with the tiny decoder ("Fast decode").
     var fastDecode: Bool? = nil
+    /// Made in the Chat tab by this character.
+    var characterName: String? = nil
     /// Upscaled copy: the upscaler's name, the factor asked for, and the original size.
     var upscaledWith: String? = nil
     var upscaleFactor: Int? = nil

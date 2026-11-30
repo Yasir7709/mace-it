@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Menu button · Imagine | Models | Gallery switcher · settings button.
+/// Menu button (Models) · Imagine | Chat | Gallery switcher · settings button.
 struct TopBar: View {
     @EnvironmentObject private var app: AppState
     @Namespace private var switcher

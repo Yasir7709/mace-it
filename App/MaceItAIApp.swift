@@ -20,6 +20,7 @@ struct MaceItAIApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
                     // Free memory if iOS asks (works with or without the increased-memory entitlement).
                     generator.unloadModel()
+                    if !ChatController.shared.isReplying { ChatEngine.shared.unload() }
                     ThumbnailCache.shared.clear()
                 }
         }
@@ -38,5 +39,9 @@ extension View {
             .environmentObject(gallery)
             .environmentObject(photos)
             .environmentObject(generator)
+            .environmentObject(CharacterStore.shared)
+            .environmentObject(ChatModelStore.shared)
+            .environmentObject(ChatEngine.shared)
+            .environmentObject(ChatController.shared)
     }
 }

@@ -597,6 +597,9 @@ struct MetadataSheet: View {
                       systemImage: "checkmark.shield")
                     .foregroundStyle(Theme.accent)
             }
+            if let name = m.characterName {
+                LabeledContent("Character", value: name)
+            }
             LabeledContent("Model", value: m.modelName)
             LabeledContent("Engine", value: m.engine.displayName)
             LabeledContent("Mode", value: m.mode.displayName)

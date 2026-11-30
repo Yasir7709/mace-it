@@ -31,6 +31,20 @@ enum AppPaths {
         return url
     }
 
+    /// Chat: characters, conversations, avatars and attached photos.
+    static var chatFolder: URL {
+        let url = applicationSupport.appendingPathComponent("Chat", isDirectory: true)
+        ensureDirectory(url)
+        return url
+    }
+
+    /// Downloaded MLX chat models (Hugging Face layout: models/<org>/<name>).
+    static var chatModelsFolder: URL {
+        let url = applicationSupport.appendingPathComponent("ChatModels", isDirectory: true)
+        ensureDirectory(url)
+        return url
+    }
+
     /// Documents (visible in the Files app). Generated images + JSON sidecars live here.
     static var documents: URL {
         return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
