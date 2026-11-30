@@ -30,22 +30,31 @@ struct UpscalerCard: View {
 /// The UPSCALERS section of the Models list.
 struct UpscalersSection: View {
     @EnvironmentObject private var models: ModelStore
+    @ObservedObject private var downloader: UpscalerDownloader = UpscalerDownloader.shared
     @State private var renaming: ImportedUpscaler?
     @State private var renameText: String = ""
 
+    /// Built-in upscalers that aren't in the app yet (shown with a Download button).
+    private var notInstalled: [BuiltInUpscaler] {
+        BuiltInUpscaler.all.filter { (b: BuiltInUpscaler) -> Bool in !models.isInstalled(b) }
+    }
+
     var body: some View {
         Section {
-            if models.upscalers.isEmpty {
-                EmptyRow(icon: "arrow.up.left.and.arrow.down.right.magnifyingglass",
-                         text: "No upscalers yet. Import RealESRGAN_x4plus (.pth or .safetensors) to make images 2x or 4x bigger.")
-            }
             ForEach(models.upscalers) { (up: ImportedUpscaler) in
                 row(up)
+            }
+            ForEach(notInstalled) { (b: BuiltInUpscaler) in
+                BuiltInUpscalerCard(item: b, state: downloader.states[b.id],
+                                    onDownload: { downloader.start(b, models: models) },
+                                    onCancel: { downloader.cancel(b) },
+                                    onDismiss: { downloader.dismissError(b) })
+                    .modifier(CardListRow())
             }
         } header: {
             Text("Upscalers")
         } footer: {
-            Text("ESRGAN / Real-ESRGAN models. Long-press an image and choose Upscale.")
+            Text("ESRGAN / Real-ESRGAN models. Download once, then they work offline. Or use Import File for your own .pth / .safetensors. Long-press an image and choose Upscale.")
         }
         .alert("Rename upscaler", isPresented: renameBinding) {
             TextField("Name", text: $renameText)
@@ -94,7 +103,7 @@ struct UpscalersSection: View {
 
 @MainActor
 enum UpscaleActions {
-    static let noUpscalerNote: String = "Import an upscaler model (e.g. RealESRGAN_x4plus) from the Models screen."
+    static let noUpscalerNote: String = "Import an upscaler model (e.g. RealESRGAN_x4plus) from the Models screen, or tap Download there."
 
     static func start(_ item: GalleryItem, factor: Int, models: ModelStore, generator: GenerationController,
                       gallery: GalleryStore, app: AppState) {
@@ -197,5 +206,126 @@ struct UpscaleStatusContent: View {
         .background(.ultraThinMaterial, in: Capsule())
         .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
         .padding(.horizontal, 16)
+    }
+}
+
+// MARK: - Built-in downloads
+
+/// A built-in upscaler that isn't installed yet: Download button, progress bar,
+/// or the error with Retry (Import File stays available as a backup).
+struct BuiltInUpscalerCard: View {
+    let item: BuiltInUpscaler
+    let state: UpscalerDownloader.State?
+    let onDownload: () -> Void
+    let onCancel: () -> Void
+    let onDismiss: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            HStack(alignment: .center, spacing: 8) {
+                Text(item.title)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color.white)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                trailingButton
+            }
+            ModelBadgeRow(badges: BuiltInUpscalerCard.badges(for: item))
+            BuiltInUpscalerStatus(state: state, onDismiss: onDismiss)
+        }
+        .modifier(CardChrome(selected: false))
+    }
+
+    static func badges(for item: BuiltInUpscaler) -> [BadgeItem] {
+        return [
+            BadgeItem(text: "Upscaler", color: UpscalerCard.tint),
+            BadgeItem(text: "4x", color: nil),
+            BadgeItem(text: item.kind.capitalized, color: nil),
+            BadgeItem(text: item.sizeText, color: nil)
+        ]
+    }
+
+    @ViewBuilder
+    private var trailingButton: some View {
+        switch state {
+        case .downloading?:
+            SmallPillButton(title: "Cancel", systemImage: "xmark", filled: false, action: onCancel)
+        case .preparing?:
+            ProgressView().tint(UpscalerCard.tint)
+        case .failed?:
+            SmallPillButton(title: "Retry", systemImage: "arrow.clockwise", filled: true, action: onDownload)
+        case nil:
+            SmallPillButton(title: "Download", systemImage: "arrow.down.circle", filled: true, action: onDownload)
+        }
+    }
+}
+
+/// Progress bar / "Preparing…" / error line under a built-in upscaler.
+struct BuiltInUpscalerStatus: View {
+    let state: UpscalerDownloader.State?
+    let onDismiss: () -> Void
+
+    var body: some View {
+        switch state {
+        case .downloading(let fraction)?:
+            HStack(spacing: 8) {
+                ProgressView(value: fraction)
+                    .tint(UpscalerCard.tint)
+                Text(fraction > 0 ? "\(Int((fraction * 100).rounded()))%" : "Starting…")
+                    .font(.system(size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(Color.secondary)
+                    .frame(minWidth: 44, alignment: .trailing)
+            }
+        case .preparing?:
+            Text("Preparing the upscaler (one time)…")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+        case .failed(let message)?:
+            VStack(alignment: .leading, spacing: 3) {
+                Text(message)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("Backup: download the .pth in Safari, then use Import File.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Dismiss", action: onDismiss)
+                    .font(.system(size: 11, weight: .semibold))
+                    .buttonStyle(.plain)
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        case nil:
+            Text("Not installed · downloads from the official Real-ESRGAN GitHub page")
+                .font(.system(size: 11))
+                .foregroundStyle(Color.secondary)
+                .lineLimit(2)
+        }
+    }
+}
+
+/// Compact pill button used on cards (Download / Cancel / Retry).
+struct SmallPillButton: View {
+    let title: String
+    let systemImage: String
+    let filled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: systemImage)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize(horizontal: true, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 28)
+            .background(Capsule().fill(filled ? Color.white : Theme.fillStrong))
+            .foregroundStyle(filled ? Color.black : Theme.textPrimary)
+        }
+        .buttonStyle(.plain)
     }
 }

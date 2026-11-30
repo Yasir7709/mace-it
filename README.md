@@ -326,9 +326,11 @@ freed first, and if there still isn't enough it uses 1.25× or skips the pass wi
 
 ### Upscaler (make an image 2x or 4x bigger)
 
-1. Download an ESRGAN / Real-ESRGAN upscaler, for example **RealESRGAN_x4plus.pth**
-   (photos) or **RealESRGAN_x4plus_anime_6B.pth** (anime), from the Real-ESRGAN
-   GitHub releases page or Hugging Face. `.pth` and `.safetensors` both work.
+1. Easiest: Models › **Upscalers** › tap **Download** on "Real-ESRGAN x4plus" (realistic,
+   64 MB) or "Real-ESRGAN x4plus Anime 6B" (anime, 17 MB). They come from the official
+   Real-ESRGAN GitHub releases; after the download they work fully offline. If the
+   download fails you see the reason; then download the same .pth in Safari and use
+   Import File (backup). Other ESRGAN files (.pth or .safetensors) can be imported too.
 2. Models › **Import File** › pick it. The app checks that it is an upscaler (RRDBNet)
    and reads its scale (2x / 4x) and type (Standard 23 blocks or Anime 6B). It appears
    under **Upscalers**; tap a card to choose which one is used.

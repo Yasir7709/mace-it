@@ -449,6 +449,22 @@ final class ModelStore: ObservableObject {
         return upscalers.first
     }
 
+    /// Adds a downloaded built-in upscaler (replacing an older copy of the same file).
+    func addUpscaler(_ upscaler: ImportedUpscaler) {
+        for old in upscalers where old.name == upscaler.name && old.relativePath != upscaler.relativePath {
+            try? FileManager.default.removeItem(at: old.url)
+        }
+        upscalers.removeAll { $0.name == upscaler.name }
+        upscalers.append(upscaler)
+        if activeUpscaler == nil || selectedUpscalerID == nil { selectedUpscalerID = upscaler.id }
+        save()
+    }
+
+    /// True when this built-in upscaler is already in the app (downloaded or imported).
+    func isInstalled(_ item: BuiltInUpscaler) -> Bool {
+        upscalers.contains { $0.name.lowercased() == item.fileBase.lowercased() }
+    }
+
     func selectUpscaler(_ upscaler: ImportedUpscaler) {
         selectedUpscalerID = upscaler.id
     }

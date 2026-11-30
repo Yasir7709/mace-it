@@ -647,11 +647,44 @@ impl LuminaPreview {
                     pill(ui, "33.5 MB", None);
                 });
             });
+            ui.add_space(8.0);
+            card_frame(false).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.spacing_mut().item_spacing = Vec2::new(6.0, 7.0);
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Real-ESRGAN x4plus Anime 6B").size(15.0).strong().color(WHITE));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        Frame::new()
+                            .fill(WHITE)
+                            .corner_radius(14)
+                            .inner_margin(Margin::symmetric(10, 5))
+                            .show(ui, |ui| {
+                                ui.label(RichText::new("Download").size(12.0).strong().color(Color32::BLACK));
+                            });
+                    });
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 5.0);
+                    pill(ui, "Upscaler", Some(Color32::from_rgb(89, 217, 191)));
+                    pill(ui, "4x", None);
+                    pill(ui, "Anime", None);
+                    pill(ui, "17 MB", None);
+                });
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - 44.0;
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(w, 6.0), Sense::hover());
+                    ui.painter().rect_filled(r, 3.0, Color32::from_gray(60));
+                    let mut done = r;
+                    done.set_width(r.width() * 0.42);
+                    ui.painter().rect_filled(done, 3.0, Color32::from_rgb(89, 217, 191));
+                    ui.label(RichText::new("42%").size(11.0).color(DIM));
+                });
+            });
             ui.add_space(6.0);
             ui.horizontal(|ui| {
                 ui.add_space(12.0);
                 ui.label(
-                    RichText::new("ESRGAN / Real-ESRGAN models. Long-press an image and choose Upscale.").color(DIM).size(11.0),
+                    RichText::new("Download once, then they work offline. Or use Import File.").color(DIM).size(11.0),
                 );
             });
         });

@@ -820,7 +820,7 @@ extension GenerationController {
     /// Starts now, or after the current image when one is being made.
     func upscale(_ item: GalleryItem, factor: Int, upscaler: ImportedUpscaler?, gallery: GalleryStore) {
         guard let upscaler = upscaler else {
-            notice = "Import an upscaler model (e.g. RealESRGAN_x4plus) from the Models screen."
+            notice = UpscaleActions.noUpscalerNote
             return
         }
         queueGallery = gallery
