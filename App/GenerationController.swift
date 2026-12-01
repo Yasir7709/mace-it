@@ -32,6 +32,8 @@ struct QueuedGeneration: Identifiable {
     /// Chat: the message this picture belongs to, and the character (saved in Info).
     var tag: String? = nil
     var characterName: String? = nil
+    /// Chat: the outfit / pose the app worked out (shown in Info).
+    var promptNotes: String? = nil
     let queuedAt = Date()
 
     var modelName: String { model?.displayName ?? "Preview" }
@@ -84,6 +86,7 @@ final class GenerationController: ObservableObject {
     @Published var taggedResults: [String: GalleryItem] = [:]
     @Published var taggedFailures: [String: String] = [:]
     private var activeCharacterName: String?
+    private var activePromptNotes: String?
 
     // MARK: Queue
 
@@ -107,12 +110,12 @@ final class GenerationController: ObservableObject {
     func enqueue(prompt: String, mode: GenerationMode, inputImage: UIImage?, mask: UIImage?,
                  settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
                  gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false,
-                 tag: String? = nil, characterName: String? = nil) -> Bool {
+                 tag: String? = nil, characterName: String? = nil, promptNotes: String? = nil) -> Bool {
         queueGallery = gallery
         let job = QueuedGeneration(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask,
                                    settings: settings, model: model, loras: loras,
                                    hiddenSuffix: hiddenSuffix, isExtend: isExtend,
-                                   tag: tag, characterName: characterName)
+                                   tag: tag, characterName: characterName, promptNotes: promptNotes)
         if !isGenerating && queue.isEmpty && !queuePaused {
             run(job)
             return true
@@ -131,7 +134,7 @@ final class GenerationController: ObservableObject {
         start(prompt: job.prompt, mode: job.mode, inputImage: job.inputImage, mask: job.mask,
               settings: job.settings, model: job.model, loras: job.loras, gallery: gallery,
               hiddenSuffix: job.hiddenSuffix, isExtend: job.isExtend,
-              tag: job.tag, characterName: job.characterName)
+              tag: job.tag, characterName: job.characterName, promptNotes: job.promptNotes)
     }
 
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
@@ -203,10 +206,12 @@ final class GenerationController: ObservableObject {
                hiddenSuffix: String? = nil,
                isExtend: Bool = false,
                tag: String? = nil,
-               characterName: String? = nil) {
+               characterName: String? = nil,
+               promptNotes: String? = nil) {
         guard !isGenerating else { return }
         activeTag = tag
         activeCharacterName = characterName
+        activePromptNotes = promptNotes
         // A chat picture that can't start is reported back to the chat.
         var started = false
         defer {
@@ -605,6 +610,7 @@ final class GenerationController: ObservableObject {
                     fastDecode: (kind == .mlx && s.fastDecode) ? true : nil
                 )
                 metadata.characterName = activeCharacterName
+                metadata.promptNotes = activePromptNotes
                 metadata.finalPrompt = engineText
                 metadata.finalNegativePrompt = engineNegative
                 loadSeconds = 0 // later images reuse the loaded model
@@ -757,6 +763,7 @@ final class GenerationController: ObservableObject {
         }
         activeTag = nil
         activeCharacterName = nil
+        activePromptNotes = nil
         if unloadEngine {
             engine?.unload()
             engine = nil

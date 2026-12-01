@@ -379,7 +379,10 @@ final class ChatController: ObservableObject {
         let safe: Bool = settingsStore?.settings.safeMode ?? false
         // The app's outfit (from what the user wrote), so removed clothes aren't carried over.
         let outfit: OutfitState = outfitBefore(replyID)
-        let outfitText: String? = PromptBuilder.outfitInstruction(outfit, safeMode: safe)
+        let pose: PoseState = poseBefore(replyID).now
+        let parts: [String] = [PromptBuilder.outfitInstruction(outfit, safeMode: safe), PosePrompt.instruction(pose)]
+            .compactMap { $0 }
+        let outfitText: String? = parts.isEmpty ? nil : parts.joined(separator: " ")
         let turns: [ChatTurn] = [
             ChatTurn(role: .system, content: ChatPrompts.sceneSystem(style: style, safeMode: safe)),
             ChatTurn(role: .user, content: ChatPrompts.sceneRequest(characterName: character.name, transcript: transcript,
@@ -662,12 +665,18 @@ final class ChatController: ObservableObject {
         let style = ChatPromptStyle.forModel(model)
         let base = settingsStore.settings
         // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
+        let poses = poseBefore(replyID)
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene,
-                                                           outfit: outfitBefore(replyID), style: style, settings: base)
+                                                           outfit: outfitBefore(replyID), pose: poses.now,
+                                                           style: style, settings: base)
         let prompt = built.positive
         var settings = ChatController.pictureSettings(base: base, character: character, model: model)
         settings.negativePrompt = built.negative
-        if newSeed { settings.seed = -1 }
+        // A fixed seed keeps the same composition: a new pose or view gets a new seed.
+        let poseChanged: Bool = poses.lastPicture.map { (p: PoseState) -> Bool in p != poses.now } ?? false
+        if newSeed || poseChanged { settings.seed = -1 }
+        var notes: String = built.notes ?? ""
+        if poseChanged && character.useFixedSeed { notes += "\nNew seed: the pose or view changed" }
         let loras = ChatController.pictureLoRAs(models: models, character: character)
         characters.update(replyID) { (e: inout ChatEntry) in
             e.imageStatus = .queued
@@ -680,7 +689,8 @@ final class ChatController: ObservableObject {
         engine.unload()
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
                                    model: model, loras: loras, gallery: gallery,
-                                   tag: replyID.uuidString, characterName: character.name)
+                                   tag: replyID.uuidString, characterName: character.name,
+                                   promptNotes: notes.isEmpty ? nil : notes)
         if !ok {
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.imageStatus = .failed
@@ -699,36 +709,50 @@ final class ChatController: ObservableObject {
         return PromptBuilder.outfit(replaying: Array(entries[..<i]))
     }
 
+    /// The pose / camera for this reply's picture, and the one of the picture before it.
+    private func poseBefore(_ replyID: UUID) -> (now: PoseState, lastPicture: PoseState?) {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        guard let i = entries.firstIndex(where: { $0.id == replyID }) else { return PosePrompt.history(entries) }
+        return PosePrompt.history(Array(entries[..<i]))
+    }
+
     /// Settings › About › Test chat prompt: the final prompts a message would give in the
     /// current chat, without generating anything.
     func previewPicturePrompt(userText: String, scene: String) -> ChatPromptPreview {
         guard let settingsStore = settingsStore else {
-            return ChatPromptPreview(positive: "", negative: "", outfit: "", sceneNote: "", note: "Not ready yet.")
+            return ChatPromptPreview(positive: "", negative: "", outfit: "", pose: "", sceneNote: "", note: "Not ready yet.")
         }
         let conversationID: UUID? = characters.currentConversationID
         let entries: [ChatEntry] = conversationID.map { (id: UUID) -> [ChatEntry] in characters.entries(conversation: id) } ?? []
         let effective: ChatCharacter? = conversationID.flatMap { (id: UUID) -> ChatCharacter? in characters.effectiveCharacter(conversation: id) }
         guard let character = effective ?? characters.selected else {
-            return ChatPromptPreview(positive: "", negative: "", outfit: "", sceneNote: "", note: "Pick a character in Chat first.")
+            return ChatPromptPreview(positive: "", negative: "", outfit: "", pose: "", sceneNote: "", note: "Pick a character in Chat first.")
         }
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(userText)
             || ChatPrompts.mentionsMinor(scene) || ChatPrompts.mentionsMinor(character.appearance) {
-            return ChatPromptPreview(positive: "", negative: "", outfit: "", sceneNote: "",
+            return ChatPromptPreview(positive: "", negative: "", outfit: "", pose: "", sceneNote: "",
                                      note: "No picture: images of anyone under 18 are never made.")
         }
         let base: GenerationSettings = settingsStore.settings
         let outfit: OutfitState = PromptBuilder.apply(message: userText, to: PromptBuilder.outfit(replaying: entries))
+        let poses = PosePrompt.history(entries)
+        let pose: PoseState = PosePrompt.apply(message: userText, to: poses.now)
         let style = ChatPromptStyle.forModel(pictureModel(for: character))
-        let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: outfit,
+        let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: outfit, pose: pose,
                                                            style: style, settings: base)
         var s = base
         s.negativePrompt = built.negative
         let final: BuiltPrompt = PromptBuilder.engine(prompt: built.positive, hiddenSuffix: nil, settings: s,
                                                       addGlobalPositive: false)
-        let sceneNote: String = PromptBuilder.outfitInstruction(outfit, safeMode: base.safeMode) ?? "None"
-        let note: String = "\(character.name) · Safe mode \(base.safeMode ? "on" : "off") · \(entries.count) messages in this chat"
+        let sceneParts: [String] = [PromptBuilder.outfitInstruction(outfit, safeMode: base.safeMode), PosePrompt.instruction(pose)]
+            .compactMap { $0 }
+        let sceneNote: String = sceneParts.isEmpty ? "None" : sceneParts.joined(separator: " ")
+        let changed: Bool = poses.lastPicture.map { (p: PoseState) -> Bool in p != pose } ?? false
+        var note: String = "\(character.name) · Safe mode \(base.safeMode ? "on" : "off") · \(entries.count) messages in this chat"
+        if changed && character.useFixedSeed { note += " · new seed (pose or view changed)" }
         return ChatPromptPreview(positive: final.positive, negative: final.negative,
-                                 outfit: (built.outfit ?? outfit).summary, sceneNote: sceneNote, note: note)
+                                 outfit: (built.outfit ?? outfit).summary, pose: pose.summary,
+                                 sceneNote: sceneNote, note: note)
     }
 
     /// The character's preferred image model, or the one selected in Imagine.

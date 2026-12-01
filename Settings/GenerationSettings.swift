@@ -19,29 +19,50 @@ struct SizePreset: Hashable, Identifiable {
     ]
 }
 
-/// Aspect ratios offered by the composer's aspect chip.
-/// Sizes stay multiples of 64, which SD 1.5 needs.
+/// Aspect ratios offered by the composer's aspect chip. THE size table for every place
+/// (Imagine size menu, character aspect ratio, chat pictures). All multiples of 64.
 enum AspectRatio: String, CaseIterable, Identifiable {
+    case square = "1:1"
     case portrait2x3 = "2:3"
     case landscape3x2 = "3:2"
-    case square = "1:1"
     case tall9x16 = "9:16"
     case wide16x9 = "16:9"
 
     var id: String { rawValue }
 
-    var size: (width: Int, height: Int) {
+    /// SD 1.5 size.
+    var size: (width: Int, height: Int) { size(sdxl: false) }
+
+    /// SD 1.5: 512×512, 512×768, 768×512, 512×896, 896×512.
+    /// SDXL: 1024×1024, 832×1216, 1216×832, 768×1344, 1344×768.
+    func size(sdxl: Bool) -> (width: Int, height: Int) {
         switch self {
-        case .portrait2x3: return (512, 768)
-        case .landscape3x2: return (768, 512)
-        case .square: return (512, 512)
-        case .tall9x16: return (448, 768)
-        case .wide16x9: return (768, 448)
+        case .square: return sdxl ? (1024, 1024) : (512, 512)
+        case .portrait2x3: return sdxl ? (832, 1216) : (512, 768)
+        case .landscape3x2: return sdxl ? (1216, 832) : (768, 512)
+        case .tall9x16: return sdxl ? (768, 1344) : (512, 896)
+        case .wide16x9: return sdxl ? (1344, 768) : (896, 512)
         }
     }
 
+    /// The ratio whose SD 1.5 or SDXL size is exactly this.
     static func matching(width: Int, height: Int) -> AspectRatio? {
-        return AspectRatio.allCases.first { $0.size.width == width && $0.size.height == height }
+        AspectRatio.allCases.first { (r: AspectRatio) -> Bool in
+            let a = r.size(sdxl: false)
+            let b = r.size(sdxl: true)
+            return (a.width == width && a.height == height) || (b.width == width && b.height == height)
+        }
+    }
+
+    /// The ratio closest in shape to this size.
+    static func nearest(width: Int, height: Int) -> AspectRatio {
+        let ratio: Double = log(Double(max(1, width)) / Double(max(1, height)))
+        let best: AspectRatio? = AspectRatio.allCases.min { (a: AspectRatio, b: AspectRatio) -> Bool in
+            let sa = a.size(sdxl: false)
+            let sb = b.size(sdxl: false)
+            return abs(log(Double(sa.width) / Double(sa.height)) - ratio) < abs(log(Double(sb.width) / Double(sb.height)) - ratio)
+        }
+        return best ?? .portrait2x3
     }
 }
 

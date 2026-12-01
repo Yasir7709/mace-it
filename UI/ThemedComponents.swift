@@ -55,26 +55,51 @@ struct ThemedMenuItem: Identifiable {
     }
 }
 
-/// Glass popover menu opened by tapping `label`.
+/// Glass popover menu opened by tapping `label`. Every menu in the app uses this (see
+/// CLAUDE.md › Menus): it closes the keyboard first, is exactly as tall as its rows, never
+/// taller than the space above (or below) the button, scrolls inside when needed and
+/// scrolls the selected row into view.
 struct ThemedMenu<Label: View>: View {
     let items: [ThemedMenuItem]
     var title: String? = nil
-    var width: CGFloat = 250
-    var arrowEdge: Edge = .top
+    var width: CGFloat = 280
+    /// Kept for older callers; menus open above their button when there is room.
+    var arrowEdge: Edge = .bottom
     @ViewBuilder let label: () -> Label
-    @State private var open = false
-    /// Where the button is on screen (decides up / down and the menu's height).
-    @State private var anchor: CGRect = .zero
 
-    /// Opens downward when there is room, otherwise upward; never taller than the space.
-    private var layout: ThemedMenuLayout {
-        ThemedMenuLayout.make(anchor: anchor, items: items, hasTitle: title != nil, preferred: arrowEdge)
+    var body: some View {
+        ThemedPopover(width: width,
+                      estimate: ThemedMenuLayout.contentHeight(items: items, hasTitle: title != nil),
+                      scrollTarget: items.first(where: { $0.selected })?.id,
+                      label: label) { (close: @escaping () -> Void) in
+            ThemedMenuRows(title: title, items: items, dismiss: close)
+        }
+    }
+}
+
+/// The engine behind every themed menu and chip popup: keyboard first, then a popover
+/// sized to its content within the free space, with an arrow pointing at the button.
+struct ThemedPopover<Label: View, Content: View>: View {
+    var width: CGFloat = 280
+    /// Rough height before the real one is measured.
+    var estimate: CGFloat = 200
+    /// Scrolled into view when it opens (e.g. the selected row).
+    var scrollTarget: UUID? = nil
+    @ViewBuilder let label: () -> Label
+    @ViewBuilder let content: (@escaping () -> Void) -> Content
+    @State private var open = false
+    /// Where the button is on screen (decides above / below and the height).
+    @State private var anchor: CGRect = .zero
+    @State private var layout: ThemedMenuLayout = ThemedMenuLayout(edge: .bottom, maxHeight: 400)
+
+    private var panelWidth: CGFloat {
+        min(ThemedMenuLayout.maxWidth, max(width, anchor.width))
     }
 
     var body: some View {
         Button {
             Haptics.light()
-            open = true
+            show()
         } label: {
             label()
         }
@@ -86,40 +111,73 @@ struct ThemedMenu<Label: View>: View {
                     .onChange(of: g.frame(in: .global)) { (_: CGRect, f: CGRect) in anchor = f }
             }
         }
-        .popover(isPresented: $open, arrowEdge: layout.edge) {
-            ThemedMenuPanel(title: title, items: items, width: width, maxHeight: layout.maxHeight) { open = false }
-                .presentationCompactAdaptation(.popover)
-                .presentationBackground(.ultraThinMaterial)
+        .onAppear { KeyboardWatch.shared.start() }
+        .popover(isPresented: $open, attachmentAnchor: .rect(.bounds), arrowEdge: layout.edge) {
+            ThemedPopoverPanel(width: panelWidth, maxHeight: layout.maxHeight, estimate: estimate,
+                               scrollTarget: scrollTarget) {
+                content({ open = false })
+            }
+            .presentationCompactAdaptation(.popover)
+            .presentationBackground(.ultraThinMaterial)
+            .presentationCornerRadius(Theme.radiusMenu)
+        }
+    }
+
+    /// Closes the keyboard first (the button moves down with it), then opens the menu.
+    private func show() {
+        if KeyboardWatch.shared.visible {
+            KeyboardWatch.dismiss()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.32) {
+                layout = ThemedMenuLayout.make(anchor: anchor, needed: estimate)
+                open = true
+            }
+        } else {
+            layout = ThemedMenuLayout.make(anchor: anchor, needed: estimate)
+            open = true
         }
     }
 }
 
-struct ThemedMenuPanel: View {
-    let title: String?
-    let items: [ThemedMenuItem]
+/// Scrolls only when the content is taller than the space; otherwise exactly its height.
+struct ThemedPopoverPanel<Content: View>: View {
     let width: CGFloat
-    var maxHeight: CGFloat = 600
-    let dismiss: () -> Void
+    let maxHeight: CGFloat
+    let estimate: CGFloat
+    var scrollTarget: UUID? = nil
+    @ViewBuilder let content: () -> Content
+    @State private var measured: CGFloat = 0
 
     var body: some View {
-        let height: CGFloat = min(maxHeight, ThemedMenuLayout.contentHeight(items: items, hasTitle: title != nil))
-        ScrollView(.vertical, showsIndicators: height < ThemedMenuLayout.contentHeight(items: items, hasTitle: title != nil)) {
-            rows
+        let full: CGFloat = measured > 0 ? measured : estimate
+        let height: CGFloat = min(maxHeight, full)
+        ScrollViewReader { (proxy: ScrollViewProxy) in
+            ScrollView(.vertical, showsIndicators: full > maxHeight + 1) {
+                content()
+                    .frame(width: width, alignment: .leading)
+                    .onGeometryChange(for: CGFloat.self, of: { (g: GeometryProxy) -> CGFloat in g.size.height },
+                                      action: { (h: CGFloat) in measured = h })
+            }
+            .scrollBounceBehavior(.basedOnSize)
+            .onAppear {
+                guard let target = scrollTarget else { return }
+                DispatchQueue.main.async { proxy.scrollTo(target, anchor: .center) }
+            }
         }
         .frame(width: width, height: height)
         .preferredColorScheme(.dark)
     }
+}
 
-    private var rows: some View {
+/// Rows of a ThemedMenu: optional section header, rows and dividers.
+struct ThemedMenuRows: View {
+    let title: String?
+    let items: [ThemedMenuItem]
+    let dismiss: () -> Void
+
+    var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let t = title {
-                Text(t.uppercased())
-                    .font(.system(size: 11, weight: .semibold))
-                    .kerning(0.5)
-                    .foregroundStyle(Theme.textTertiary)
-                    .padding(.horizontal, 12)
-                    .padding(.top, 6)
-                    .padding(.bottom, 2)
+                ThemedMenuHeader(text: t)
             }
             ForEach(items) { (item: ThemedMenuItem) in
                 if item.isDivider {
@@ -130,6 +188,7 @@ struct ThemedMenuPanel: View {
                         // Let the popover close first (the action may open a sheet or picker).
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { item.action() }
                     }
+                    .id(item.id)
                 }
             }
         }
@@ -137,35 +196,90 @@ struct ThemedMenuPanel: View {
     }
 }
 
-/// Size and direction of a ThemedMenu from where its button is on screen.
+/// Small grey uppercase header of a menu or chip popup.
+struct ThemedMenuHeader: View {
+    let text: String
+    var trailing: String? = nil
+
+    var body: some View {
+        HStack {
+            Text(text.uppercased())
+                .font(.system(size: 12, weight: .semibold))
+                .kerning(0.5)
+                .foregroundStyle(Theme.textTertiary)
+            Spacer(minLength: 6)
+            if let t = trailing {
+                Text(t)
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 8)
+        .padding(.bottom, 4)
+    }
+}
+
+/// Size and direction of a menu from where its button is on screen.
 struct ThemedMenuLayout {
     let edge: Edge
     let maxHeight: CGFloat
 
-    /// Estimated full height of the rows (row 44 + spacing, dividers, title, padding).
+    static let rowHeight: CGFloat = 44
+    static let maxWidth: CGFloat = 340
+
+    /// Estimated full height of the rows (row 44 + spacing, dividers, header, padding).
     static func contentHeight(items: [ThemedMenuItem], hasTitle: Bool) -> CGFloat {
-        var h: CGFloat = 12 + (hasTitle ? 24 : 0)
+        var h: CGFloat = 12 + (hasTitle ? 30 : 0)
         for item in items {
-            if item.isDivider { h += 9 } else { h += (item.subtitle == nil ? 46 : 54) }
+            if item.isDivider { h += 8 } else { h += (item.subtitle == nil ? rowHeight : 52) + 2 }
         }
         return h
     }
 
-    static func make(anchor: CGRect, items: [ThemedMenuItem], hasTitle: Bool, preferred: Edge) -> ThemedMenuLayout {
+    /// Safe area of the app's window (the top bar sits below the top inset).
+    static var windowInsets: UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window: UIWindow? = scenes.flatMap { $0.windows }.first { $0.isKeyWindow }
+        return window?.safeAreaInsets ?? .zero
+    }
+
+    /// Above the button when there's room (max = space up to the top bar minus 12 pt),
+    /// otherwise below it (down to the home indicator). Never under the top bar or keyboard.
+    static func make(anchor: CGRect, needed: CGFloat) -> ThemedMenuLayout {
         let screen: CGRect = UIScreen.main.bounds
-        let margin: CGFloat = 60
-        let below: CGFloat = max(0, screen.height - anchor.maxY - margin)
-        let above: CGFloat = max(0, anchor.minY - margin)
-        let needed: CGFloat = contentHeight(items: items, hasTitle: hasTitle)
-        let openDown: Bool
-        if preferred == .top {
-            openDown = below >= needed || below >= above
-        } else {
-            openDown = !(above >= needed || above >= below)
-        }
-        let space: CGFloat = openDown ? below : above
-        // arrowEdge .top = the popover hangs below the button; .bottom = it sits above.
-        return ThemedMenuLayout(edge: openDown ? .top : .bottom, maxHeight: max(140, space))
+        let insets: UIEdgeInsets = windowInsets
+        let topLimit: CGFloat = insets.top + 52
+        let bottomLimit: CGFloat = screen.height - max(insets.bottom, 10)
+        let arrow: CGFloat = 14
+        let above: CGFloat = anchor.minY - topLimit - 12 - arrow
+        let below: CGFloat = bottomLimit - anchor.maxY - 12 - arrow
+        let openUp: Bool = above >= min(needed, 240) || above >= below
+        let space: CGFloat = openUp ? above : below
+        // arrowEdge .bottom = the popover sits above the button; .top = it hangs below.
+        return ThemedMenuLayout(edge: openUp ? .bottom : .top, maxHeight: max(120, space))
+    }
+}
+
+/// Knows whether the keyboard is up, so menus can close it before they open.
+final class KeyboardWatch {
+    static let shared = KeyboardWatch()
+    private(set) var visible = false
+    private var tokens: [NSObjectProtocol] = []
+
+    func start() {
+        guard tokens.isEmpty else { return }
+        let center = NotificationCenter.default
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillShowNotification, object: nil, queue: .main) { [weak self] (_: Notification) in
+            self?.visible = true
+        })
+        tokens.append(center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { [weak self] (_: Notification) in
+            self?.visible = false
+        })
+    }
+
+    static func dismiss() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
@@ -182,27 +296,27 @@ struct ThemedMenuRow: View {
                     leading.frame(width: 26, height: 26)
                 } else if let icon = item.systemImage {
                     Image(systemName: icon)
-                        .font(.system(size: 15, weight: .regular))
+                        .font(.system(size: 18, weight: .regular))
                         .foregroundStyle(item.destructive ? Theme.danger : Theme.textSecondary)
                         .frame(width: 24)
                 }
                 VStack(alignment: .leading, spacing: 1) {
                     Text(item.title)
-                        .font(.system(size: 15, weight: .medium))
+                        .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(color)
                         .lineLimit(1)
                     if let sub = item.subtitle {
                         Text(sub)
-                            .font(.system(size: 11))
-                            .foregroundStyle(Theme.textTertiary)
-                            .lineLimit(2)
+                            .font(.system(size: 13))
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 6)
                 if item.selected { ThemedCheckmark() }
             }
             .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .frame(minHeight: ThemedMenuLayout.rowHeight)
             .background {
                 if item.selected {
                     RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06))

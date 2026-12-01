@@ -66,6 +66,16 @@ struct BuiltPrompt: Hashable {
     var negative: String
     /// The outfit used (chat pictures).
     var outfit: OutfitState? = nil
+    /// The pose / camera used (chat pictures).
+    var pose: PoseState? = nil
+
+    /// "Outfit: … · Pose: … · View: …" for the Info sheet.
+    var notes: String? {
+        var parts: [String] = []
+        if let o = outfit { parts.append("Outfit: " + o.summary) }
+        if let p = pose { parts.append(p.summary) }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n")
+    }
 }
 
 enum PromptBuilder {
@@ -538,6 +548,7 @@ enum PromptBuilder {
     /// outfit (from the app's outfit state), the scene without clothing, "face visible",
     /// then the photo style. Same for every model.
     static func chatPicture(character c: ChatCharacter, scene: String, outfit state: OutfitState,
+                            pose: PoseState = PoseState(),
                             style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
         let safe = settings.safeMode
         let o: OutfitState = adopt(scene: scene, into: state)
@@ -552,8 +563,11 @@ enum PromptBuilder {
                 return !coverWords.contains { containsPhrase(p, $0) }
             }
         }
+        rest = PosePrompt.clean(rest: rest, pose: pose)
         var parts: [String] = []
-        if !appearance.isEmpty { parts.append("(\(appearance):1.2)") }
+        // A pose or focus asked for: normal appearance weight, so the face doesn't take over.
+        if !appearance.isEmpty { parts.append(pose.hasPoseOrFocus ? appearance : "(\(appearance):1.2)") }
+        parts.append(contentsOf: pose.weightedTags)
         if !trigger.isEmpty { parts.append(trigger) }
         if let tags = nudityTags(level) { parts.append(tags) }
         let pieces: [String] = o.pieces.filter { (p: String) -> Bool in
@@ -565,7 +579,9 @@ enum PromptBuilder {
         if !pieces.isEmpty { parts.append("wearing " + pieces.joined(separator: ", ")) }
         parts.append(contentsOf: rest)
         let lowerScene = scene.lowercased()
-        if !ChatPrompts.faceHiddenWords.contains(where: { lowerScene.contains($0) }) { parts.append("face visible") }
+        if !pose.hidesFace && !ChatPrompts.faceHiddenWords.contains(where: { lowerScene.contains($0) }) {
+            parts.append("face visible")
+        }
         let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let positive = settings.positivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !photoStyle.isEmpty {
@@ -579,9 +595,10 @@ enum PromptBuilder {
         var extras: [String] = []
         if let r = ChatPrompts.realismNegative(character: c, globalPositive: settings.positivePrompt) { extras.append(r) }
         extras.append(ChatPrompts.safetyNegative)
+        if pose.view == "from behind" { extras.append(PosePrompt.behindNegative.joined(separator: ", ")) }
         let negative = buildNegative(base: settings.negativePrompt, extras: extras, positive: finalPositive,
                                      level: level, safeMode: false)
-        return BuiltPrompt(positive: finalPositive, negative: negative, outfit: o)
+        return BuiltPrompt(positive: finalPositive, negative: negative, outfit: o, pose: pose)
     }
 
     /// What the image engine really gets, for every path (Imagine, Remix, Edit, Extend,
@@ -596,7 +613,13 @@ enum PromptBuilder {
             positive += ", " + global
         }
         let level: NudityLevel = s.safeMode ? .none : nudity(inPrompt: text)
-        let negative = buildNegative(base: s.negativePrompt, extras: [], positive: positive,
+        // Seen from behind: the face words go to the negative (unless the prompt asks for them).
+        var extras: [String] = []
+        if PosePrompt.apply(message: text, to: PoseState()).view == "from behind" {
+            let lower = " " + positive.lowercased() + " "
+            extras = PosePrompt.behindNegative.filter { (w: String) -> Bool in !containsPhrase(lower, w) }
+        }
+        let negative = buildNegative(base: s.negativePrompt, extras: extras, positive: positive,
                                      level: level, safeMode: s.safeMode)
         return BuiltPrompt(positive: positive, negative: negative)
     }
@@ -660,6 +683,7 @@ struct ChatPromptPreview: Hashable {
     var positive: String
     var negative: String
     var outfit: String
+    var pose: String
     var sceneNote: String
     var note: String
 }

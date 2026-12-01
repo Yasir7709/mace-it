@@ -640,3 +640,27 @@ To change the Xcode version used by the cloud build, edit `XCODE_VERSION` at the
 screens with the same placeholder engine, used to check the design on a computer.
 It is **not** part of the iPhone app and the GitHub build ignores it. You can
 leave it out of your repository if you like.
+
+### Menus, sizes, quality cards and poses (update)
+
+- **Menus** (Model, Images, Size, Mode, Attach and every other menu) close the keyboard first,
+  are exactly as tall as their rows, open above their button with a small arrow, scroll
+  inside when there isn't room and never hide under the top bar, keyboard or home indicator.
+  Rows are compact (44 pt). **Images per send** is one row of 1–4 pills.
+- **LoRA chip** opens a small popup: a toggle per LoRA, a weight slider (0–2) when it's on,
+  incompatible LoRAs folded into one row, and **Manage LoRAs…** for test, rename and delete.
+- **Sizes:** one table everywhere (Imagine, characters, chat pictures). SD 1.5: 1:1 512×512,
+  2:3 512×768, 3:2 768×512, 9:16 512×896, 16:9 896×512. SDXL: 1:1 1024×1024, 2:3 832×1216,
+  3:2 1216×832, 9:16 768×1344, 16:9 1344×768.
+- **Settings › Simple › Quality:** the next card peeks in, the edges fade and a thin bar
+  shows the row scrolls. Each card shows its real steps and sampler and a time estimate from
+  them (measured on this phone when known). With a speed LoRA on, every card uses its steps
+  and shows a "Speed LoRA" tag.
+- **Pose and camera in chat pictures:** the app reads poses ("on all fours", "lie on your
+  back", "bent over", "sitting"…), views ("from behind", "turn around", "from the side",
+  "from above", "mirror selfie", "POV"), framing ("full body", "close-up") and body-part
+  requests ("show me your back / legs / butt"), in English and Arabic. They go near the
+  start of the prompt with extra weight; "face visible" is dropped for back views,
+  body-part focus and lower-body shots; a back view adds "face, looking at viewer, portrait"
+  to the negative prompt; and a fixed seed changes when the pose or view changes. Info and
+  Settings › About › Test chat prompt show the outfit, pose and view that were used.

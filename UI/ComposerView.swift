@@ -312,7 +312,7 @@ struct QuickChips: View {
                 HStack(spacing: 8) {
                     modelMenu
                     modelStatus
-                    loraChip
+                    LoRAChipView()
                     ImagesChipView()
                     AspectChipView()
                 }
@@ -424,33 +424,6 @@ struct QuickChips: View {
                       highlighted: s.batchSize > 1)
         }
         .accessibilityLabel("Number of images: \(s.batchSize)")
-    }
-
-    /// "LoRA · 2" when LoRAs are on; opens the quick LoRA sheet.
-    private var loraChip: some View {
-        let active = models.enabledLoRAs.count
-        let usable = models.activeEngine == .mlx
-        return Button {
-            Haptics.light()
-            app.showLoRASheet = true
-        } label: {
-            PillLabel(text: active > 0 ? "LoRA · \(active)" : "LoRA",
-                      systemImage: "slider.horizontal.below.square.filled.and.square",
-                      highlighted: active > 0 && usable)
-                .opacity(usable || active > 0 ? 1 : 0.6)
-                .overlay(alignment: .topTrailing) {
-                    // Warning dot: a LoRA is on but can't be used with this model.
-                    if !models.enabledIncompatibleLoRAs.isEmpty {
-                        Circle()
-                            .fill(Color(red: 1, green: 0.75, blue: 0.2))
-                            .frame(width: 10, height: 10)
-                            .overlay(Circle().stroke(Color.black, lineWidth: 1.5))
-                            .offset(x: 2, y: -2)
-                    }
-                }
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel(active > 0 ? "\(active) LoRAs active" : "LoRAs")
     }
 
     /// "Loading model…" while the selected Core ML model loads in the background.

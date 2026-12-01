@@ -578,7 +578,8 @@ struct MetadataSheet: View {
             }
         }
         if m.finalPrompt != nil || m.finalNegativePrompt != nil {
-            FinalPromptSection(positive: m.finalPrompt ?? "", negative: m.finalNegativePrompt ?? "")
+            FinalPromptSection(positive: m.finalPrompt ?? "", negative: m.finalNegativePrompt ?? "",
+                               notes: m.promptNotes)
         }
     }
 
@@ -696,9 +697,13 @@ struct MetadataSheet: View {
 struct FinalPromptSection: View {
     let positive: String
     let negative: String
+    var notes: String? = nil
 
     var body: some View {
         Section("Sent to the model") {
+            if let n = notes {
+                FinalPromptRow(title: "Outfit, pose and view (worked out by the app)", text: n)
+            }
             FinalPromptRow(title: "Final prompt", text: positive)
             FinalPromptRow(title: "Final negative prompt", text: negative.isEmpty ? "None" : negative)
         }

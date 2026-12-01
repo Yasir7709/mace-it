@@ -62,6 +62,8 @@ struct ImageMetadata: Codable, Hashable {
     /// negative prompt, including hidden words, Safe mode and nudity handling.
     var finalPrompt: String? = nil
     var finalNegativePrompt: String? = nil
+    /// Chat pictures: the outfit, pose and camera view the app worked out.
+    var promptNotes: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

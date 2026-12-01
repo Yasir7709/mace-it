@@ -230,7 +230,7 @@ enum ChatPrompts {
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { lines.append("\(who): \(text)") }
         }
-        let outfitLine: String = outfit.map { (o: String) -> String in "\n\nHer outfit in this photo (follow it exactly): " + o } ?? ""
+        let outfitLine: String = outfit.map { (o: String) -> String in "\n\nFor this photo (follow it exactly): " + o } ?? ""
         return "Conversation:\n" + lines.joined(separator: "\n") + outfitLine + "\n\nThe photo \(characterName) is sending now:"
     }
 

@@ -28,6 +28,8 @@ enum Theme {
     static let radius: CGFloat = 18
     static let radiusLarge: CGFloat = 26
     static let radiusPopup: CGFloat = 22
+    /// Menus and chip popups (CLAUDE.md › Menus).
+    static let radiusMenu: CGFloat = 18
 
     // Spacing
     static let gap: CGFloat = 8

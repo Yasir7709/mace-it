@@ -110,39 +110,44 @@ struct SDXLSizeOption: Identifiable, Equatable {
 }
 
 extension SDXL {
-    static let sizeOptions: [SDXLSizeOption] = [
-        SDXLSizeOption(title: "1:1", width: 1024, height: 1024, fast: false),
-        SDXLSizeOption(title: "2:3", width: 832, height: 1216, fast: false),
-        SDXLSizeOption(title: "3:2", width: 1216, height: 832, fast: false),
-        SDXLSizeOption(title: "3:4", width: 896, height: 1152, fast: false),
-        SDXLSizeOption(title: "4:3", width: 1152, height: 896, fast: false),
-        SDXLSizeOption(title: "1:1", width: 768, height: 768, fast: true),
-        SDXLSizeOption(title: "2:3", width: 640, height: 960, fast: true),
-        SDXLSizeOption(title: "3:2", width: 960, height: 640, fast: true)
-    ]
+    /// The full sizes come from THE size table (AspectRatio); Fast sizes are smaller.
+    static let sizeOptions: [SDXLSizeOption] = {
+        var list: [SDXLSizeOption] = AspectRatio.allCases.map { (r: AspectRatio) -> SDXLSizeOption in
+            let s = r.size(sdxl: true)
+            return SDXLSizeOption(title: r.rawValue, width: s.width, height: s.height, fast: false)
+        }
+        list.append(contentsOf: [
+            SDXLSizeOption(title: "1:1", width: 768, height: 768, fast: true),
+            SDXLSizeOption(title: "2:3", width: 640, height: 960, fast: true),
+            SDXLSizeOption(title: "3:2", width: 960, height: 640, fast: true),
+            SDXLSizeOption(title: "9:16", width: 576, height: 1024, fast: true),
+            SDXLSizeOption(title: "16:9", width: 1024, height: 576, fast: true)
+        ])
+        return list
+    }()
 
     static func option(width: Int, height: Int) -> SDXLSizeOption? {
         sizeOptions.first { $0.width == width && $0.height == height }
     }
 }
 
-/// Moves the chosen size between SD 1.5 sizes and SDXL sizes, keeping the shape.
+/// Moves the chosen size between SD 1.5 sizes and SDXL sizes, keeping the shape
+/// (THE size table in AspectRatio).
 enum SizePresets {
     static func adapt(width: Int, height: Int, sdxl: Bool) -> (Int, Int) {
-        let ratio = log(Double(max(1, width)) / Double(max(1, height)))
+        if let r = AspectRatio.matching(width: width, height: height) {
+            let s = r.size(sdxl: sdxl)
+            return (s.width, s.height)
+        }
         if sdxl {
             if SDXL.option(width: width, height: height) != nil { return (width, height) }
-            let full = SDXL.sizeOptions.filter { !$0.fast }
-            let best = full.min { abs(log(Double($0.width) / Double($0.height)) - ratio) < abs(log(Double($1.width) / Double($1.height)) - ratio) }
-            return best.map { ($0.width, $0.height) } ?? (1024, 1024)
+            let s = AspectRatio.nearest(width: width, height: height).size(sdxl: true)
+            return (s.width, s.height)
         }
-        if AspectRatio.matching(width: width, height: height) != nil { return (width, height) }
         // Custom SD 1.5 sizes stay; only SDXL-sized ones are moved back.
-        if SDXL.option(width: width, height: height) == nil && max(width, height) <= 768 { return (width, height) }
-        let best = AspectRatio.allCases.min {
-            abs(log(Double($0.size.width) / Double($0.size.height)) - ratio) < abs(log(Double($1.size.width) / Double($1.size.height)) - ratio)
-        }
-        return best.map { ($0.size.width, $0.size.height) } ?? (512, 768)
+        if SDXL.option(width: width, height: height) == nil && max(width, height) <= 896 { return (width, height) }
+        let s = AspectRatio.nearest(width: width, height: height).size(sdxl: false)
+        return (s.width, s.height)
     }
 
     /// The SDXL size with the same shape as the current one, full or fast.

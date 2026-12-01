@@ -30,6 +30,26 @@ The owner has no Mac: code must compile on the first try.
     `ThemedTextField`, `ThemedStepper`
   - System long-press `.contextMenu` is allowed (iOS-native gesture) but must stay
     monochrome: apply `.tint(Color.primary)` and only plain Buttons (no submenus).
+- **Menus (every menu and chip popup):** build them with `ThemedMenu` (rows) or
+  `ThemedPopover` (custom content, e.g. the Images and LoRA popups), never a raw `.popover`
+  with a fixed size. Rules, all handled by `ThemedPopover`:
+  - Opening a menu first closes the keyboard, then shows the menu; closing it never
+    reopens the keyboard.
+  - Height = its content, never extra empty space. Max height = the space between the top
+    bar and the button (minus 12pt), or below it when there's more room there. Taller
+    content scrolls inside, with the selected row scrolled into view. Never cut off and
+    never under the top bar, tab bar, keyboard or home indicator.
+  - Compact metrics: rows ~44pt, title 16pt semibold, subtitle 13pt grey (one line), icon
+    18pt, section header 12pt uppercase grey (`ThemedMenuHeader`), 12pt inner padding,
+    corner radius 18pt (`Theme.radiusMenu`), width ~280pt (or the button's width if
+    larger, max 340pt). Dark glass, 1pt border, gradient checkmark.
+  - Opens above its button with a small arrow pointing at it, kept fully on screen.
+  - A few small choices (e.g. 1–4) are one row of pills (selected = gradient), not tall
+    rows.
+- **Horizontal card rows:** use `PeekingCardRow`: cards narrow enough that the next
+  one peeks in (~1/3 visible), a soft fade on the side that has more cards, small page
+  dots under the row, and the selected card scrolled into view on open. Selection glow and
+  border follow the card's rounded corners (no square backgrounds).
 - **Buttons:** pill-shaped, dark glass with white text. Primary = white pill with black
   text, or a gradient pill.
 - **Animations:** spring scale + fade for popovers, popups and sheets. Light haptics

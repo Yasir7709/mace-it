@@ -158,6 +158,12 @@ struct QualityCard: View {
             QualityOptionsStrip(options: options, selectedID: selectedID) { (option: QualityOption) in
                 select(option)
             }
+            if speed != nil {
+                Text("A speed LoRA is on, so every level uses its steps. Turn it off for the normal levels.")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Text(summary)
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)
@@ -175,18 +181,27 @@ struct QualityCard: View {
         return "custom"
     }
 
+    /// The speed LoRA that overrides steps (MLX only), if one is on.
+    private var speed: SpeedLoRAInfo? {
+        models.activeEngine == .mlx ? models.activeSpeedLoRA?.speed : nil
+    }
+
+    /// Each card: the real steps / sampler / size it will use and an estimate from those
+    /// (measured speed of this model when known).
     private var options: [QualityOption] {
         let s = settingsStore.settings
         let model = models.selectedModel
         var list: [QualityOption] = []
         if isCustom {
             list.append(QualityOption(id: "custom", title: s.presetName ?? "Custom", icon: "slider.horizontal.3",
-                                      time: QualityTime.text(estimate(s)), level: nil))
+                                      time: QualityTime.text(estimate(s)), detail: QualityOption.detail(s),
+                                      speedTag: false, level: nil))
         }
         for level in QualityLevel.levels(for: model) {
-            let applied = level.apply(to: s, model: model, speed: settingsStore.currentSpeed)
+            let applied = level.apply(to: s, model: model, speed: speed)
             list.append(QualityOption(id: level.rawValue, title: level.shortName, icon: QualityOption.icon(for: level),
-                                      time: QualityTime.text(estimate(applied)), level: level))
+                                      time: QualityTime.text(estimate(applied)), detail: QualityOption.detail(applied),
+                                      speedTag: speed != nil, level: level))
         }
         return list
     }
@@ -215,8 +230,8 @@ struct QualityCard: View {
                 models.setLoRAEnabled(l.id, true)
                 models.setLoRAWeight(l.id, l.speed?.weight ?? 1.0)
             }
-            settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
         }
+        settingsStore.currentSpeed = speed
         withAnimation(appSpring) { settingsStore.applyQuality(level, model: models.selectedModel) }
     }
 }
@@ -227,7 +242,15 @@ struct QualityOption: Identifiable, Equatable {
     let title: String
     let icon: String
     let time: String
+    /// e.g. "25 steps · DPM++ 2M Karras · 832×1216"
+    let detail: String
+    /// A speed LoRA sets the steps for every level.
+    let speedTag: Bool
     let level: QualityLevel?
+
+    static func detail(_ s: GenerationSettings) -> String {
+        "\(s.steps) steps · \(s.sampler.displayName)" + (s.hiresFix ? " · hi-res" : "")
+    }
 
     static func icon(for level: QualityLevel) -> String {
         switch level {
@@ -271,58 +294,82 @@ struct QualityOptionsStrip: View {
     let onSelect: (QualityOption) -> Void
 
     var body: some View {
-        ScrollViewReader { (proxy: ScrollViewProxy) in
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(options) { (option: QualityOption) in
-                        QualityOptionCard(option: option, selected: option.id == selectedID) {
-                            onSelect(option)
-                        }
-                        .id(option.id)
-                    }
-                }
-                .padding(.vertical, 6)
-                .padding(.horizontal, 2)
+        PeekingCardRow(items: options, selectedID: selectedID, visibleCount: 3.35) { (option: QualityOption, width: CGFloat) in
+            QualityOptionCard(option: option, selected: option.id == selectedID, width: width) {
+                onSelect(option)
             }
-            .onAppear { proxy.scrollTo(selectedID, anchor: .center) }
         }
     }
 }
 
-/// Small card: icon, name, time. The selected one has a gradient border and glow.
+/// Small card: icon, name, time, steps · sampler. The selected one has a gradient border
+/// and a glow that follows the rounded corners.
 struct QualityOptionCard: View {
     let option: QualityOption
     let selected: Bool
+    let width: CGFloat
     let action: () -> Void
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
         Button(action: action) {
-            VStack(alignment: .leading, spacing: 6) {
-                Image(systemName: option.icon)
-                    .font(.system(size: 15, weight: .semibold))
-                    .foregroundStyle(selected ? Color.white : Theme.textSecondary)
-                    .frame(height: 18)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 4) {
+                    Image(systemName: option.icon)
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(selected ? Color.white : Theme.textSecondary)
+                        .frame(height: 18)
+                    Spacer(minLength: 2)
+                    if option.speedTag {
+                        QualitySpeedTag()
+                    }
+                }
                 Text(option.title)
                     .font(.system(size: 13, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                 Text(option.time)
-                    .font(.system(size: 11, weight: .medium).monospacedDigit())
-                    .foregroundStyle(Theme.textTertiary)
+                    .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
+                Text(option.detail)
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 26, alignment: .topLeading)
             }
             .padding(10)
-            .frame(width: 78, alignment: .leading)
-            .background(shape.fill(Color.white.opacity(selected ? 0.10 : 0.04)))
+            .frame(width: width, alignment: .leading)
+            .background {
+                ZStack {
+                    if selected {
+                        shape.fill(Theme.violet.opacity(0.35)).blur(radius: 9)
+                    }
+                    shape.fill(Color(white: selected ? 0.16 : 0.10))
+                }
+            }
             .overlay(shape.stroke(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(SettingsStyle.border),
                                   lineWidth: selected ? 1.5 : 1))
-            .shadow(color: selected ? Theme.violet.opacity(0.45) : Color.clear, radius: 10)
             .contentShape(shape)
         }
         .buttonStyle(PressableStyle())
         .disabled(option.level == nil)
-        .accessibilityLabel("\(option.title), \(option.time)\(selected ? ", selected" : "")")
+        .accessibilityLabel("\(option.title), \(option.time), \(option.detail)\(selected ? ", selected" : "")")
+    }
+}
+
+/// Tiny "Speed LoRA" tag on the quality cards.
+struct QualitySpeedTag: View {
+    var body: some View {
+        Text("Speed LoRA")
+            .font(.system(size: 8, weight: .bold))
+            .foregroundStyle(Color.white)
+            .padding(.horizontal, 4)
+            .frame(height: 13)
+            .background(Capsule().fill(Theme.accentGradient))
+            .lineLimit(1)
+            .fixedSize()
     }
 }
 
@@ -337,7 +384,7 @@ struct QualityFastNote: View {
                 Text("Using the speed LoRA “\(l.displayName)” (\(sp.kind.label)).")
                     .font(Theme.caption).foregroundStyle(Theme.textSecondary)
             } else {
-                Text("Fast works best with a speed LoRA (e.g. SDXL-Lightning, Hyper-SDXL or DMD2). Import one in Models; until then Fast uses a quick size and 12 steps.")
+                Text("Fast works best with a speed LoRA (e.g. SDXL-Lightning, Hyper-SDXL or DMD2). Import one in Models; until then Fast uses a quick size and 8 steps.")
                     .font(Theme.caption).foregroundStyle(Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
             }

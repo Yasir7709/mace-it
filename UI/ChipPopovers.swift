@@ -17,13 +17,13 @@ struct PopoverRow<Icon: View>: View {
                     .frame(width: 22, height: 22)
                     .foregroundStyle(selected ? Theme.textPrimary : Theme.textSecondary)
                 Text(title)
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
                     .fixedSize()
                 Spacer(minLength: 12)
                 Text(detail)
-                    .font(.system(size: 14).monospacedDigit())
+                    .font(.system(size: 13).monospacedDigit())
                     .foregroundStyle(Theme.textSecondary)
                     .lineLimit(1)
                     .frame(width: 92, alignment: .trailing)
@@ -36,7 +36,7 @@ struct PopoverRow<Icon: View>: View {
                 }
                 .frame(width: 18)
             }
-            .padding(.horizontal, 14)
+            .padding(.horizontal, 12)
             .frame(height: 44)
             .background {
                 if selected {
@@ -51,35 +51,29 @@ struct PopoverRow<Icon: View>: View {
     }
 }
 
-/// Container for chip popovers (frosted look, fixed width, short note at the bottom).
+/// Container for chip popups: small header, content, short note at the bottom. Sized and
+/// placed by ThemedPopover (CLAUDE.md › Menus).
 struct ChipPopoverPanel<Content: View>: View {
     let title: String
     var note: String? = nil
+    var trailing: String? = nil
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title.uppercased())
-                .font(Theme.sectionHeader)
-                .foregroundStyle(Theme.textTertiary)
-                .padding(.horizontal, 14)
-                .padding(.top, 12)
-                .padding(.bottom, 2)
+        VStack(alignment: .leading, spacing: 2) {
+            ThemedMenuHeader(text: title, trailing: trailing)
             content()
             if let note = note {
                 Text(note)
-                    .font(Theme.caption)
+                    .font(.system(size: 12))
                     .foregroundStyle(Theme.textSecondary)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 6)
             }
         }
-        .padding(.horizontal, 6)
-        .padding(.bottom, 8)
-        .frame(width: 300, alignment: .leading)
-        .presentationCompactAdaptation(.popover)
-        .presentationBackground(.ultraThinMaterial)
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -89,7 +83,6 @@ struct AspectChipView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var models: ModelStore
-    @State private var open = false
 
     private var photoSize: (Int, Int)? {
         guard app.mode == .edit, let photo = app.attachedImage else { return nil }
@@ -97,122 +90,176 @@ struct AspectChipView: View {
         return EditSizing.size(forPhoto: px, model: models.selectedModel, lowMemory: EditSizing.lowMemory)
     }
 
+    private var isXL: Bool { models.selectedModel?.isSDXL == true && models.activeLockedSize == nil }
+
+    private var rowCount: Int {
+        if photoSize != nil || models.activeLockedSize != nil { return 1 }
+        return isXL ? SDXL.sizeOptions.count : AspectRatio.allCases.count
+    }
+
+    var body: some View {
+        let estimate: CGFloat = 48 + CGFloat(rowCount) * 46 + 50
+        ThemedPopover(width: 280, estimate: estimate, label: { AspectChipLabel(photoSize: photoSize) }) { (close: @escaping () -> Void) in
+            AspectChipContent(photoSize: photoSize, isXL: isXL, close: close)
+        }
+        .accessibilityLabel("Image shape")
+    }
+}
+
+struct AspectChipLabel: View {
+    let photoSize: (Int, Int)?
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+
     var body: some View {
         let s = settingsStore.settings
-        let current = AspectRatio.matching(width: s.width, height: s.height)
-        let isXL = models.selectedModel?.isSDXL == true && models.activeLockedSize == nil
-        let xlCurrent = SDXL.option(width: s.width, height: s.height)
-        Button {
-            Haptics.light()
-            open = true
-        } label: {
-            HStack(spacing: 5) {
-                if let p = photoSize {
-                    AspectShapeIcon(width: CGFloat(p.0), height: CGFloat(p.1), maxSide: 12)
-                    Text("Photo · \(p.0)×\(p.1)").font(.system(size: 14, weight: .medium)).lineLimit(1)
-                    Image(systemName: "lock").font(.system(size: 10))
-                } else if let locked = models.activeLockedSize {
-                    AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 12)
-                    Text("\(locked.width)×\(locked.height)").font(.system(size: 14, weight: .medium))
-                    Image(systemName: "lock").font(.system(size: 10))
-                } else {
-                    AspectShapeIcon(width: CGFloat(s.width), height: CGFloat(s.height), maxSide: 12)
-                    Text((isXL ? xlCurrent?.label : current?.rawValue) ?? "\(s.width)×\(s.height)").font(.system(size: 14, weight: .medium))
-                    Image(systemName: "chevron.down").font(.system(size: 9)).opacity(0.7)
+        let isXL: Bool = models.selectedModel?.isSDXL == true && models.activeLockedSize == nil
+        let current: AspectRatio? = AspectRatio.matching(width: s.width, height: s.height)
+        let xlCurrent: SDXLSizeOption? = SDXL.option(width: s.width, height: s.height)
+        HStack(spacing: 5) {
+            if let p = photoSize {
+                AspectShapeIcon(width: CGFloat(p.0), height: CGFloat(p.1), maxSide: 12)
+                Text("Photo · \(p.0)×\(p.1)").font(.system(size: 14, weight: .medium)).lineLimit(1)
+                Image(systemName: "lock").font(.system(size: 10))
+            } else if let locked = models.activeLockedSize {
+                AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 12)
+                Text("\(locked.width)×\(locked.height)").font(.system(size: 14, weight: .medium))
+                Image(systemName: "lock").font(.system(size: 10))
+            } else {
+                AspectShapeIcon(width: CGFloat(s.width), height: CGFloat(s.height), maxSide: 12)
+                Text((isXL ? xlCurrent?.label : current?.rawValue) ?? "\(s.width)×\(s.height)").font(.system(size: 14, weight: .medium))
+                Image(systemName: "chevron.down").font(.system(size: 9)).opacity(0.7)
+            }
+        }
+        .foregroundStyle(Theme.textPrimary)
+        .padding(.horizontal, 12)
+        .frame(height: 36)
+        .background(Capsule().fill(.ultraThinMaterial))
+        .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+        .fixedSize()
+    }
+}
+
+struct AspectChipContent: View {
+    let photoSize: (Int, Int)?
+    let isXL: Bool
+    let close: () -> Void
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+
+    var body: some View {
+        if let p = photoSize {
+            ChipPopoverPanel(title: "Image shape",
+                             note: "While a photo is attached, its own shape is used (\(p.0)×\(p.1)), so nothing is stretched or cropped. Remove the photo to use your chosen ratio again.") {
+                PopoverRow(title: "Photo", detail: "\(p.0)×\(p.1)", selected: true, disabled: true,
+                           icon: { AspectShapeIcon(width: CGFloat(p.0), height: CGFloat(p.1), maxSide: 16) }) {}
+            }
+        } else if let locked = models.activeLockedSize {
+            ChipPopoverPanel(title: "Image shape",
+                             note: "This Core ML model only makes \(locked.width)×\(locked.height). Use an MLX model for other shapes.") {
+                PopoverRow(title: "Fixed", detail: "\(locked.width)×\(locked.height)", selected: true, disabled: true,
+                           icon: { AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 16) }) {}
+            }
+        } else if isXL {
+            ChipPopoverPanel(title: "SDXL size",
+                             note: "SDXL is made for about 1024×1024. The Fast sizes are quicker, but quality is lower.") {
+                ForEach(SDXL.sizeOptions) { (option: SDXLSizeOption) in
+                    sizeRow(title: option.label, width: option.width, height: option.height)
                 }
             }
-            .foregroundStyle(Theme.textPrimary)
-            .padding(.horizontal, 12)
-            .frame(height: 36)
-            .background(Capsule().fill(.ultraThinMaterial))
-            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
-            .fixedSize()
-        }
-        .buttonStyle(PressableStyle())
-        .accessibilityLabel("Image shape")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            if let p = photoSize {
-                ChipPopoverPanel(title: "Image shape",
-                                 note: "While a photo is attached, its own shape is used (\(p.0)×\(p.1)), so nothing is stretched or cropped. Remove the photo to use your chosen ratio again.") {
-                    PopoverRow(title: "Photo", detail: "\(p.0)×\(p.1)", selected: true, disabled: true,
-                               icon: { AspectShapeIcon(width: CGFloat(p.0), height: CGFloat(p.1), maxSide: 16) }) {}
-                }
-            } else if let locked = models.activeLockedSize {
-                ChipPopoverPanel(title: "Image shape",
-                                 note: "This Core ML model only makes \(locked.width)×\(locked.height). Use an MLX model for other shapes.") {
-                    PopoverRow(title: "Fixed", detail: "\(locked.width)×\(locked.height)", selected: true, disabled: true,
-                               icon: { AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 16) }) {}
-                }
-            } else if isXL {
-                ChipPopoverPanel(title: "SDXL size",
-                                 note: "SDXL is made for about 1024×1024. The Fast sizes are quicker, but quality is lower below 1024.") {
-                    ForEach(SDXL.sizeOptions) { option in
-                        PopoverRow(title: option.label, detail: "\(option.width)×\(option.height)",
-                                   selected: xlCurrent == option,
-                                   icon: { AspectShapeIcon(width: CGFloat(option.width), height: CGFloat(option.height), maxSide: 16) }) {
-                            Haptics.light()
-                            var updated = settingsStore.settings
-                            updated.width = option.width
-                            updated.height = option.height
-                            settingsStore.settings = updated
-                            open = false
-                        }
-                    }
-                }
-            } else {
-                ChipPopoverPanel(title: "Image shape") {
-                    ForEach(AspectRatio.allCases) { ratio in
-                        PopoverRow(title: ratio.rawValue, detail: "\(ratio.size.width)×\(ratio.size.height)",
-                                   selected: current == ratio,
-                                   icon: { AspectShapeIcon(width: CGFloat(ratio.size.width), height: CGFloat(ratio.size.height), maxSide: 16) }) {
-                            Haptics.light()
-                            var updated = settingsStore.settings
-                            updated.width = ratio.size.width
-                            updated.height = ratio.size.height
-                            settingsStore.settings = updated
-                            open = false
-                        }
-                    }
+        } else {
+            ChipPopoverPanel(title: "Image shape") {
+                ForEach(AspectRatio.allCases) { (ratio: AspectRatio) in
+                    let size = ratio.size(sdxl: false)
+                    sizeRow(title: ratio.rawValue, width: size.width, height: size.height)
                 }
             }
         }
     }
+
+    private func sizeRow(title: String, width: Int, height: Int) -> some View {
+        let s = settingsStore.settings
+        return PopoverRow(title: title, detail: "\(width)×\(height)", selected: s.width == width && s.height == height,
+                          icon: { AspectShapeIcon(width: CGFloat(width), height: CGFloat(height), maxSide: 16) }) {
+            Haptics.light()
+            var updated = settingsStore.settings
+            updated.width = width
+            updated.height = height
+            settingsStore.settings = updated
+            close()
+        }
+    }
 }
 
-/// "Images · N" chip with a frosted popover (1–4).
+/// "Images · N" chip: 1–4 as one compact row of pills.
 struct ImagesChipView: View {
     @EnvironmentObject private var settingsStore: SettingsStore
-    @EnvironmentObject private var models: ModelStore
-    @State private var open = false
 
     var body: some View {
         let s = settingsStore.settings
-        let together = GenerationController.maxParallel(kind: models.activeEngine, width: s.width, height: s.height)
-        Button {
-            Haptics.light()
-            open = true
-        } label: {
+        ThemedPopover(width: 280, estimate: 120, label: {
             PillLabel(text: "Images · \(s.batchSize)", systemImage: "square.grid.2x2", highlighted: s.batchSize > 1)
                 .fixedSize()
+        }) { (close: @escaping () -> Void) in
+            ImagesChipContent(close: close)
         }
-        .buttonStyle(PressableStyle())
         .accessibilityLabel("Number of images: \(s.batchSize)")
-        .popover(isPresented: $open, arrowEdge: .bottom) {
-            ChipPopoverPanel(title: "Images per send",
-                             note: s.parallelBatch
-                                ? (together < 4 ? "Made at the same time. Not enough memory for \(together + 1) at once with this model and size." : "Made at the same time.")
-                                : "Made one by one; each appears when it's done.") {
-                ForEach(1...4, id: \.self) { n in
-                    let locked = s.parallelBatch && n > together
-                    PopoverRow(title: "\(n)", detail: n == 1 ? "1 image" : "\(n) images", selected: s.batchSize == n,
-                               disabled: locked,
-                               icon: { Image(systemName: n == 1 ? "square" : "square.grid.2x2").font(.system(size: 15, weight: .light)) }) {
+    }
+}
+
+struct ImagesChipContent: View {
+    let close: () -> Void
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+
+    var body: some View {
+        let s = settingsStore.settings
+        let together: Int = GenerationController.maxParallel(kind: models.activeEngine, width: s.width, height: s.height)
+        let note: String = s.parallelBatch
+            ? (together < 4 ? "Made at the same time (memory allows \(together) at once)" : "Made at the same time")
+            : "Made one by one"
+        ChipPopoverPanel(title: "Images per send", note: note) {
+            HStack(spacing: 8) {
+                ForEach(1...4, id: \.self) { (n: Int) in
+                    ImageCountPill(number: n, selected: s.batchSize == n, disabled: s.parallelBatch && n > together) {
                         Haptics.light()
                         settingsStore.settings.batchSize = n
-                        open = false
+                        close()
                     }
                 }
             }
+            .padding(.horizontal, 6)
+            .padding(.vertical, 4)
         }
+    }
+}
+
+/// One of the 1–4 pills (selected = gradient).
+struct ImageCountPill: View {
+    let number: Int
+    let selected: Bool
+    let disabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text("\(number)")
+                .font(.system(size: 16, weight: .semibold).monospacedDigit())
+                .foregroundStyle(Color.white)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background {
+                    if selected {
+                        Capsule().fill(Theme.accentGradient)
+                    } else {
+                        Capsule().fill(Color.white.opacity(0.08))
+                    }
+                }
+                .overlay(Capsule().stroke(Theme.border, lineWidth: selected ? 0 : 1))
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1)
+        .accessibilityLabel(number == 1 ? "1 image" : "\(number) images")
     }
 }

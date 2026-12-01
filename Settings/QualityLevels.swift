@@ -105,21 +105,21 @@ enum QualityLevel: String, Codable, CaseIterable, Identifiable {
                 s.sampler = m.sdxlStyle == .standard ? .dpmpp2mKarras : .eulerA
             }
         }
-        if self == .fast, let m = model, m.isSDXL {
-            if let sp = speed {
-                // Speed LoRA on: its own steps, CFG and sampler, at full SDXL size.
-                if m.lockedSize == nil {
-                    let size = SizePresets.sdxl(width: s.width, height: s.height, fast: false)
-                    s.width = size.0
-                    s.height = size.1
-                }
-                s.steps = sp.steps
-                s.cfgScale = sp.cfg
-                if kind.supportedSamplers.contains(sp.sampler) { s.sampler = sp.sampler }
-            } else {
-                // No speed LoRA: just the quickest normal settings (Fast size, 12 steps).
-                s.steps = 12
+        if let sp = speed, kind == .mlx {
+            // A speed LoRA is on: every level uses its steps, CFG and sampler (normal step
+            // counts would spoil it), at the full size. The cards show a "Speed LoRA" tag.
+            if let m = model, m.isSDXL, m.lockedSize == nil {
+                let size = SizePresets.sdxl(width: s.width, height: s.height, fast: false)
+                s.width = size.0
+                s.height = size.1
             }
+            s.steps = sp.steps
+            s.cfgScale = sp.cfg
+            if kind.supportedSamplers.contains(sp.sampler) { s.sampler = sp.sampler }
+            s.hiresFix = false
+        } else if self == .fast, let m = model, m.isSDXL {
+            // No speed LoRA: the quickest normal settings (Fast size, 8 steps; quicker than Very Low).
+            s.steps = 8
             s.hiresFix = false
         }
         s.hiresSteps = 15
