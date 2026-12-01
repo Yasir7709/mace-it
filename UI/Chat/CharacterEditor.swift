@@ -44,12 +44,18 @@ struct CharacterEditor: View {
                     CharacterAvatarCard(draft: draft, pending: pendingAvatar, note: note,
                                         onPick: { showGalleryPicker = true },
                                         onGenerate: { generateAvatar() })
-                    SettingsSectionTitle(text: "Personality & how to talk")
-                    CharacterTextCard(text: $draft.personality, placeholder: "Warm, playful, talks casually…",
-                                      hint: "Goes into the chat model's instructions.")
-                    SettingsSectionTitle(text: "Appearance (used in every picture)")
+                    SettingsSectionTitle(text: "Personality & how they text")
+                    CharacterTextCard(text: $draft.personality, placeholder: "Warm, playful, texts casually with short messages…",
+                                      hint: "The character's system prompt. The app adds the roleplay rules (stay in character, same language as you).")
+                    SettingsSectionTitle(text: "Greeting")
+                    CharacterTextCard(text: greetingBinding, placeholder: "hey you 😊 what are you up to?",
+                                      hint: "Sent automatically as the first message of every new chat. Leave empty for none.")
+                    SettingsSectionTitle(text: "Appearance (never changes)")
                     CharacterTextCard(text: $draft.appearance, placeholder: "25-year-old woman, wavy auburn hair, green eyes…",
                                       hint: "Hair, eyes, face, body type, age 21+. Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
+                    SettingsSectionTitle(text: "Photo style")
+                    CharacterTextCard(text: photoStyleBinding, placeholder: "realistic iPhone photo, natural skin texture, slight grain",
+                                      hint: "Added to the end of this character's pictures instead of the global positive prompt.")
                     SettingsSectionTitle(text: "Pictures")
                     CharacterPictureCard(draft: $draft)
                     CharacterEditorFooter(problem: problem, isNew: isNew,
@@ -72,6 +78,14 @@ struct CharacterEditor: View {
             characters.delete(original)
             dismiss()
         }
+    }
+
+    private var greetingBinding: Binding<String> {
+        Binding(get: { draft.greeting ?? "" }, set: { (v: String) in draft.greeting = v })
+    }
+
+    private var photoStyleBinding: Binding<String> {
+        Binding(get: { draft.photoStyle ?? "" }, set: { (v: String) in draft.photoStyle = v })
     }
 
     private func save() {
@@ -182,8 +196,44 @@ struct CharacterPictureCard: View {
         return items
     }
 
+    private var aspectBinding: Binding<String> {
+        Binding(get: { draft.aspect.rawValue }, set: { (v: String) in draft.aspectRatio = v })
+    }
+
+    private var modelName: String {
+        guard let id = draft.preferredModelID, let m = models.models.first(where: { $0.id == id }) else {
+            return "Same as Imagine"
+        }
+        return m.displayName
+    }
+
+    private var modelItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Same as Imagine", subtitle: "The model selected in Imagine",
+                                                      selected: draft.preferredModelID == nil,
+                                                      action: { draft.preferredModelID = nil })]
+        for m in models.models {
+            items.append(ThemedMenuItem(title: m.displayName, subtitle: m.familyLabel, systemImage: "cube",
+                                        selected: draft.preferredModelID == m.id, action: { draft.preferredModelID = m.id }))
+        }
+        return items
+    }
+
     var body: some View {
         CompactGroup {
+            VStack(alignment: .leading, spacing: 6) {
+                CompactRow(title: "Aspect ratio", topic: nil) { EmptyView() }
+                ThemedSegmented(options: [(title: "9:16", value: "9:16"), (title: "2:3", value: "2:3"), (title: "1:1", value: "1:1"),
+                                          (title: "3:2", value: "3:2"), (title: "16:9", value: "16:9")],
+                                selection: aspectBinding)
+                    .padding(.bottom, 10)
+            }
+            SettingsHairline()
+            CompactRow(title: "Image model", topic: nil) {
+                ThemedMenu(items: modelItems, title: "Image model", width: 280) {
+                    ThemedMenuLabel(text: modelName)
+                }
+            }
+            SettingsHairline()
             ThemedToggleRow(title: "Fixed seed", subtitle: "Same look every time", isOn: $draft.useFixedSeed)
             if draft.useFixedSeed {
                 ThemedTextField(placeholder: "Seed", text: seedText)

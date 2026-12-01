@@ -474,6 +474,32 @@ from Imagine updates the chat card the same way.
 with extra weight `(appearance:1.2)`, the fixed seed is on by default, and words about
 hair, eyes or face are removed from the scene the chat writes.
 
+**How chat pictures are made now (two steps):** step 1 — the chat model writes only the
+reply (its instructions never mention pictures or prompts; anything in `<…>` or `[…]` and lines
+like "image prompt:" are removed). Step 2 — only when a picture is allowed, a separate hidden
+call writes one Stable Diffusion prompt for the photo being sent; it is never shown. A picture
+is allowed when your message asks for one, the 📷 Photo chip is on, or right after a picture
+you ask for a follow-up ("turn around", "closer", "another one", "from the side"…).
+Final prompt = `(Appearance:1.2)` + scene + "face visible" (unless the scene is from behind /
+lower body) + the character's **Photo style** (or the global **Positive prompt**).
+
+**Characters** now also have a **Greeting** (first message of every new chat), a **Photo
+style**, a default **aspect ratio** (9:16) and an optional **image model**. Replies stay in
+character: a fixed roleplay rule is added (never "as an AI", reply in your language and
+dialect), a reply that breaks character is written again once, and short hidden notes of what
+you told the character are kept every ~10 messages. For text models the processed prompt is
+reused between replies, so long character cards don't slow every reply.
+
+**Settings › Advanced › Chat:** temperature (0.8), top-p (0.9), repetition penalty (1.1 over 64
+tokens), reply length (Fast 200 / Detailed 500 tokens) and **Loop stop** (a reply stops and is
+trimmed when the same character or piece repeats more than 8 times, e.g. "لا||||||||").
+**Settings › Advanced › Generation › Positive prompt** is added to every image prompt.
+
+**Downloads** (chat models, upscalers) show "1.8 / 4.3 GB · 12.4 MB/s · 3 min left" with Pause,
+Resume and Cancel. After the app restarts they wait for Resume (finished files are kept). Chat
+models can also be added with **Import from Files** (a folder or .zip with config.json, tokenizer
+files and .safetensors, including split model-0000X-of-0000Y files).
+
 **Qwen3.5 4B (vision):** "Qwen3.5 4B (4-bit, vision, ~2.9 GB)" from
 mlx-community/Qwen3.5-4B-MLX-4bit is offered too (smarter, and it can see images). Attach a
 photo and ask "what is written here?" or "describe this" — the photo of your latest message

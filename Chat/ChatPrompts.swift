@@ -5,10 +5,9 @@ enum ChatReplyMode: String, CaseIterable, Identifiable {
     case fast, detailed
     var id: String { rawValue }
     var title: String { self == .fast ? "Fast" : "Detailed" }
-    var maxTokens: Int { self == .fast ? 220 : 700 }
     var rule: String {
         self == .fast
-            ? "Keep replies short: 1 to 3 sentences, like real chat messages."
+            ? "Keep replies short: 1 to 3 sentences, like real text messages."
             : "Give fuller, more descriptive replies (a short paragraph or two) while staying natural."
     }
 }
@@ -30,10 +29,27 @@ enum PictureRequest {
         "صورة", "صوره", "وريني", "ورني", "ارسلي صورة", "ارسلي صوره", "أرسلي صورة", "سيلفي", "ابي اشوف", "ابغى اشوف"
     ]
 
+    /// Follow-ups about the last picture ("turn around", "closer"…): a new picture is made
+    /// only when the previous reply had one.
+    static let followUps: [String] = [
+        "turn around", "turn", "closer", "zoom", "show more", "more of", "another one", "another",
+        "again", "from the side", "from behind", "from the front", "from above", "from below",
+        "take it off", "take off", "put on", "wear", "change", "now ", "pose", "smile", "look at",
+        "full body", "face", "back", "sit", "stand", "lie", "lay", "jump", "dance", "wave",
+        // Arabic
+        "قربي", "لفي", "مرة ثانية", "مره ثانيه", "كمان", "غيري", "البسي", "اقلعي", "ابتسمي", "الحين"
+    ]
+
     /// True when the text clearly asks to see something.
     static func asks(_ text: String) -> Bool {
         let t = text.lowercased()
         return phrases.contains { t.contains($0) }
+    }
+
+    /// True when the text is a follow-up action about the previous picture.
+    static func isFollowUp(_ text: String) -> Bool {
+        let t = " " + text.lowercased() + " "
+        return followUps.contains { t.contains($0) }
     }
 }
 
@@ -55,13 +71,13 @@ enum ChatPromptStyle {
     var instruction: String {
         switch self {
         case .natural:
-            return "Write the image prompt as natural descriptive English sentences, like a detailed photo caption."
+            return "Write it as natural descriptive English, like a detailed photo caption."
         case .tags:
-            return "Write the image prompt as comma-separated Danbooru-style tags (for example: 1girl, solo, white sundress, beach, sunset, smiling, looking at viewer, from side)."
+            return "Write it as comma-separated Danbooru-style tags (for example: 1girl, solo, white sundress, beach, sunset, smiling, looking at viewer, from side)."
         }
     }
 
-    /// Quality words added to every picture for this model type.
+    /// Quality words used when there is no photo style / positive prompt.
     var qualityTags: String {
         switch self {
         case .natural:
@@ -82,42 +98,37 @@ enum ChatPrompts {
     static let openTag = "<image>"
     static let closeTag = "</image>"
 
-    /// System prompt: who the character is and how to talk. No picture rules here:
-    /// the app adds them to a message only when the user asked for a picture.
-    static func system(for c: ChatCharacter, mode: ChatReplyMode, canSeeImages: Bool = false) -> String {
+    // MARK: Step 1 — the reply
+
+    /// Personality + the fixed roleplay wrapper (+ memory). It never mentions pictures or
+    /// prompts: those are written in a separate hidden step.
+    static func system(for c: ChatCharacter, mode: ChatReplyMode, canSeeImages: Bool = false,
+                       memory: String? = nil) -> String {
         var lines: [String] = []
-        lines.append("You are \(c.name), a \(c.age)-year-old adult. Stay in character as \(c.name) at all times and talk naturally, like a real person in a private chat. Never say you are an AI or a language model.")
-        if !c.personality.isEmpty { lines.append("Personality and how you talk: \(c.personality)") }
-        if !c.appearance.isEmpty { lines.append("Your appearance: \(c.appearance)") }
+        if !c.personality.isEmpty { lines.append(c.personality) }
+        if !c.appearance.isEmpty { lines.append("How you look: \(c.appearance). You are \(c.age) years old.") }
+        lines.append("You are \(c.name). You are texting with the user. Never say you are an AI, a chatbot, or an assistant. Never ask 'how can I help you'. Stay in character. The user is NOT \(c.name); never call the user by your own name. Reply in the same language and dialect the user uses (e.g. Saudi Arabic if the user writes Saudi Arabic). Never mix in other languages.")
         lines.append(mode.rule)
-        lines.append("Always answer in normal conversational sentences. Never write lists of tags, keywords or image prompts, and never write \(openTag) unless the message explicitly asks you to.")
+        lines.append("Write only your text message: no stage directions in brackets, no lists, no hashtags.")
         if canSeeImages {
-            lines.append("You can see photos the user attaches: look at them carefully, describe them or read any text in them when asked, and react in character.")
+            lines.append("You can see photos the user sends: look at them carefully, describe them or read any text in them when asked, and react in character.")
         } else {
-            lines.append("You cannot see photos or images the user attaches. If they send one, say kindly that you can't see it.")
+            lines.append("You cannot see photos the user sends. If they send one, say kindly that you can't see it.")
+        }
+        if let m = memory?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
+            lines.append("Things you remember about the user: \(m)")
         }
         return lines.joined(separator: "\n\n")
     }
 
-    /// Added to the user's message when the app decided a picture will be sent.
-    static func pictureInstruction(style: ChatPromptStyle) -> String {
-        "\n\n[The user wants a picture now. Reply in character with a short message as you send it, then add ONE last line exactly like this: \(openTag)image prompt\(closeTag) — the image prompt describes the CURRENT scene from the chat: your outfit, the place, your pose and action, the lighting and the camera angle (for example \"mirror selfie\", \"close-up selfie\", \"photo from the side\"). \(style.instruction) Do not describe your face, hair, eyes or body (they are added automatically).]"
-    }
-
-    /// Asked once more when a picture was wanted but the tag was missing.
-    static func fallbackRequest(style: ChatPromptStyle) -> String {
-        "Now write ONLY the image prompt for the picture you are sending, describing the current scene (outfit, place, pose, action, lighting, camera angle). \(style.instruction) Answer with exactly one line in this format: \(openTag)...\(closeTag)"
-    }
-
-    /// Asked once when the reply was empty or looked like a prompt.
-    static let plainReplyReminder: String = "[Reply again to my last message in character, as a normal chat message in full sentences. No tags, no lists, no image prompts.]"
+    /// Asked once when the reply was empty, looked like a prompt or broke character.
+    static let plainReplyReminder: String = "[Reply again to my last message, fully in character, as a normal text message. You are not an AI.]"
 
     /// Short in-character line used when the model gave nothing usable.
     static func fallbackLine(withPicture: Bool) -> String {
         withPicture ? "here you go 😊" : "hmm, say that again? 😊"
     }
 
-    /// The text to show while streaming: everything before the picture line.
     /// Removes any "thinking" (<think>…</think>); an unfinished <think> hides the rest.
     static func stripThinking(_ raw: String) -> String {
         var text = raw
@@ -130,46 +141,43 @@ enum ChatPrompts {
             }
         }
         // Templates with thinking off may start the reply with a bare "</think>".
-        text = text.replacingOccurrences(of: "</think>", with: "")
+        return text.replacingOccurrences(of: "</think>", with: "")
+    }
+
+    /// What may be shown of a reply: no thinking, nothing in <…> or […], no prompt lines.
+    static func visibleText(_ raw: String) -> String {
+        var text = stripThinking(raw)
+        // Hide a bracket that is still arriving while streaming.
+        if let lastOpen = text.lastIndex(where: { $0 == "<" || $0 == "[" }) {
+            let closer: Character = text[lastOpen] == "<" ? ">" : "]"
+            if !text[lastOpen...].contains(closer) { text = String(text[..<lastOpen]) }
+        }
+        text = cleanReply(text)
         return text
     }
 
-    static func visibleText(_ raw: String) -> String {
-        var text = stripThinking(raw)
-        if let r = text.range(of: openTag) {
-            text = String(text[..<r.lowerBound])
-        } else {
-            // Hide a tag that is still arriving ("<im").
-            for n in stride(from: openTag.count - 1, through: 1, by: -1) {
-                let prefix = String(openTag.prefix(n))
-                if text.hasSuffix(prefix) {
-                    text = String(text.dropLast(n))
-                    break
-                }
-            }
+    /// Removes text inside <…> and […], and lines that are prompts or picture notes.
+    static func cleanReply(_ text: String) -> String {
+        var t = text
+        t = t.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\\[[^\\]]*\\]", with: "", options: .regularExpression)
+        let banned: [String] = ["image prompt", "prompt:", "send a pic", "picture prompt", "photo prompt", "(image", "(photo"]
+        let lines = t.components(separatedBy: "\n").filter { (line: String) -> Bool in
+            let l = line.trimmingCharacters(in: .whitespaces).lowercased()
+            return !banned.contains { l.hasPrefix($0) }
         }
-        // A stray closing tag (or a tag the model wrote without the opening one).
-        text = text.replacingOccurrences(of: closeTag, with: "")
-        return text.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    /// The scene prompt inside <image>…</image> (tolerates a missing closing tag).
-    static func scenePrompt(in rawText: String) -> String? {
-        let raw = stripThinking(rawText)
-        guard let start = raw.range(of: openTag) else { return nil }
-        var rest = String(raw[start.upperBound...])
-        if let end = rest.range(of: closeTag) { rest = String(rest[..<end.lowerBound]) }
-        let cleaned = rest.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-        return cleaned.count >= 3 ? cleaned : nil
+        t = lines.joined(separator: "\n")
+        t = t.replacingOccurrences(of: "[ \\t]{2,}", with: " ", options: .regularExpression)
+        t = t.replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+        return t.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// True when a reply is really an image prompt / tag list and must not be shown.
     static func looksLikePromptText(_ text: String) -> Bool {
         let t = text.lowercased()
-        if t.contains(openTag) || t.contains(closeTag) { return true }
         let markers = ["1girl", "1boy", "masterpiece", "best quality", "score_9", "absurdres", "looking at camera",
                        "looking at viewer", "highly detailed", "8k", "photorealistic", "solo,", "upper body",
-                       "cowboy shot", "depth of field"]
+                       "cowboy shot", "depth of field", "mirror selfie,", "close-up,"]
         let markerCount = markers.filter { t.contains($0) }.count
         let commas = t.filter { $0 == "," }.count
         let words = t.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
@@ -181,10 +189,82 @@ enum ChatPrompts {
         return false
     }
 
+    /// True when the reply breaks character ("as an AI", "how can I help you", or calls
+    /// the user by the character's own name).
+    static func breaksCharacter(_ text: String, name: String) -> Bool {
+        let t = text.lowercased()
+        let phrases = ["as an ai", "i'm an ai", "i am an ai", "i'm just a chat bot", "i'm just a chatbot",
+                       "i am a chatbot", "language model", "how can i help you", "how can i assist",
+                       "virtual assistant", "كيف أقدر أساعدك", "كيف اقدر اساعدك", "كيف يمكنني مساعدتك", "ذكاء اصطناعي"]
+        if phrases.contains(where: { t.contains($0) }) { return true }
+        let n = name.lowercased().trimmingCharacters(in: .whitespaces)
+        guard n.count >= 2 else { return false }
+        let e = NSRegularExpression.escapedPattern(for: n)
+        let patterns = ["^\\s*" + e + "\\s*[,!،]", "(hey|hi|hello|oh|dear|thanks|thank you|yes|no|okay|ok)\\s*,?\\s+" + e + "(?![a-z])"]
+        for p in patterns where t.range(of: p, options: .regularExpression) != nil { return true }
+        return false
+    }
+
     /// The user clearly asks for a picture (kept for older callers).
     static func asksForPicture(_ text: String) -> Bool {
         PictureRequest.asks(text)
     }
+
+    // MARK: Step 2 — the hidden picture prompt
+
+    /// System prompt of the separate, hidden call that writes the scene.
+    static func sceneSystem(style: ChatPromptStyle) -> String {
+        "Write one Stable Diffusion prompt describing the photo the character is sending now, based on the last messages. Describe only the scene: outfit, place, pose, action, lighting and camera angle (for example mirror selfie, close-up selfie, photo from the side). Do not describe hair, eyes, face or body: they are added automatically. Everyone shown is an adult. \(style.instruction) Only output the prompt."
+    }
+
+    /// The last messages as a short transcript for the scene step.
+    static func sceneRequest(characterName: String, transcript: [(role: ChatRole, text: String)]) -> String {
+        var lines: [String] = []
+        for item in transcript.suffix(8) {
+            let who = item.role == .user ? "User" : characterName
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { lines.append("\(who): \(text)") }
+        }
+        return "Conversation:\n" + lines.joined(separator: "\n") + "\n\nThe photo \(characterName) is sending now:"
+    }
+
+    /// Cleans what the scene step returned (one line, no labels, no tags).
+    static func cleanScene(_ raw: String) -> String? {
+        var t = stripThinking(raw)
+        t = t.replacingOccurrences(of: openTag, with: "").replacingOccurrences(of: closeTag, with: "")
+        t = t.replacingOccurrences(of: "[<>\\[\\]\"`*]", with: "", options: .regularExpression)
+        let line = t.components(separatedBy: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
+            .first { !$0.isEmpty } ?? ""
+        var cleaned = line
+        for label in ["prompt:", "image prompt:", "stable diffusion prompt:", "scene:", "photo:"] {
+            if cleaned.lowercased().hasPrefix(label) { cleaned = String(cleaned.dropFirst(label.count)) }
+        }
+        cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.count >= 6 ? cleaned : nil
+    }
+
+    // MARK: Memory
+
+    static let memorySystem: String = "You keep short notes for a chat partner. From the conversation, list the important facts the USER said about themselves (name, plans, preferences, important events). Write at most 6 short facts separated by semicolons, in English. If there is nothing important, write: none."
+
+    static func memoryRequest(previous: String?, transcript: [(role: ChatRole, text: String)]) -> String {
+        var lines: [String] = []
+        for item in transcript.suffix(20) where item.role == .user {
+            let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !text.isEmpty { lines.append("User: \(text)") }
+        }
+        let prev = previous.map { "Earlier notes: \($0)\n\n" } ?? ""
+        return prev + lines.joined(separator: "\n") + "\n\nNotes:"
+    }
+
+    static func cleanMemory(_ raw: String) -> String? {
+        let t = cleanReply(stripThinking(raw)).replacingOccurrences(of: "\n", with: "; ")
+        let trimmed = t.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty || trimmed.lowercased().hasPrefix("none") { return nil }
+        return String(trimmed.prefix(500))
+    }
+
+    // MARK: Safety
 
     /// True when the text describes someone under 18: then no picture is made.
     static func mentionsMinor(_ text: String) -> Bool {
@@ -211,7 +291,7 @@ enum ChatPrompts {
 
     /// Words that would change the character's fixed look (removed from the scene).
     static let lookWords: [String] = ["hair", "eyes", "eye color", "blonde", "blond", "brunette", "redhead",
-                                      "ginger", "freckle", "face", "skin tone", "pale skin", "tan skin",
+                                      "ginger", "freckle", "skin tone", "pale skin", "tan skin",
                                       "dark skin", "lips", "makeup", "bangs", "ponytail", "braid"]
 
     /// Removes the pieces of the scene that describe hair, eyes or face.
@@ -227,20 +307,41 @@ enum ChatPrompts {
         return joined.isEmpty ? scene : joined
     }
 
-    /// Final picture prompt: (APPEARANCE:1.2) first, then the scene, then quality words.
-    static func finalPrompt(character c: ChatCharacter, scene: String, style: ChatPromptStyle) -> String {
+    /// Words that mean the face is not meant to be visible.
+    static let faceHiddenWords: [String] = ["from behind", "back view", "lower body", "feet", "legs only",
+                                            "from the back", "rear view", "faceless", "hands only"]
+
+    /// Final picture prompt: (APPEARANCE:1.2), scene, "face visible", then the photo style
+    /// (or the global positive prompt, or quality words).
+    static func finalPrompt(character c: ChatCharacter, scene: String, style: ChatPromptStyle,
+                            globalPositive: String) -> String {
         let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
-        let agePart = appearance.lowercased().contains("year") ? "" : "\(c.age)-year-old adult"
-        let look = [agePart, appearance].filter { !$0.isEmpty }.joined(separator: ", ")
         let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanScene = sanitizeScene(scene)
         var parts: [String] = []
-        if !look.isEmpty { parts.append("(\(look):1.2)") }
+        if !appearance.isEmpty { parts.append("(\(appearance):1.2)") }
         if !trigger.isEmpty { parts.append(trigger) }
         parts.append(cleanScene)
-        parts.append(style.qualityTags)
+        let lowerScene = cleanScene.lowercased()
+        if !faceHiddenWords.contains(where: { lowerScene.contains($0) }) { parts.append("face visible") }
+        let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let positive = globalPositive.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !photoStyle.isEmpty {
+            parts.append(photoStyle)
+        } else if !positive.isEmpty {
+            parts.append(positive)
+        } else {
+            parts.append(style.qualityTags)
+        }
         return parts.joined(separator: ", ")
+    }
+
+    /// Extra negative words when the photo style is realistic.
+    static func realismNegative(character c: ChatCharacter, globalPositive: String) -> String? {
+        let text = ((c.photoStyle ?? "") + " " + globalPositive).lowercased()
+        let realistic = ["realistic", "photo", "iphone", "dslr", "raw photo", "film grain"].contains { text.contains($0) }
+        return realistic ? "cartoon, anime, 3d render, cropped head, out of frame" : nil
     }
 
     /// Words added to the negative prompt of chat pictures.

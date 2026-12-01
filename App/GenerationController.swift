@@ -220,7 +220,12 @@ final class GenerationController: ObservableObject {
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         // Automatic prompts get extra wording for the engine only (never shown or saved).
-        let engineText = hiddenSuffix.map { text + ", " + $0 } ?? text
+        var engineText = hiddenSuffix.map { text + ", " + $0 } ?? text
+        // The global positive prompt is always added (chat pictures add their own style instead).
+        let positive = settings.positivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if tag == nil && !positive.isEmpty && !engineText.lowercased().contains(positive.lowercased()) {
+            engineText += ", " + positive
+        }
 
         var s = settings
         s.clamp()

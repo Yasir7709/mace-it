@@ -73,17 +73,25 @@ final class ChatModelStore: ObservableObject {
 
     @Published private(set) var installed: [InstalledChatModel] = []
     @Published private(set) var states: [String: DownloadState] = [:]
+    /// Name of the folder / zip being imported from Files (nil = none).
+    @Published var importingName: String?
     @Published var selectedRepo: String? {
         didSet { UserDefaults.standard.set(selectedRepo, forKey: "chat.selectedRepo") }
     }
 
     private var tasks: [String: Task<Void, Never>] = [:]
-    nonisolated private static let completeMarker = ".mace-complete"
+    nonisolated static let completeMarker = ".mace-complete"
 
     private init() {
         selectedRepo = UserDefaults.standard.string(forKey: "chat.selectedRepo")
         refresh()
+        DownloadManager.shared.register(kind: "chat") { [weak self] (job: DownloadJob) async -> String? in
+            await self?.finishDownload(job)
+        }
     }
+
+    /// The download manager's id for a repo.
+    static func jobID(_ repo: String) -> String { "chat:" + repo }
 
     var activeModel: InstalledChatModel? {
         if let r = selectedRepo, let m = installed.first(where: { $0.repo == r }) { return m }
@@ -96,7 +104,7 @@ final class ChatModelStore: ObservableObject {
 
     func isBusy(_ repo: String) -> Bool {
         if case .downloading? = states[repo] { return true }
-        return false
+        return DownloadManager.shared.has(ChatModelStore.jobID(repo))
     }
 
     nonisolated static var hub: HubApi { HubApi(downloadBase: AppPaths.chatModelsFolder) }
@@ -137,9 +145,23 @@ final class ChatModelStore: ObservableObject {
             states[trimmed] = .failed("Use the form org/name, e.g. mlx-community/Qwen2.5-3B-Instruct-4bit.")
             return
         }
+        if DownloadManager.shared.has(ChatModelStore.jobID(trimmed)) {
+            DownloadManager.shared.resume(ChatModelStore.jobID(trimmed))
+            return
+        }
         guard !isBusy(trimmed) else { return }
         states[trimmed] = .downloading(0)
         tasks[trimmed] = Task { [weak self] in
+            // Preferred: our own downloader (sizes, speed, pause/resume). It needs the file list.
+            if let files = await ChatModelStore.listFiles(trimmed), !files.isEmpty {
+                guard let self = self else { return }
+                self.tasks[trimmed] = nil
+                self.states[trimmed] = nil
+                let job = DownloadJob(id: ChatModelStore.jobID(trimmed), kind: "chat", title: trimmed,
+                                      destination: ChatModelStore.directory(for: trimmed).path, items: files)
+                DownloadManager.shared.start(job)
+                return
+            }
             let result: String? = await ChatModelStore.runDownload(trimmed) { (fraction: Double) in
                 Task { @MainActor in
                     guard let self = self, case .downloading? = self.states[trimmed] else { return }
@@ -203,6 +225,7 @@ final class ChatModelStore: ObservableObject {
     }
 
     func cancel(_ repo: String) {
+        DownloadManager.shared.cancel(ChatModelStore.jobID(repo))
         tasks[repo]?.cancel()
         tasks[repo] = nil
         states[repo] = nil
@@ -210,6 +233,45 @@ final class ChatModelStore: ObservableObject {
 
     func dismissError(_ repo: String) {
         states[repo] = nil
+    }
+
+    /// Files of a Hugging Face repo with their sizes (only what an MLX chat model needs).
+    nonisolated static func listFiles(_ repo: String) async -> [DownloadItem]? {
+        guard let api = URL(string: "https://huggingface.co/api/models/\(repo)/tree/main?recursive=true") else { return nil }
+        guard let (data, response) = try? await URLSession.shared.data(from: api),
+              let http = response as? HTTPURLResponse, http.statusCode == 200,
+              let list = (try? JSONSerialization.jsonObject(with: data)) as? [[String: Any]] else { return nil }
+        let wanted: [String] = ["json", "safetensors", "jinja", "txt", "model", "tiktoken"]
+        var items: [DownloadItem] = []
+        for entry in list {
+            guard (entry["type"] as? String) == "file", let path = entry["path"] as? String else { continue }
+            let ext = (path as NSString).pathExtension.lowercased()
+            guard wanted.contains(ext), !path.hasPrefix(".") else { continue }
+            if ext == "txt" && !(path.hasSuffix("merges.txt") || path.hasSuffix("vocab.txt")) { continue }
+            let lfs = entry["lfs"] as? [String: Any]
+            let size = (lfs?["size"] as? NSNumber)?.int64Value ?? (entry["size"] as? NSNumber)?.int64Value ?? 0
+            let encoded = path.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? path
+            guard let url = URL(string: "https://huggingface.co/\(repo)/resolve/main/\(encoded)") else { continue }
+            items.append(DownloadItem(url: url, relativePath: path, size: size))
+        }
+        let hasWeights = items.contains { $0.relativePath.hasSuffix(".safetensors") }
+        let hasConfig = items.contains { $0.relativePath == "config.json" }
+        return hasWeights && hasConfig ? items : nil
+    }
+
+    /// All files are there: mark the model complete and select it.
+    private func finishDownload(_ job: DownloadJob) async -> String? {
+        let dir = job.destinationURL
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        guard files.contains("config.json"), files.contains(where: { $0.hasSuffix(".safetensors") }) else {
+            return "The download is incomplete (config.json or weights are missing)."
+        }
+        FileManager.default.createFile(atPath: dir.appendingPathComponent(ChatModelStore.completeMarker).path, contents: Data())
+        refresh()
+        if selectedRepo == nil || !installed.contains(where: { $0.repo == selectedRepo }) {
+            selectedRepo = job.title
+        }
+        return nil
     }
 
     func delete(_ model: InstalledChatModel) {
@@ -233,6 +295,8 @@ final class ChatEngine: ObservableObject {
     private var systemInUser = false
     /// The loaded model can look at images (loaded through MLXVLM).
     @Published private(set) var visionLoaded = false
+    /// Cached prompt prefix of the last reply (see PromptCacheBox).
+    private let promptCache = PromptCacheBox()
 
     private init() {}
 
@@ -291,6 +355,7 @@ final class ChatEngine: ObservableObject {
 
     /// Frees the chat model and gives the memory back to iOS.
     func unload() {
+        promptCache.reset()
         container = nil
         loadedRepo = nil
         visionLoaded = false
@@ -298,25 +363,28 @@ final class ChatEngine: ObservableObject {
     }
 
     /// Streams the reply text piece by piece. Breaking out of the loop stops it.
-    func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Float) -> AsyncThrowingStream<String, Error> {
+    /// `temperature` nil = the value from Settings › Chat.
+    func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Float? = nil) -> AsyncThrowingStream<String, Error> {
         guard let container = container else {
             return AsyncThrowingStream { (c: AsyncThrowingStream<String, Error>.Continuation) in
                 c.finish(throwing: ChatEngineError.notLoaded)
             }
         }
         let ready = ChatEngine.normalized(turns, systemInUser: systemInUser)
-        return ChatEngine.stream(container: container, turns: ready, maxTokens: maxTokens, temperature: temperature)
+        var settings = ChatSettingsStore.shared.settings
+        if let t = temperature { settings.temperature = Double(t) }
+        // Reuse the prompt cache for text models (their caches can be trimmed).
+        let job = ChatGenerationJob(turns: ready, maxTokens: maxTokens, settings: settings,
+                                    box: promptCache, reuse: !visionLoaded)
+        return ChatEngine.stream(container: container, job: job)
     }
 
-    nonisolated private static func stream(container: ModelContainer, turns: [ChatTurn], maxTokens: Int,
-                                           temperature: Float) -> AsyncThrowingStream<String, Error> {
+    nonisolated private static func stream(container: ModelContainer, job: ChatGenerationJob) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream { (continuation: AsyncThrowingStream<String, Error>.Continuation) in
             let task = Task {
                 do {
-                    try await ChatEngine.generate(container: container, turns: turns, maxTokens: maxTokens,
-                                                  temperature: temperature) { (text: String) in
-                        continuation.yield(text)
-                    }
+                    let sink = ChatTextSink { (text: String) in continuation.yield(text) }
+                    try await ChatEngine.generate(container: container, job: job, sink: sink)
                     continuation.finish()
                 } catch {
                     continuation.finish(throwing: error)
@@ -326,8 +394,46 @@ final class ChatEngine: ObservableObject {
         }
     }
 
-    nonisolated private static func generate(container: ModelContainer, turns: [ChatTurn], maxTokens: Int,
-                                             temperature: Float, onText: (String) -> Void) async throws {
+    nonisolated private static func generate(container: ModelContainer, job: ChatGenerationJob,
+                                             sink: ChatTextSink) async throws {
+        let values = ChatGenerationValues(job: job, sink: sink)
+        try await container.perform(values: values) { (context: ModelContext, v: ChatGenerationValues) in
+            try await ChatEngine.run(context: context, job: v.job, sink: v.sink)
+        }
+    }
+
+    /// Runs inside the model container: prepares the prompt, reuses the cached prefix
+    /// (system prompt + earlier messages) when possible, and streams the reply.
+    nonisolated private static func run(context: ModelContext, job: ChatGenerationJob, sink: ChatTextSink) async throws {
+        let userInput = ChatEngine.makeUserInput(job.turns)
+        let input = try await context.processor.prepare(input: userInput)
+        let s = job.settings
+        let parameters = GenerateParameters(maxTokens: job.maxTokens, temperature: Float(s.temperature),
+                                            topP: Float(s.topP), repetitionPenalty: Float(s.repetitionPenalty),
+                                            repetitionContextSize: s.repetitionContext)
+        let flat: MLXArray = input.text.tokens.asType(.int32).reshaped([-1])
+        let promptTokens: [Int32] = flat.asArray(Int32.self)
+        var cache: [KVCache] = context.model.newCache(parameters: parameters)
+        var feed: LMInput = input
+        if job.reuse && input.image == nil, let reused = job.box.take(matching: promptTokens) {
+            cache = reused.cache
+            let rest: [Int32] = Array(promptTokens[reused.common...])
+            let restArray = MLXArray(rest)
+            let shaped: MLXArray = input.text.tokens.ndim == 2 ? restArray.reshaped([1, rest.count]) : restArray
+            feed = LMInput(tokens: shaped)
+        }
+        let stream = try MLXLMCommon.generate(input: feed, cache: cache, parameters: parameters, context: context)
+        var completed = true
+        for await event in stream {
+            if Task.isCancelled { completed = false; break }
+            if case .chunk(let text) = event { sink.send(text) }
+        }
+        if completed && job.reuse && input.image == nil {
+            job.box.store(cache: cache, promptTokens: promptTokens)
+        }
+    }
+
+    nonisolated private static func makeUserInput(_ turns: [ChatTurn]) -> UserInput {
         var messages: [Chat.Message] = []
         for turn in turns {
             switch turn.role {
@@ -343,16 +449,74 @@ final class ChatEngine: ObservableObject {
         }
         // Photos are scaled to at most 768 px (fewer image tokens, less memory). Thinking is off.
         let processing = UserInput.Processing(resize: ChatEngine.resizeTarget(turns))
-        let userInput = UserInput(chat: messages, processing: processing,
-                                  additionalContext: ["enable_thinking": false])
-        let input = try await container.prepare(input: userInput)
-        let parameters = GenerateParameters(maxTokens: maxTokens, temperature: temperature, topP: 0.9,
-                                            repetitionPenalty: 1.1, repetitionContextSize: 64)
-        let stream = try await container.generate(input: input, parameters: parameters)
-        for await event in stream {
-            if Task.isCancelled { break }
-            if case .chunk(let text) = event { onText(text) }
+        return UserInput(chat: messages, processing: processing, additionalContext: ["enable_thinking": false])
+    }
+}
+
+/// Everything one reply needs (crosses into the model container).
+struct ChatGenerationJob: Sendable {
+    let turns: [ChatTurn]
+    let maxTokens: Int
+    let settings: ChatGenerationSettings
+    let box: PromptCacheBox
+    let reuse: Bool
+}
+
+struct ChatGenerationValues: Sendable {
+    let job: ChatGenerationJob
+    let sink: ChatTextSink
+}
+
+/// Hands streamed text out of the model container.
+struct ChatTextSink: Sendable {
+    let send: @Sendable (String) -> Void
+    init(_ send: @escaping @Sendable (String) -> Void) { self.send = send }
+}
+
+/// The KV cache of the last reply's prompt (system prompt + history), so the next reply
+/// only processes the new messages. Only used when every cache layer can be trimmed
+/// (plain attention models such as Qwen2.5 / Llama; not Qwen3.5's hybrid layers).
+final class PromptCacheBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cache: [KVCache]?
+    private var tokens: [Int32] = []
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        cache = nil
+        tokens = []
+    }
+
+    /// The saved cache trimmed to the part shared with the new prompt (or nil).
+    func take(matching newTokens: [Int32]) -> (cache: [KVCache], common: Int)? {
+        lock.lock(); defer { lock.unlock() }
+        guard let old = cache, !old.isEmpty, old.allSatisfy({ $0.isTrimmable }) else { cache = nil; return nil }
+        cache = nil
+        var common = 0
+        let limit = min(tokens.count, newTokens.count)
+        while common < limit && tokens[common] == newTokens[common] { common += 1 }
+        // Leave at least one new token to process, and only reuse a real prefix.
+        if common >= newTokens.count { common = newTokens.count - 1 }
+        guard common >= 16 else { return nil }
+        for c in old {
+            let extra = c.offset - common
+            if extra > 0 { c.trim(extra) }
+            if c.offset != common { return nil }
         }
+        return (old, common)
+    }
+
+    /// Keeps the cache of this prompt (the reply's own tokens are trimmed off).
+    func store(cache newCache: [KVCache], promptTokens: [Int32]) {
+        lock.lock(); defer { lock.unlock() }
+        guard !newCache.isEmpty, newCache.allSatisfy({ $0.isTrimmable }) else { cache = nil; return }
+        for c in newCache {
+            let extra = c.offset - promptTokens.count
+            if extra > 0 { c.trim(extra) }
+            if c.offset != promptTokens.count { cache = nil; return }
+        }
+        cache = newCache
+        tokens = promptTokens
     }
 }
 

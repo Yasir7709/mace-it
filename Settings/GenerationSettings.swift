@@ -68,6 +68,8 @@ struct GenerationSettings: Codable, Equatable {
 
     // Advanced
     var negativePrompt: String = ""
+    /// Always added to every image prompt (Imagine and Chat pictures).
+    var positivePrompt: String = ""
     /// -1 = random
     var seed: Int = -1
     var clipSkip: Int = 1
@@ -119,6 +121,7 @@ struct GenerationSettings: Codable, Equatable {
         sampler = (try? c.decode(Sampler.self, forKey: .sampler)) ?? defaults.sampler
         batchSize = (try? c.decode(Int.self, forKey: .batchSize)) ?? defaults.batchSize
         negativePrompt = (try? c.decode(String.self, forKey: .negativePrompt)) ?? defaults.negativePrompt
+        positivePrompt = (try? c.decode(String.self, forKey: .positivePrompt)) ?? defaults.positivePrompt
         seed = (try? c.decode(Int.self, forKey: .seed)) ?? defaults.seed
         clipSkip = (try? c.decode(Int.self, forKey: .clipSkip)) ?? defaults.clipSkip
         tiledVAE = (try? c.decode(Bool.self, forKey: .tiledVAE)) ?? defaults.tiledVAE

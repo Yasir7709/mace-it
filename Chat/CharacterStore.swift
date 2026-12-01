@@ -20,6 +20,17 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var loraWeight: Double
     var triggerWords: String
     var createdAt: Date
+    /// First message sent automatically when a new chat starts.
+    var greeting: String? = nil
+    /// Character positive prompt ("realistic iPhone photo, natural skin texture…"); used
+    /// instead of the global positive prompt for this character's pictures.
+    var photoStyle: String? = nil
+    /// Aspect ratio of this character's pictures ("9:16" by default).
+    var aspectRatio: String? = nil
+    /// Image model for this character's pictures (nil = the one selected in Imagine).
+    var preferredModelID: UUID? = nil
+
+    var aspect: AspectRatio { AspectRatio(rawValue: aspectRatio ?? "9:16") ?? .tall9x16 }
 
     static let minimumAge: Int = 18
 
@@ -40,7 +51,10 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
             id: UUID(), name: "Mia", age: 25, avatarFile: nil,
             personality: "Warm, playful and curious travel photographer. Talks casually like a close friend, uses short messages, light humour and the odd emoji. Loves coffee, beaches and old film cameras. Asks questions back and remembers what you told her.",
             appearance: "25-year-old woman, shoulder-length wavy auburn hair, green eyes, light freckles, warm smile, slim athletic build",
-            useFixedSeed: true, fixedSeed: 424242, loraID: nil, loraWeight: 0.8, triggerWords: "", createdAt: Date())
+            useFixedSeed: true, fixedSeed: 424242, loraID: nil, loraWeight: 0.8, triggerWords: "", createdAt: Date(),
+            greeting: "hey you 😊 just got back from the beach, my hair is still full of sand. what are you up to?",
+            photoStyle: "realistic iPhone photo, natural skin texture, soft natural light, slight film grain",
+            aspectRatio: "9:16", preferredModelID: nil)
     }
 }
 
@@ -91,6 +105,10 @@ struct ChatConversation: Codable, Identifiable, Hashable {
     var updatedAt: Date
     var pinned: Bool
     var messages: [ChatEntry]
+    /// Short hidden notes of important things the user said (name, plans, likes).
+    var memory: String? = nil
+    /// Number of user messages when the memory was last updated.
+    var memoryAt: Int? = nil
 
     static let untitled = "New chat"
 
@@ -266,6 +284,14 @@ final class CharacterStore: ObservableObject {
         modify(id) { (c: inout ChatConversation) in
             c.title = trimmed.isEmpty ? ChatConversation.untitled : String(trimmed.prefix(60))
             c.customTitle = !trimmed.isEmpty
+        }
+    }
+
+    /// Saves the hidden memory notes of a chat.
+    func setMemory(_ id: UUID, _ memory: String, at count: Int) {
+        modify(id) { (c: inout ChatConversation) in
+            c.memory = memory
+            c.memoryAt = count
         }
     }
 

@@ -138,22 +138,33 @@ final class ChatController: ObservableObject {
             characters.truncate(from: editing.id)
             editingEntry = nil
         }
+        let conversationID = characters.ensureCurrentConversation()
+        let existing = characters.entries(conversation: conversationID)
         let hasPhoto = attachedPhoto != nil
-        // The app decides: a picture only when the latest message clearly asks (or 📷 is on),
-        // and never for an attached image the model can't see.
-        let wantsPicture = !(hasPhoto && !canSeeImages) && (photoMode || PictureRequest.asks(trimmed))
+        // The app decides when a picture is made: the latest message asks for one, the 📷 chip
+        // is on, or it's a follow-up ("turn around", "closer"…) right after a picture.
+        let lastReply = existing.last(where: { $0.role == .assistant })
+        let afterPicture = lastReply?.imageStatus == .done || lastReply?.imageStatus == .queued
+        let asked = photoMode || PictureRequest.asks(trimmed) || (afterPicture && PictureRequest.isFollowUp(trimmed))
+        let wantsPicture = !(hasPhoto && !canSeeImages) && asked
         photoMode = false
-        var user = ChatEntry(id: UUID(), role: .user, text: trimmed, createdAt: Date())
+        let now = Date()
+        // A new chat starts with the character's greeting.
+        if existing.isEmpty, let greeting = character.greeting?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !greeting.isEmpty {
+            let hello = ChatEntry(id: UUID(), role: .assistant, text: greeting, createdAt: now.addingTimeInterval(-0.01))
+            characters.append(hello, to: conversationID)
+        }
+        var user = ChatEntry(id: UUID(), role: .user, text: trimmed, createdAt: now)
         if let photo = attachedPhoto {
             user.photoFile = ChatController.savePhoto(photo)
             if !canSeeImages { user.note = ChatController.cantSeeImagesNote }
         }
         attachedPhoto = nil
         draft = ""
-        let conversationID = characters.ensureCurrentConversation()
         characters.append(user, to: conversationID)
         // A moment later than the user message, so the order is always user → reply.
-        var reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: user.createdAt.addingTimeInterval(0.001))
+        var reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: now.addingTimeInterval(0.001))
         reply.wantsPicture = wantsPicture
         characters.append(reply, to: conversationID)
         startReply(character: character, userText: trimmed, replyID: reply.id, wantsPicture: wantsPicture)
@@ -199,6 +210,13 @@ final class ChatController: ObservableObject {
         return characters.entries(conversation: found.conversationID)
     }
 
+    private func conversation(containing entryID: UUID) -> ChatConversation? {
+        guard let found = characters.entry(tag: entryID.uuidString) else { return nil }
+        return characters.conversations.first { $0.id == found.conversationID }
+    }
+
+    /// Step 1 writes the reply only; step 2 (a separate hidden call) writes the picture
+    /// prompt, and only when the app decided a picture is allowed.
     private func runReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture) }
         guard let model = chatModels.activeModel else {
@@ -212,44 +230,37 @@ final class ChatController: ObservableObject {
             if Task.isCancelled { return }
             status = ""
             let started = Date()
-            let style = ChatPromptStyle.forModel(models?.selectedModel)
+            let maxTokens: Int = ChatSettingsStore.shared.settings.maxTokens(for: mode)
             let base: [ChatTurn] = history(for: character, before: replyID)
-            let turns: [ChatTurn] = wantsPicture
-                ? ChatController.appending(ChatPrompts.pictureInstruction(style: style), toLastUserIn: base) : base
-            let raw = try await collect(turns: turns, maxTokens: mode.maxTokens, temperature: 0.8, liveID: replyID)
-            var visible = ChatPrompts.visibleText(raw)
-            // Pictures only when the app asked for one: otherwise any <image> line is dropped.
-            var scene: String? = wantsPicture ? ChatPrompts.scenePrompt(in: raw) : nil
-            if visible.isEmpty || ChatPrompts.looksLikePromptText(visible) {
-                // The model wrote a prompt instead of a message: use it as the scene if a
-                // picture was asked for, and ask once more for a normal reply.
-                if wantsPicture && scene == nil && !visible.isEmpty { scene = visible }
-                visible = ""
-                if !Task.isCancelled {
-                    let retryTurns = ChatController.appending("\n\n" + ChatPrompts.plainReplyReminder, toLastUserIn: base)
-                    let again = try await collect(turns: retryTurns, maxTokens: 160, temperature: 0.7, liveID: nil)
-                    let againText = ChatPrompts.visibleText(again)
-                    if !againText.isEmpty && !ChatPrompts.looksLikePromptText(againText) { visible = againText }
+            var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: replyID)
+            if ChatController.needsRetry(text, name: character.name) && !Task.isCancelled {
+                // Empty, a prompt instead of a message, or out of character: write it once more.
+                let retryTurns = ChatController.appending("\n\n" + ChatPrompts.plainReplyReminder, toLastUserIn: base)
+                let again = try await replyText(turns: retryTurns, maxTokens: maxTokens, liveID: nil)
+                if !ChatController.needsRetry(again, name: character.name) {
+                    text = again
+                } else if text.isEmpty || ChatPrompts.looksLikePromptText(text) {
+                    text = ""
                 }
-                if visible.isEmpty { visible = ChatPrompts.fallbackLine(withPicture: wantsPicture) }
             }
-            let finalText = visible
+            if text.isEmpty { text = ChatPrompts.fallbackLine(withPicture: wantsPicture) }
+            let finalText = text
             let seconds = Date().timeIntervalSince(started)
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.text = finalText
                 e.replySeconds = seconds
             }
-            if wantsPicture && scene == nil && !Task.isCancelled {
-                // A picture was asked for but the line is missing: ask once more just for the prompt.
+            if !Task.isCancelled { await updateMemoryIfDue(replyID: replyID) }
+            if wantsPicture && !Task.isCancelled {
                 status = "Writing the picture…"
-                var extraTurns = base
-                extraTurns.append(ChatTurn(role: .assistant, content: finalText))
-                extraTurns.append(ChatTurn(role: .user, content: ChatPrompts.fallbackRequest(style: style)))
-                let extra = try await collect(turns: extraTurns, maxTokens: 160, temperature: 0.6, liveID: nil)
-                scene = ChatPrompts.scenePrompt(in: extra) ?? ChatController.firstLine(extra)
-            }
-            if wantsPicture, let scene = scene, !Task.isCancelled {
-                requestPicture(replyID: replyID, character: character, scene: scene, userText: userText, newSeed: false)
+                if let scene = try await writeScene(character: character, replyID: replyID) {
+                    requestPicture(replyID: replyID, character: character, scene: scene, userText: userText, newSeed: false)
+                } else {
+                    characters.update(replyID) { (e: inout ChatEntry) in
+                        e.imageStatus = .failed
+                        e.imageNote = "Couldn't describe the picture. Ask again or tap Retry."
+                    }
+                }
             }
         } catch is CancellationError {
             // Stopped: keep what was written.
@@ -261,12 +272,62 @@ final class ChatController: ObservableObject {
         }
     }
 
-    /// Streams a reply. With `liveID` the text appears as it's written (prompt-like text
-    /// is never shown; the typing dots stay instead).
-    private func collect(turns: [ChatTurn], maxTokens: Int, temperature: Float, liveID: UUID?) async throws -> String {
+    /// Empty, prompt-like, or breaking character ("as an AI", calling the user by her name).
+    static func needsRetry(_ text: String, name: String) -> Bool {
+        text.isEmpty || ChatPrompts.looksLikePromptText(text) || ChatPrompts.breaksCharacter(text, name: name)
+    }
+
+    /// Streams a reply and returns only what may be shown (no thinking, tags or brackets).
+    private func replyText(turns: [ChatTurn], maxTokens: Int, liveID: UUID?) async throws -> String {
+        let raw = try await collect(turns: turns, maxTokens: maxTokens, temperature: nil, liveID: liveID)
+        return ChatPrompts.visibleText(raw)
+    }
+
+    /// Step 2: a separate hidden call with its own system prompt. Never shown in the chat.
+    private func writeScene(character: ChatCharacter, replyID: UUID) async throws -> String? {
+        let entries = conversationEntries(containing: replyID)
+        let upTo: [ChatEntry]
+        if let i = entries.firstIndex(where: { $0.id == replyID }) { upTo = Array(entries[...i]) } else { upTo = entries }
+        let transcript: [(role: ChatRole, text: String)] = upTo.map { (e: ChatEntry) -> (role: ChatRole, text: String) in
+            (role: e.role, text: e.text)
+        }
+        let style = ChatPromptStyle.forModel(pictureModel(for: character))
+        let turns: [ChatTurn] = [
+            ChatTurn(role: .system, content: ChatPrompts.sceneSystem(style: style)),
+            ChatTurn(role: .user, content: ChatPrompts.sceneRequest(characterName: character.name, transcript: transcript))
+        ]
+        let raw = try await collect(turns: turns, maxTokens: 120, temperature: 0.6, liveID: nil)
+        return ChatPrompts.cleanScene(raw)
+    }
+
+    /// Every ~10 user messages: short hidden notes of what the user told (for the system prompt).
+    private func updateMemoryIfDue(replyID: UUID) async {
+        guard let conv = conversation(containing: replyID) else { return }
+        let userCount = conv.messages.filter { $0.role == .user }.count
+        guard userCount >= (conv.memoryAt ?? 0) + 10 else { return }
+        let transcript: [(role: ChatRole, text: String)] = conv.messages.map { (e: ChatEntry) -> (role: ChatRole, text: String) in
+            (role: e.role, text: e.text)
+        }
+        let turns: [ChatTurn] = [
+            ChatTurn(role: .system, content: ChatPrompts.memorySystem),
+            ChatTurn(role: .user, content: ChatPrompts.memoryRequest(previous: conv.memory, transcript: transcript))
+        ]
+        guard let raw = try? await collect(turns: turns, maxTokens: 120, temperature: 0.3, liveID: nil) else { return }
+        let notes = ChatPrompts.cleanMemory(raw) ?? (conv.memory ?? "")
+        characters.setMemory(conv.id, notes, at: userCount)
+    }
+
+    /// Streams text. With `liveID` it appears as it's written (prompt-like text is never
+    /// shown; the typing dots stay instead). Stops a loop such as "لا||||||||" and trims it.
+    private func collect(turns: [ChatTurn], maxTokens: Int, temperature: Float?, liveID: UUID?) async throws -> String {
         var raw = ""
+        var loopGuard = RepetitionGuard(limit: ChatSettingsStore.shared.settings.repeatStopLimit)
         for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature) {
             raw += piece
+            if loopGuard.add(piece, total: raw) {
+                raw = RepetitionGuard.trimmed(raw, lastPiece: piece)
+                break
+            }
             if let id = liveID {
                 let shown = ChatPrompts.visibleText(raw)
                 let safe = ChatPrompts.looksLikePromptText(shown) ? "" : shown
@@ -291,10 +352,13 @@ final class ChatController: ObservableObject {
         replyTask = nil
     }
 
-    /// The messages before this reply (last 20). Earlier pictures appear only as
-    /// "[sent a photo]" so the model never learns to write prompts on its own.
+    /// The messages before this reply (last 20), plus the chat's memory notes. Pictures are
+    /// never described in the history, so the model doesn't learn to write prompts itself.
     private func history(for character: ChatCharacter, before replyID: UUID) -> [ChatTurn] {
-        var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode, canSeeImages: canSeeImages))]
+        let memory: String? = conversation(containing: replyID)?.memory
+        var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode,
+                                                                                     canSeeImages: canSeeImages,
+                                                                                     memory: memory))]
         let all = conversationEntries(containing: replyID)
         let upTo: ArraySlice<ChatEntry>
         if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
@@ -311,10 +375,8 @@ final class ChatController: ObservableObject {
                     if vision && e.id == lastUserID {
                         images = [CharacterStore.attachmentsFolder.appendingPathComponent(file)]
                         if text.isEmpty { text = "What do you see in this photo?" }
-                    } else if vision {
-                        text += text.isEmpty ? "[sent you an earlier photo]" : " [with an earlier photo]"
-                    } else {
-                        text += text.isEmpty ? "[sent you a photo you can't see]" : " [attached a photo you can't see]"
+                    } else if text.isEmpty {
+                        text = vision ? "(I sent you a photo earlier.)" : "(I sent you a photo you can't see.)"
                     }
                 }
                 if !text.isEmpty || !images.isEmpty {
@@ -322,8 +384,7 @@ final class ChatController: ObservableObject {
                 }
             case .assistant:
                 // Old replies that were really prompts would teach the model to write them again.
-                var text = ChatPrompts.looksLikePromptText(e.text) ? "" : e.text
-                if e.imageStatus == .done { text += text.isEmpty ? "[sent a photo]" : " [sent a photo]" }
+                let text = ChatPrompts.looksLikePromptText(e.text) ? "" : ChatPrompts.cleanReply(e.text)
                 if !text.isEmpty && text != "…" { turns.append(ChatTurn(role: .assistant, content: text)) }
             }
         }
@@ -478,9 +539,12 @@ final class ChatController: ObservableObject {
             }
             return
         }
-        let style = ChatPromptStyle.forModel(models.selectedModel)
-        let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style)
-        var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character)
+        let model: ImportedModel? = pictureModel(for: character)
+        let style = ChatPromptStyle.forModel(model)
+        let base = settingsStore.settings
+        let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style,
+                                             globalPositive: base.positivePrompt)
+        var settings = ChatController.pictureSettings(base: base, character: character, model: model)
         if newSeed { settings.seed = -1 }
         let loras = ChatController.pictureLoRAs(models: models, character: character)
         characters.update(replyID) { (e: inout ChatEntry) in
@@ -493,7 +557,7 @@ final class ChatController: ObservableObject {
         clearTag(replyID.uuidString)
         engine.unload()
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
-                                   model: models.selectedModel, loras: loras, gallery: gallery,
+                                   model: model, loras: loras, gallery: gallery,
                                    tag: replyID.uuidString, characterName: character.name)
         if !ok {
             characters.update(replyID) { (e: inout ChatEntry) in
@@ -503,12 +567,32 @@ final class ChatController: ObservableObject {
         }
     }
 
-    /// Imagine's current settings, one image, the character's fixed seed, safety words.
-    static func pictureSettings(base: GenerationSettings, character: ChatCharacter) -> GenerationSettings {
+    /// The character's preferred image model, or the one selected in Imagine.
+    func pictureModel(for character: ChatCharacter) -> ImportedModel? {
+        if let id = character.preferredModelID, let m = models?.models.first(where: { $0.id == id }) { return m }
+        return models?.selectedModel
+    }
+
+    /// Imagine's quality settings, one image, the character's fixed seed and aspect ratio,
+    /// the global negative + safety words (+ anti-cartoon words for realistic styles).
+    static func pictureSettings(base: GenerationSettings, character: ChatCharacter,
+                                model: ImportedModel?) -> GenerationSettings {
         var s = base
         s.batchSize = 1
         s.seed = character.useFixedSeed ? max(0, character.fixedSeed) : -1
-        s.negativePrompt = s.negativePrompt.isEmpty ? ChatPrompts.safetyNegative : s.negativePrompt + ", " + ChatPrompts.safetyNegative
+        var negatives: [String] = []
+        if !s.negativePrompt.isEmpty { negatives.append(s.negativePrompt) }
+        if let extra = ChatPrompts.realismNegative(character: character, globalPositive: base.positivePrompt) {
+            negatives.append(extra)
+        }
+        negatives.append(ChatPrompts.safetyNegative)
+        s.negativePrompt = negatives.joined(separator: ", ")
+        if model?.lockedSize == nil {
+            let size = character.aspect.size
+            let adapted = SizePresets.adapt(width: size.width, height: size.height, sdxl: model?.isSDXL == true)
+            s.width = adapted.0
+            s.height = adapted.1
+        }
         return s
     }
 
@@ -533,22 +617,24 @@ final class ChatController: ObservableObject {
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(character.appearance) {
             return "Characters must be adults (18+)."
         }
-        let style = ChatPromptStyle.forModel(models.selectedModel)
+        let model: ImportedModel? = pictureModel(for: character)
+        let style = ChatPromptStyle.forModel(model)
         let scene = style.isTags
             ? "solo, portrait, upper body, looking at viewer, smile, simple background, soft lighting"
             : "head and shoulders portrait photo, looking at the camera, friendly smile, soft window light, simple background"
-        let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style)
-        var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character)
+        let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style,
+                                             globalPositive: settingsStore.settings.positivePrompt)
+        var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character, model: model)
         settings.width = 512
         settings.height = 512
-        if models.selectedModel?.isSDXL == true {
+        if model?.isSDXL == true {
             settings.width = 1024
             settings.height = 1024
         }
         let tag = "avatar:" + character.id.uuidString
         clearTag(tag)
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
-                                   model: models.selectedModel,
+                                   model: model,
                                    loras: ChatController.pictureLoRAs(models: models, character: character),
                                    gallery: gallery, tag: tag, characterName: character.name)
         return ok ? nil : "The picture queue is full."

@@ -232,6 +232,11 @@ struct ChatEmptyState: View {
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 30)
+            if let greeting = character?.greeting?.trimmingCharacters(in: .whitespacesAndNewlines), !greeting.isEmpty {
+                // The greeting becomes the first message when you send yours.
+                AssistantBubble(text: greeting, writing: false, character: character)
+                    .padding(.top, 24)
+            }
         }
         .frame(maxWidth: .infinity)
         .padding(.top, 50)

@@ -258,6 +258,8 @@ struct RootView: View {
     private func appeared() {
         app.gallery = gallery
         ChatController.shared.connect(generator: generator, models: models, settings: settingsStore, gallery: gallery)
+        UpscalerDownloader.shared.connect(models)
+        _ = ChatModelStore.shared
         settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
         settingsStore.ensureSamplerSupported(by: models.activeEngine)
         if let level = settingsStore.settings.qualityLevel {

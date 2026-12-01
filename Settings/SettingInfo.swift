@@ -6,6 +6,7 @@ enum SettingTopic: String, Identifiable, CaseIterable {
     case steps, cfg, sampler, seed, size, imageCount, strength, inpaintStrength
     case negativePrompt, clipSkip, tiledVAE, hiresFix, hiresSteps, hiresStrength
     case livePreview, parallel, keepInMemory, computeUnits, preferCoreML, loraWeight
+    case positivePrompt, chatTemperature, chatTopP, chatRepetition, chatMaxTokens, chatLoopStop
 
     var id: String { rawValue }
 
@@ -35,6 +36,12 @@ enum SettingTopic: String, Identifiable, CaseIterable {
         case .computeUnits: return "Core ML runs on"
         case .preferCoreML: return "Prefer Core ML"
         case .loraWeight: return "LoRA weight"
+        case .positivePrompt: return "Positive prompt"
+        case .chatTemperature: return "Temperature"
+        case .chatTopP: return "Top-p"
+        case .chatRepetition: return "Repetition penalty"
+        case .chatMaxTokens: return "Reply length"
+        case .chatLoopStop: return "Loop stop"
         }
     }
 
@@ -88,6 +95,18 @@ enum SettingTopic: String, Identifiable, CaseIterable {
             return "If a model is available both as Core ML and MLX, use the Core ML one. Core ML is usually faster and uses less memory; MLX supports LoRAs, any size and hi-res fix."
         case .loraWeight:
             return "How strongly a LoRA changes the image. 0 = off, 0.6–1.0 = normal, above 1.2 can look overcooked. Negative values push the image away from the LoRA's style."
+        case .positivePrompt:
+            return "Words added to the end of every image prompt, in Imagine and in Chat pictures (e.g. \"realistic photo, natural light\"). A character's own Photo style is used instead in that character's chat."
+        case .chatTemperature:
+            return "How adventurous the chat replies are. 0.6–0.9 is natural; higher can ramble or mix languages, lower is more repetitive."
+        case .chatTopP:
+            return "Only the most likely words are considered (0.9 = the top 90 %). Lower is safer and more focused."
+        case .chatRepetition:
+            return "Discourages repeating the same words. 1.1 over the last 64 tokens is a good default; too high can make replies strange."
+        case .chatMaxTokens:
+            return "The longest reply in tokens (about ¾ of a word each) for Fast and for Detailed."
+        case .chatLoopStop:
+            return "If the same character or piece repeats more than this many times in a row (e.g. \"||||||||\"), the reply stops and the loop is removed."
         }
     }
 }

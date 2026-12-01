@@ -37,164 +37,67 @@ struct BuiltInUpscaler: Identifiable, Hashable {
     ]
 }
 
-/// Downloads a built-in upscaler with progress, then imports it like a picked file
-/// (read safely, converted once, stored in the app). After that it works offline.
+/// Downloads a built-in upscaler through the DownloadManager (sizes, speed, pause/resume),
+/// then imports it like a picked file (read safely, converted once). Works offline after.
 @MainActor
 final class UpscalerDownloader: ObservableObject {
     static let shared = UpscalerDownloader()
 
-    enum State: Equatable {
-        case downloading(Double)   // 0…1 (0 while the size is unknown)
-        case preparing
-        case failed(String)
-    }
-
-    @Published private(set) var states: [String: State] = [:]
-
-    private var tasks: [String: URLSessionDownloadTask] = [:]
-    private var taskOwners: [Int: String] = [:]
     private weak var models: ModelStore?
-    private let delegate = UpscalerDownloadDelegate()
-    private lazy var session: URLSession = {
-        let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 60
-        config.waitsForConnectivity = false
-        return URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
-    }()
 
     private init() {
-        delegate.owner = self
+        DownloadManager.shared.register(kind: "upscaler") { [weak self] (job: DownloadJob) async -> String? in
+            guard let self = self else { return "The app isn't ready yet. Tap Resume." }
+            return await self.finish(job)
+        }
     }
 
-    func isBusy(_ item: BuiltInUpscaler) -> Bool {
-        switch states[item.id] {
-        case .downloading?, .preparing?: return true
-        default: return false
-        }
+    static func jobID(_ item: BuiltInUpscaler) -> String { "upscaler:" + item.id }
+
+    /// Called at start-up so downloads finished after a restart can be added.
+    func connect(_ models: ModelStore) {
+        self.models = models
     }
 
     func start(_ item: BuiltInUpscaler, models: ModelStore) {
-        guard !isBusy(item) else { return }
         self.models = models
-        states[item.id] = .downloading(0)
-        let task = session.downloadTask(with: item.url)
-        tasks[item.id] = task
-        taskOwners[task.taskIdentifier] = item.id
-        task.resume()
+        let folder = AppPaths.importScratch.appendingPathComponent("upscaler-" + item.id, isDirectory: true)
+        let job = DownloadJob(id: UpscalerDownloader.jobID(item), kind: "upscaler", title: item.title,
+                              destination: folder.path,
+                              items: [DownloadItem(url: item.url, relativePath: item.fileBase + ".pth", size: 0)])
+        DownloadManager.shared.start(job)
     }
 
-    func cancel(_ item: BuiltInUpscaler) {
-        tasks[item.id]?.cancel()
-        tasks[item.id] = nil
-        states[item.id] = nil
-    }
+    func pause(_ item: BuiltInUpscaler) { DownloadManager.shared.pause(UpscalerDownloader.jobID(item)) }
+    func resume(_ item: BuiltInUpscaler) { DownloadManager.shared.resume(UpscalerDownloader.jobID(item)) }
+    func cancel(_ item: BuiltInUpscaler) { DownloadManager.shared.cancel(UpscalerDownloader.jobID(item)) }
 
-    func dismissError(_ item: BuiltInUpscaler) {
-        states[item.id] = nil
-    }
-
-    // MARK: Callbacks (always on the main actor)
-
-    fileprivate func progress(task: Int, fraction: Double) {
-        guard let id = taskOwners[task], case .downloading? = states[id] else { return }
-        states[id] = .downloading(fraction)
-    }
-
-    fileprivate func finished(task: Int, file: URL?, error: String?) {
-        guard let id = taskOwners[task] else {
-            if let f = file { try? FileManager.default.removeItem(at: f) }
-            return
-        }
-        taskOwners[task] = nil
-        tasks[id] = nil
-        guard let item = BuiltInUpscaler.all.first(where: { $0.id == id }) else { return }
-        if let error = error {
-            if let f = file { try? FileManager.default.removeItem(at: f) }
-            // A cancelled download simply disappears (cancel already cleared the state).
-            if states[id] != nil { states[id] = .failed(error) }
-            return
-        }
-        guard let file = file else {
-            states[id] = .failed("The download didn't finish.")
-            return
+    /// The .pth is there: check it, convert it and add it to the Upscalers.
+    private func finish(_ job: DownloadJob) async -> String? {
+        guard let item = BuiltInUpscaler.all.first(where: { UpscalerDownloader.jobID($0) == job.id }),
+              let file = job.items.first.map({ job.destinationURL.appendingPathComponent($0.relativePath) }) else {
+            return "Unknown download."
         }
         let size = AppPaths.sizeOfItem(at: file)
         if size < item.minimumBytes {
-            try? FileManager.default.removeItem(at: file)
-            states[id] = .failed("The download was incomplete (\(AppPaths.formatBytes(size))). Check your connection and try again.")
-            return
+            try? FileManager.default.removeItem(at: job.destinationURL)
+            return "The download was incomplete (\(AppPaths.formatBytes(size))). Tap Resume to try again."
         }
-        states[id] = .preparing
-        Task { [weak self] in
-            let outcome: ModelImporter.Outcome = await Task.detached(priority: .userInitiated) { () -> ModelImporter.Outcome in
-                let result = ModelImporter.importPthUpscaler(at: file, progress: nil)
-                try? FileManager.default.removeItem(at: file)
-                return result
-            }.value
-            self?.imported(item, outcome: outcome)
-        }
-    }
-
-    private func imported(_ item: BuiltInUpscaler, outcome: ModelImporter.Outcome) {
+        guard let models = models else { return "Open the Models screen and tap Resume to finish." }
+        let outcome: ModelImporter.Outcome = await Task.detached(priority: .userInitiated) { () -> ModelImporter.Outcome in
+            ModelImporter.importPthUpscaler(at: file, progress: nil)
+        }.value
+        try? FileManager.default.removeItem(at: job.destinationURL)
         switch outcome {
         case .upscaler(var up):
             up.name = item.fileBase
             up.customName = item.title
-            models?.addUpscaler(up)
-            states[item.id] = nil
+            models.addUpscaler(up)
+            return nil
         case .rejected(_, let reason):
-            states[item.id] = .failed(reason)
+            return reason
         default:
-            states[item.id] = .failed("The downloaded file couldn't be used.")
+            return "The downloaded file couldn't be used."
         }
-    }
-}
-
-/// URLSession callbacks (background queue) forwarded to the main actor.
-final class UpscalerDownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    weak var owner: UpscalerDownloader?
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        let fraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
-        let id = downloadTask.taskIdentifier
-        let owner = self.owner
-        Task { @MainActor in owner?.progress(task: id, fraction: fraction) }
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        let id = downloadTask.taskIdentifier
-        let owner = self.owner
-        // The temporary file is deleted when this returns, so move it now.
-        if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
-            let code = http.statusCode
-            Task { @MainActor in owner?.finished(task: id, file: nil, error: "The server answered with error \(code). Try again later, or download the .pth in Safari and use Import File.") }
-            return
-        }
-        let dest = AppPaths.importScratch.appendingPathComponent(UUID().uuidString + ".pth")
-        do {
-            try FileManager.default.moveItem(at: location, to: dest)
-            Task { @MainActor in owner?.finished(task: id, file: dest, error: nil) }
-        } catch {
-            let message = "Couldn't save the download: \(error.localizedDescription)"
-            Task { @MainActor in owner?.finished(task: id, file: nil, error: message) }
-        }
-    }
-
-    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        guard let error = error else { return }   // success is handled in didFinishDownloadingTo
-        let id = task.taskIdentifier
-        let owner = self.owner
-        let nsError = error as NSError
-        let message: String
-        if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorCancelled {
-            message = "Cancelled."
-        } else if nsError.domain == NSURLErrorDomain && nsError.code == NSURLErrorNotConnectedToInternet {
-            message = "No internet connection. Connect and try again, or use Import File."
-        } else {
-            message = "Download failed: \(error.localizedDescription)"
-        }
-        Task { @MainActor in owner?.finished(task: id, file: nil, error: message) }
     }
 }

@@ -12,6 +12,7 @@ struct AdvancedSettings: View {
     @State private var openPerformance = false
     @State private var openStorage = false
     @State private var openAbout = false
+    @State private var openChat = false
 
     var body: some View {
         CollapsibleSection(title: "Generation", systemImage: "sparkles", open: $openGeneration) {
@@ -32,6 +33,9 @@ struct AdvancedSettings: View {
         }
         CollapsibleSection(title: "Storage", systemImage: "internaldrive", open: $openStorage) {
             StorageContent()
+        }
+        CollapsibleSection(title: "Chat", systemImage: "bubble.left.and.text.bubble.right", open: $openChat) {
+            ChatSettingsContent()
         }
         CollapsibleSection(title: "About", systemImage: "info.circle", open: $openAbout) {
             AboutContent()
@@ -63,6 +67,8 @@ struct GenerationSettingsContent: View {
         }
         SettingsHairline()
         SeedRow()
+        SettingsHairline()
+        PositivePromptRow()
         SettingsHairline()
         NegativePromptRow()
     }
@@ -232,9 +238,10 @@ struct NegativePromptRow: View {
 
 struct NegativePreviewText: View {
     let text: String
+    var placeholder: String = "None · tap Edit to add words to avoid"
 
     var body: some View {
-        Text(text.isEmpty ? "None · tap Edit to add words to avoid" : text)
+        Text(text.isEmpty ? placeholder : text)
             .font(.system(size: 13))
             .foregroundStyle(text.isEmpty ? Theme.textTertiary : Theme.textSecondary)
             .lineLimit(2)
@@ -527,5 +534,130 @@ struct AboutContent: View {
         }
         SettingsNote(text: "Everything runs on this iPhone. No prompts or images ever leave it.",
                      color: Theme.textSecondary)
+    }
+}
+
+// MARK: Positive prompt
+
+/// "Positive prompt (always added)": 2-line preview + Edit sheet with one-tap chips.
+struct PositivePromptRow: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @State private var editing = false
+
+    var body: some View {
+        let text: String = settingsStore.settings.positivePrompt
+        VStack(alignment: .leading, spacing: 6) {
+            CompactRow(title: "Positive prompt (always added)", topic: .positivePrompt) {
+                Button("Edit") { editing = true }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                    .buttonStyle(.plain)
+            }
+            NegativePreviewText(text: text, placeholder: "None · tap Edit to add words to every picture")
+                .onTapGesture { editing = true }
+                .padding(.bottom, 10)
+        }
+        .sheet(isPresented: $editing) {
+            PositivePromptEditor(text: $settingsStore.settings.positivePrompt)
+                .settingsSheetStyle()
+                .presentationDetents([.large])
+        }
+    }
+}
+
+struct PositivePromptEditor: View {
+    @Binding var text: String
+    @Environment(\.dismiss) private var dismiss
+
+    static let realistic: String = "realistic photo, natural skin texture, soft natural light, sharp focus, high detail"
+    static let anime: String = "anime style, masterpiece, best quality, clean lineart, vibrant colors"
+
+    var body: some View {
+        ThemedSheet(title: "Positive prompt", onClose: { dismiss() }) {
+            VStack(alignment: .leading, spacing: 12) {
+                Text("Added to the end of every image prompt (Imagine and Chat pictures).")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textTertiary)
+                TextEditor(text: $text)
+                    .font(.system(size: 15))
+                    .scrollContentBackground(.hidden)
+                    .padding(10)
+                    .frame(minHeight: 160)
+                    .modifier(SettingsCardChrome())
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        NegativeChip(title: "Realistic photo") { text = PositivePromptEditor.realistic }
+                        NegativeChip(title: "Anime") { text = PositivePromptEditor.anime }
+                        NegativeChip(title: "Clear") { text = "" }
+                    }
+                }
+                ThemedPillButton(title: "Done", style: .gradient) { dismiss() }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
+        }
+    }
+}
+
+// MARK: Chat
+
+/// Settings › Advanced › Chat: how the chat model writes.
+struct ChatSettingsContent: View {
+    @ObservedObject private var store: ChatSettingsStore = ChatSettingsStore.shared
+
+    private var temperature: Binding<Double> {
+        Binding(get: { store.settings.temperature }, set: { (v: Double) in store.settings.temperature = v })
+    }
+    private var topP: Binding<Double> {
+        Binding(get: { store.settings.topP }, set: { (v: Double) in store.settings.topP = v })
+    }
+    private var penalty: Binding<Double> {
+        Binding(get: { store.settings.repetitionPenalty }, set: { (v: Double) in store.settings.repetitionPenalty = v })
+    }
+    private var context: Binding<Double> {
+        Binding(get: { Double(store.settings.repetitionContext) },
+                set: { (v: Double) in store.settings.repetitionContext = Int(v.rounded()) })
+    }
+    private var fast: Binding<Double> {
+        Binding(get: { Double(store.settings.maxTokensFast) },
+                set: { (v: Double) in store.settings.maxTokensFast = Int(v.rounded()) })
+    }
+    private var detailed: Binding<Double> {
+        Binding(get: { Double(store.settings.maxTokensDetailed) },
+                set: { (v: Double) in store.settings.maxTokensDetailed = Int(v.rounded()) })
+    }
+    private var loopStop: Binding<Double> {
+        Binding(get: { Double(store.settings.repeatStopLimit) },
+                set: { (v: Double) in store.settings.repeatStopLimit = Int(v.rounded()) })
+    }
+
+    var body: some View {
+        let s = store.settings
+        CompactSlider(title: "Temperature", topic: .chatTemperature, value: temperature, range: 0.1...1.5, step: 0.05,
+                      valueText: String(format: "%.2f", s.temperature))
+        CompactSlider(title: "Top-p", topic: .chatTopP, value: topP, range: 0.5...1.0, step: 0.01,
+                      valueText: String(format: "%.2f", s.topP))
+        SettingsHairline()
+        CompactSlider(title: "Repetition", topic: .chatRepetition, value: penalty, range: 1.0...1.5, step: 0.01,
+                      valueText: String(format: "%.2f", s.repetitionPenalty))
+        CompactSlider(title: "Over tokens", topic: .chatRepetition, value: context, range: 16...256, step: 8,
+                      valueText: "\(s.repetitionContext)")
+        SettingsHairline()
+        CompactSlider(title: "Fast max", topic: .chatMaxTokens, value: fast, range: 50...600, step: 10,
+                      valueText: "\(s.maxTokensFast)")
+        CompactSlider(title: "Detailed max", topic: .chatMaxTokens, value: detailed, range: 100...1500, step: 25,
+                      valueText: "\(s.maxTokensDetailed)")
+        SettingsHairline()
+        CompactSlider(title: "Loop stop", topic: .chatLoopStop, value: loopStop, range: 4...30, step: 1,
+                      valueText: "\(s.repeatStopLimit)×")
+        HStack {
+            Spacer()
+            AppTextButton(title: "Chat defaults", systemImage: "arrow.counterclockwise") { store.reset() }
+        }
+        .padding(.vertical, 8)
     }
 }

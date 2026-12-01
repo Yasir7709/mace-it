@@ -25,11 +25,16 @@ struct ModelsTabSwitcher: View {
 /// Chat models: the built-in download, installed models, and Hugging Face import.
 struct ChatModelsList: View {
     @EnvironmentObject private var store: ChatModelStore
+    @ObservedObject private var downloads: DownloadManager = DownloadManager.shared
 
     /// Downloads of other repos (from "Import from Hugging Face") that aren't finished.
     private var otherDownloads: [String] {
         let builtIn = Set(BuiltInChatModel.all.map { $0.repo })
-        return store.states.keys.filter { (k: String) -> Bool in !builtIn.contains(k) && !store.isInstalled(k) }.sorted()
+        let fromJobs: [String] = downloads.progress.keys.compactMap { (k: String) -> String? in
+            k.hasPrefix("chat:") ? String(k.dropFirst("chat:".count)) : nil
+        }
+        let all: Set<String> = Set(Array(store.states.keys) + fromJobs)
+        return all.filter { (k: String) -> Bool in !builtIn.contains(k) && !store.isInstalled(k) }.sorted()
     }
 
     var body: some View {
@@ -63,10 +68,12 @@ struct ChatModelsList: View {
                 Text("Runs fully on this iPhone with MLX. The chat model and an image model are never loaded at the same time. Swipe left to delete.")
             }
             Section {
+                FilesImportCard()
+                    .modifier(CardListRow())
                 HuggingFaceImportCard()
                     .modifier(CardListRow())
             } header: {
-                Text("Import from Hugging Face")
+                Text("Import")
             }
         }
         .listStyle(.insetGrouped)
@@ -115,6 +122,9 @@ struct ChatDownloadCard: View {
     var note: String? = nil
     var large: Bool = false
     @EnvironmentObject private var store: ChatModelStore
+    @ObservedObject private var downloads: DownloadManager = DownloadManager.shared
+
+    private var job: DownloadProgress? { downloads.progress[ChatModelStore.jobID(repo)] }
 
     private var state: ChatModelStore.DownloadState? { store.states[repo] }
 
@@ -138,13 +148,29 @@ struct ChatDownloadCard: View {
             }
             ModelBadgeRow(badges: badges)
             if large { ChatSizeWarning() }
-            ChatDownloadStatus(state: state, repo: repo) { store.dismissError(repo) }
+            if let p = job {
+                DownloadProgressLine(progress: p)
+            } else {
+                ChatDownloadStatus(state: state, repo: repo) { store.dismissError(repo) }
+            }
         }
         .modifier(CardChrome(selected: false))
     }
 
     @ViewBuilder
     private var trailing: some View {
+        if job != nil {
+            DownloadButtons(progress: job, onDownload: { store.download(repo) },
+                            onPause: { downloads.pause(ChatModelStore.jobID(repo)) },
+                            onResume: { downloads.resume(ChatModelStore.jobID(repo)) },
+                            onCancel: { store.cancel(repo) })
+        } else {
+            stateButton
+        }
+    }
+
+    @ViewBuilder
+    private var stateButton: some View {
         switch state {
         case .downloading?:
             SmallPillButton(title: "Cancel", systemImage: "xmark", filled: false) { store.cancel(repo) }
@@ -246,6 +272,42 @@ struct ChatMemoryNote: View {
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// "Import from Files": a folder or .zip with an MLX chat model.
+struct FilesImportCard: View {
+    @EnvironmentObject private var store: ChatModelStore
+    @State private var picking = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "folder.badge.plus")
+                .font(.system(size: 18))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Import from Files")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(store.importingName.map { "Copying \($0)…" }
+                     ?? "A folder or .zip with config.json, tokenizer files and .safetensors (split files work too).")
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 6)
+            if store.importingName != nil {
+                ProgressView().tint(Theme.accent)
+            } else {
+                SmallPillButton(title: "Choose", systemImage: "folder", filled: true) { picking = true }
+            }
+        }
+        .modifier(CardChrome(selected: false))
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder, .zip], allowsMultipleSelection: false) {
+            (result: Result<[URL], Error>) in
+            if case .success(let urls) = result, let url = urls.first { store.importModel(from: url) }
         }
     }
 }
