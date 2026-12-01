@@ -98,7 +98,7 @@ struct AspectChipView: View {
     }
 
     var body: some View {
-        let estimate: CGFloat = 48 + CGFloat(rowCount) * 46 + 50
+        let estimate: CGFloat = 48 + CGFloat(rowCount) * 46 + (isXL ? 110 : 50)
         ThemedPopover(width: 280, estimate: estimate, label: { AspectChipLabel(photoSize: photoSize) }) { (close: @escaping () -> Void) in
             AspectChipContent(photoSize: photoSize, isXL: isXL, close: close)
         }
@@ -160,34 +160,57 @@ struct AspectChipContent: View {
                 PopoverRow(title: "Fixed", detail: "\(locked.width)×\(locked.height)", selected: true, disabled: true,
                            icon: { AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 16) }) {}
             }
-        } else if isXL {
-            ChipPopoverPanel(title: "SDXL size",
-                             note: "SDXL is made for about 1024×1024. The Fast sizes are quicker, but quality is lower.") {
-                ForEach(SDXL.sizeOptions) { (option: SDXLSizeOption) in
-                    sizeRow(title: option.label, width: option.width, height: option.height)
-                }
-            }
         } else {
-            ChipPopoverPanel(title: "Image shape") {
-                ForEach(AspectRatio.allCases) { (ratio: AspectRatio) in
-                    let size = ratio.size(sdxl: false)
-                    sizeRow(title: ratio.rawValue, width: size.width, height: size.height)
+            let s = settingsStore.settings
+            ChipPopoverPanel(title: isXL ? "SDXL size" : "Image shape",
+                             note: isXL ? "SDXL is made for about 1024×1024. The Fast sizes are quicker, but quality is lower." : nil) {
+                SizeMenuList(sdxl: isXL, selectedID: SizeTable.matching(width: s.width, height: s.height)?.id) { (c: SizeChoice) in
+                    var updated = settingsStore.settings
+                    updated.width = c.width
+                    updated.height = c.height
+                    settingsStore.settings = updated
+                    close()
                 }
             }
         }
     }
+}
 
-    private func sizeRow(title: String, width: Int, height: Int) -> some View {
-        let s = settingsStore.settings
-        return PopoverRow(title: title, detail: "\(width)×\(height)", selected: s.width == width && s.height == height,
-                          icon: { AspectShapeIcon(width: CGFloat(width), height: CGFloat(height), maxSide: 16) }) {
-            Haptics.light()
-            var updated = settingsStore.settings
-            updated.width = width
-            updated.height = height
-            settingsStore.settings = updated
-            close()
+/// THE size menu (Imagine's size chip and the character sheet): grouped "Full quality"
+/// and "Fast" (Fast only for SDXL), each row with its resolution.
+struct SizeMenuList: View {
+    let sdxl: Bool
+    let selectedID: String?
+    let onPick: (SizeChoice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if sdxl { ThemedMenuHeader(text: "Full quality") }
+            ForEach(SizeTable.full(sdxl: sdxl)) { (c: SizeChoice) in
+                SizeMenuRow(choice: c, selected: c.id == selectedID, onPick: onPick)
+            }
+            if sdxl {
+                ThemedMenuHeader(text: "Fast")
+                ForEach(SizeTable.fast) { (c: SizeChoice) in
+                    SizeMenuRow(choice: c, selected: c.id == selectedID, onPick: onPick)
+                }
+            }
         }
+    }
+}
+
+struct SizeMenuRow: View {
+    let choice: SizeChoice
+    let selected: Bool
+    let onPick: (SizeChoice) -> Void
+
+    var body: some View {
+        PopoverRow(title: choice.label, detail: "\(choice.width)×\(choice.height)", selected: selected,
+                   icon: { AspectShapeIcon(width: CGFloat(choice.width), height: CGFloat(choice.height), maxSide: 16) }) {
+            Haptics.light()
+            onPick(choice)
+        }
+        .id(choice.id)
     }
 }
 

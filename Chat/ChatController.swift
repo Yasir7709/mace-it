@@ -41,6 +41,8 @@ final class ChatController: ObservableObject {
     private var handledTags: Set<String> = []
     /// Pictures stopped while still "taking the pic…".
     private var skippedPictures: Set<UUID> = []
+    /// Time and free memory of the reply and prompt steps, per picture (for Info).
+    private var stageNotes: [UUID: String] = [:]
 
     private var characters: CharacterStore { CharacterStore.shared }
     private var chatModels: ChatModelStore { ChatModelStore.shared }
@@ -62,6 +64,9 @@ final class ChatController: ObservableObject {
         self.settingsStore = settings
         self.gallery = gallery
         generator.onWillUseGPU = { [weak self] in self?.releaseForImage() }
+        ModelMemoryManager.shared.generator = generator
+        ModelMemoryManager.shared.unloadChat = { [weak self] in self?.releaseForImage() }
+        markCrashedJob()
         generator.$taggedResults
             .receive(on: DispatchQueue.main)
             .sink { [weak self] (results: [String: GalleryItem]) in
@@ -83,6 +88,20 @@ final class ChatController: ObservableObject {
     }
 
     // MARK: Memory
+
+    /// The app was closed during a chat picture (usually out of memory): that card says so
+    /// and offers Retry. It is never started again by itself.
+    private func markCrashedJob() {
+        guard let left = JobBreadcrumb.takeLeftover(), let id = UUID(uuidString: left.tag) else { return }
+        characters.update(id) { (e: inout ChatEntry) in
+            guard e.imageStatus == .queued || e.imageStatus == .failed else { return }
+            e.imageStatus = .failed
+            e.imageNote = "Stopped — the app ran out of memory (\(left.stage), \(left.freeMB) MB free)."
+            if e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                e.text = ChatPrompts.fallbackLine(withPicture: true)
+            }
+        }
+    }
 
     /// An image is about to be made: stop any reply and free the chat model.
     func releaseForImage() {
@@ -127,7 +146,11 @@ final class ChatController: ObservableObject {
         }
         status = "Loading \(model.name)…"
         engine.unload()
-        _ = await generator?.freeImageModelForChat()
+        // One big model at a time: the image model goes out first, then memory is checked.
+        let needed: Double = Double(model.sizeBytes) * 1.05 + (model.hasVision ? 0.4e9 : 0.2e9)
+        guard await ModelMemoryManager.shared.prepare(for: .chat, needed: needed, showMessage: false) else {
+            throw ChatEngineError.lowMemory(ModelMemoryManager.lowMemoryMessage)
+        }
         try await engine.load(model)
         if !chatModels.verified.contains(model.repo) {
             try await selfTest(model)
@@ -215,6 +238,7 @@ final class ChatController: ObservableObject {
             reply.imageNote = "No picture: images of anyone under 18 are never made."
         }
         characters.append(reply, to: conversationID)
+        if wantsPicture { JobBreadcrumb.start(tag: reply.id.uuidString, stage: "Writing the reply") }
         startReply(character: character, userText: trimmed, replyID: reply.id, wantsPicture: wantsPicture)
     }
 
@@ -304,7 +328,9 @@ final class ChatController: ObservableObject {
             if Task.isCancelled { return }
             status = ""
             let started = Date()
-            let maxTokens: Int = ChatSettingsStore.shared.settings.maxTokens(for: mode)
+            // A photo's text is only a short caption.
+            let maxTokens: Int = wantsPicture ? min(40, ChatSettingsStore.shared.settings.maxTokens(for: mode))
+                : ChatSettingsStore.shared.settings.maxTokens(for: mode)
             let base: [ChatTurn] = history(for: character, before: replyID)
             // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
             var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: wantsPicture ? nil : replyID)
@@ -325,6 +351,8 @@ final class ChatController: ObservableObject {
                 text = (ChatPrompts.isRefusal(again) || ChatController.needsRetry(again, name: character.name))
                     ? ChatPrompts.agreeFallback : again
             }
+            // Texting length (a photo caption ~15 words); no "Imagine this…" narration.
+            text = ChatPrompts.shortened(text, maxWords: wantsPicture ? 15 : mode.maxWords)
             if text.isEmpty { text = ChatPrompts.fallbackLine(withPicture: wantsPicture) }
             let finalText = text
             let seconds = Date().timeIntervalSince(started)
@@ -332,12 +360,21 @@ final class ChatController: ObservableObject {
                 e.text = finalText
                 e.replySeconds = seconds
             }
-            if !Task.isCancelled { await updateMemoryIfDue(replyID: replyID) }
+            let replyLine: String = GenerationController.stageLine("Reply", seconds, ModelMemoryManager.freeBytes())
+            // Memory notes only on text turns (a picture turn goes straight to the picture).
+            if !wantsPicture && !Task.isCancelled { await updateMemoryIfDue(replyID: replyID) }
             if wantsPicture && !Task.isCancelled && !skippedPictures.contains(replyID) {
                 status = "Writing the picture…"
+                JobBreadcrumb.update(stage: "Writing prompt")
+                characters.update(replyID, persist: false) { (e: inout ChatEntry) in e.imageNote = "Writing prompt…" }
+                let promptStarted = Date()
                 if let scene = try await writeScene(character: character, replyID: replyID) {
+                    let promptLine: String = GenerationController.stageLine("Prompt", Date().timeIntervalSince(promptStarted),
+                                                                            ModelMemoryManager.freeBytes())
+                    stageNotes[replyID] = replyLine + "\n" + promptLine
                     requestPicture(replyID: replyID, character: character, scene: scene, userText: userText, newSeed: false)
                 } else {
+                    JobBreadcrumb.finish(tag: replyID.uuidString)
                     characters.update(replyID) { (e: inout ChatEntry) in
                         e.imageStatus = .failed
                         e.imageNote = "Couldn't describe the picture. Ask again or tap Retry."
@@ -385,10 +422,12 @@ final class ChatController: ObservableObject {
         let outfitText: String? = parts.isEmpty ? nil : parts.joined(separator: " ")
         let turns: [ChatTurn] = [
             ChatTurn(role: .system, content: ChatPrompts.sceneSystem(style: style, safeMode: safe)),
-            ChatTurn(role: .user, content: ChatPrompts.sceneRequest(characterName: character.name, transcript: transcript,
-                                                                    outfit: outfitText))
+            ChatTurn(role: .user, content: ChatPrompts.sceneRequest(characterName: character.name,
+                                                                    transcript: Array(transcript.suffix(4)),
+                                                                    outfit: outfitText, appearance: character.appearance))
         ]
-        let raw = try await collect(turns: turns, maxTokens: 120, temperature: 0.6, liveID: nil)
+        // Short and focused: last 4 messages + the app's outfit / pose, 70 tokens, low temperature.
+        let raw = try await collect(turns: turns, maxTokens: 70, temperature: 0.3, liveID: nil)
         return ChatPrompts.cleanScene(raw)
     }
 
@@ -445,8 +484,9 @@ final class ChatController: ObservableObject {
             g.activeTag == tag || g.isQueued(tag: tag) || g.taggedResults[tag] != nil || g.taggedFailures[tag] != nil
         } ?? false
         if !pictureStarted {
+            JobBreadcrumb.finish(tag: tag)
             characters.update(replyID) { (e: inout ChatEntry) in
-                if e.imageStatus == .queued && e.imageNote == "taking the pic…" {
+                if e.imageStatus == .queued {
                     e.imageStatus = .failed
                     e.imageNote = "The picture was stopped."
                 }
@@ -496,11 +536,40 @@ final class ChatController: ObservableObject {
                 }
             case .assistant:
                 // Old replies that were really prompts would teach the model to write them again.
-                let text = ChatPrompts.looksLikePromptText(e.text) ? "" : ChatPrompts.cleanReply(e.text)
+                var text = ChatPrompts.looksLikePromptText(e.text) ? "" : ChatPrompts.cleanReply(e.text)
+                // Pictures are never sent to the model: a short note says one was sent.
+                if e.imageStatus == .done, let note = ChatController.photoNote(e) {
+                    text = text.isEmpty ? note : text + " " + note
+                }
                 if !text.isEmpty && text != "…" { turns.append(ChatTurn(role: .assistant, content: text)) }
             }
         }
-        return turns
+        return vision ? ChatController.trimmed(turns, maxCharacters: ChatController.visionContextCharacters) : turns
+    }
+
+    /// Vision models read the whole chat in one go: keep it to about this many characters.
+    nonisolated static let visionContextCharacters: Int = 6000
+
+    /// "[she sent a photo: mirror selfie in her bedroom]" (a few words of its prompt).
+    nonisolated static func photoNote(_ e: ChatEntry) -> String? {
+        let words: [Substring] = (e.scenePrompt ?? "").split(separator: " ").prefix(8).map { $0 }
+        let summary: String = words.joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ,.;"))
+        return summary.isEmpty ? "[sent a photo]" : "[sent a photo: \(summary)]"
+    }
+
+    /// Drops the oldest messages (never the system prompt or the latest message) until the
+    /// chat fits in `maxCharacters`.
+    nonisolated static func trimmed(_ turns: [ChatTurn], maxCharacters: Int) -> [ChatTurn] {
+        var list = turns
+        func total(_ l: [ChatTurn]) -> Int { l.reduce(0) { (sum: Int, t: ChatTurn) -> Int in sum + t.content.count } }
+        while total(list) > maxCharacters, list.count > 2 {
+            if let i = list.firstIndex(where: { $0.role != .system }), i < list.count - 1 {
+                list.remove(at: i)
+            } else {
+                break
+            }
+        }
+        return list
     }
 
     nonisolated static func appending(_ extra: String, toLastUserIn turns: [ChatTurn]) -> [ChatTurn] {
@@ -600,15 +669,28 @@ final class ChatController: ObservableObject {
         }
         // Still "taking the pic…" (not queued yet): don't make it.
         skippedPictures.insert(entry.id)
+        JobBreadcrumb.finish(tag: entry.tag)
         characters.update(entry.id) { (e: inout ChatEntry) in
             e.imageStatus = .failed
             e.imageNote = "The picture was stopped."
         }
     }
 
+    /// Retry: everything out of memory first. Without a picture prompt yet (stopped while
+    /// writing), the reply and its picture are written again.
     func retryPicture(_ entry: ChatEntry) {
-        guard let scene = entry.scenePrompt, let character = characterOwning(entry.id) else { return }
-        requestPicture(replyID: entry.id, character: character, scene: scene, userText: "", newSeed: false)
+        guard let character = characterOwning(entry.id) else { return }
+        guard let scene = entry.scenePrompt else {
+            Task { [weak self] in
+                await ModelMemoryManager.shared.unloadEverything()
+                self?.regenerate(entry)
+            }
+            return
+        }
+        Task { [weak self] in
+            await ModelMemoryManager.shared.unloadEverything()
+            self?.requestPicture(replyID: entry.id, character: character, scene: scene, userText: "", newSeed: false)
+        }
     }
 
     /// A new picture of the same scene (a different seed, so it really changes).
@@ -690,12 +772,16 @@ final class ChatController: ObservableObject {
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
                                    model: model, loras: loras, gallery: gallery,
                                    tag: replyID.uuidString, characterName: character.name,
-                                   promptNotes: notes.isEmpty ? nil : notes)
+                                   promptNotes: notes.isEmpty ? nil : notes,
+                                   stageNotes: stageNotes.removeValue(forKey: replyID))
         if !ok {
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.imageStatus = .failed
                 e.imageNote = "The picture queue is full. Try again in a moment."
             }
+            JobBreadcrumb.finish(tag: replyID.uuidString)
+        } else if JobBreadcrumb.current?.tag != replyID.uuidString {
+            JobBreadcrumb.start(tag: replyID.uuidString, stage: "Waiting for the picture")
         }
     }
 
@@ -769,10 +855,10 @@ final class ChatController: ObservableObject {
         s.batchSize = 1
         s.seed = character.useFixedSeed ? max(0, character.fixedSeed) : -1
         if model?.lockedSize == nil {
-            let size = character.aspect.size
-            let adapted = SizePresets.adapt(width: size.width, height: size.height, sdxl: model?.isSDXL == true)
-            s.width = adapted.0
-            s.height = adapted.1
+            // THE size table (same as Imagine), for this model type (Fast only for SDXL).
+            let size: SizeChoice = SizeTable.choice(id: character.sizeID, sdxl: model?.isSDXL == true)
+            s.width = size.width
+            s.height = size.height
         }
         return s
     }
@@ -828,6 +914,7 @@ final class ChatController: ObservableObject {
     private func applyResults(_ results: [String: GalleryItem]) {
         for (tag, item) in results where !handledTags.contains(tag) {
             handledTags.insert(tag)
+            JobBreadcrumb.finish(tag: tag)
             if tag.hasPrefix("avatar:") {
                 let idText = String(tag.dropFirst("avatar:".count))
                 if let id = UUID(uuidString: idText), let image = UIImage(contentsOfFile: item.imageURL.path) {
@@ -853,6 +940,7 @@ final class ChatController: ObservableObject {
     private func applyFailures(_ failures: [String: String]) {
         for (tag, message) in failures where !handledTags.contains(tag) {
             handledTags.insert(tag)
+            JobBreadcrumb.finish(tag: tag)
             guard let found = characters.entry(tag: tag), found.entry.imageStatus == .queued else { continue }
             characters.update(found.entry.id) { (e: inout ChatEntry) in
                 e.imageStatus = .failed

@@ -9,6 +9,9 @@ import Tokenizers
 /// Upgrading the package instead would need mlx-swift 0.31.x plus swift-huggingface,
 /// swift-xet, async-http-client and swift-nio — too risky for the Xcode 16.4 build.
 enum Qwen35Support {
+    /// Prompt tokens read per step (long chats are read in chunks to keep memory small).
+    static let prefillChunk: Int = 512
+
     /// Model types handled by our own code.
     static let modelTypes: Set<String> = ["qwen3_5"]
 

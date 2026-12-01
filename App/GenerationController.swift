@@ -34,6 +34,8 @@ struct QueuedGeneration: Identifiable {
     var characterName: String? = nil
     /// Chat: the outfit / pose the app worked out (shown in Info).
     var promptNotes: String? = nil
+    /// Chat: time and free memory of the reply and prompt steps (shown in Info).
+    var stageNotes: String? = nil
     let queuedAt = Date()
 
     var modelName: String { model?.displayName ?? "Preview" }
@@ -87,6 +89,7 @@ final class GenerationController: ObservableObject {
     @Published var taggedFailures: [String: String] = [:]
     private var activeCharacterName: String?
     private var activePromptNotes: String?
+    private var activeStageNotes: String?
 
     // MARK: Queue
 
@@ -110,12 +113,14 @@ final class GenerationController: ObservableObject {
     func enqueue(prompt: String, mode: GenerationMode, inputImage: UIImage?, mask: UIImage?,
                  settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
                  gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false,
-                 tag: String? = nil, characterName: String? = nil, promptNotes: String? = nil) -> Bool {
+                 tag: String? = nil, characterName: String? = nil, promptNotes: String? = nil,
+                 stageNotes: String? = nil) -> Bool {
         queueGallery = gallery
         let job = QueuedGeneration(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask,
                                    settings: settings, model: model, loras: loras,
                                    hiddenSuffix: hiddenSuffix, isExtend: isExtend,
-                                   tag: tag, characterName: characterName, promptNotes: promptNotes)
+                                   tag: tag, characterName: characterName, promptNotes: promptNotes,
+                                   stageNotes: stageNotes)
         if !isGenerating && queue.isEmpty && !queuePaused {
             run(job)
             return true
@@ -134,7 +139,8 @@ final class GenerationController: ObservableObject {
         start(prompt: job.prompt, mode: job.mode, inputImage: job.inputImage, mask: job.mask,
               settings: job.settings, model: job.model, loras: job.loras, gallery: gallery,
               hiddenSuffix: job.hiddenSuffix, isExtend: job.isExtend,
-              tag: job.tag, characterName: job.characterName, promptNotes: job.promptNotes)
+              tag: job.tag, characterName: job.characterName, promptNotes: job.promptNotes,
+              stageNotes: job.stageNotes)
     }
 
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
@@ -207,11 +213,13 @@ final class GenerationController: ObservableObject {
                isExtend: Bool = false,
                tag: String? = nil,
                characterName: String? = nil,
-               promptNotes: String? = nil) {
+               promptNotes: String? = nil,
+               stageNotes: String? = nil) {
         guard !isGenerating else { return }
         activeTag = tag
         activeCharacterName = characterName
         activePromptNotes = promptNotes
+        activeStageNotes = stageNotes
         // A chat picture that can't start is reported back to the chat.
         var started = false
         defer {
@@ -399,6 +407,19 @@ final class GenerationController: ObservableObject {
     private func run(text: String, engineText: String, engineNegative: String, isExtend: Bool, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
                      kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String, modelKey: String,
                      loras: [LoRASelection], gallery: GalleryStore) async {
+        // A new image model: every other model out first, then check the free memory.
+        let reusing: Bool = self.engine != nil && engineKind == kind && loadedModelPath == descriptor?.url.path
+        if !reusing && kind != .preview {
+            JobBreadcrumb.update(stage: "Getting ready")
+            await freeModelsForUpscale()
+            let needed: Double = ModelMemoryManager.imageNeeds(sdxl: s.width * s.height > 520_000)
+            guard await ModelMemoryManager.shared.prepare(for: .image, needed: needed, showMessage: activeTag == nil) else {
+                if let t = activeTag { taggedFailures[t] = ModelMemoryManager.lowMemoryMessage }
+                else { errorMessage = ModelMemoryManager.lowMemoryMessage }
+                finish(unloadEngine: true)
+                return
+            }
+        }
         let engine = obtainEngine(kind: kind, modelPath: descriptor?.url.path)
         // If the model is already in memory (kept, or preloaded in the background)
         // this returns almost instantly; otherwise it waits for the load.
@@ -413,6 +434,7 @@ final class GenerationController: ObservableObject {
             return
         }
         var loadSeconds: Double = Date().timeIntervalSince(loadStarted)
+        let freeAfterLoad: Double = ModelMemoryManager.freeBytes()
         if kind != .preview { modelState = .ready }
         if let d = descriptor, kind != .preview { preloadedKey = CoreMLEngine.loadKey(d) }
 
@@ -479,6 +501,8 @@ final class GenerationController: ObservableObject {
             )
 
             var finished: [CGImage] = []
+            var freeAtDecode: Double? = nil
+            var freeAtSampling: Double? = nil
             var peakMemory: Int64? = nil
             var blockedCount = 0
             var finishedAt: Date?
@@ -487,9 +511,14 @@ final class GenerationController: ObservableObject {
                 switch event {
                 case .progress(let step, let total, let preview):
                     stepsTotal = total
+                    if step > 0 && step == total - 1 && freeAtSampling == nil { freeAtSampling = ModelMemoryManager.freeBytes() }
                     if step > 0 {
                         let now = Date()
-                        if firstStepAt == nil { firstStepAt = now; firstStep = step }
+                        if firstStepAt == nil {
+                            firstStepAt = now
+                            firstStep = step
+                            JobBreadcrumb.update(stage: "Sampling")
+                        }
                         lastStepAt = now
                         lastStep = step
                     }
@@ -499,6 +528,7 @@ final class GenerationController: ObservableObject {
                         if let preview = preview { jobs[i].preview = UIImage(cgImage: preview) }
                     }
                 case .finished(let image):
+                    if freeAtDecode == nil { freeAtDecode = ModelMemoryManager.freeBytes() }
                     finished.append(image)
                     finishedAt = Date()
                 case .failed(let message):
@@ -569,6 +599,18 @@ final class GenerationController: ObservableObject {
                 return b.timeIntervalSince(a)
             }()
 
+            // Time and free memory per stage (Info).
+            var stageLines: [String] = []
+            if let chat = activeStageNotes { stageLines.append(chat) }
+            stageLines.append(GenerationController.stageLine("Model load", loadSeconds, freeAfterLoad))
+            if let a = firstStepAt, let b = lastStepAt {
+                stageLines.append(GenerationController.stageLine("Sampling (\(stepsTotal) steps)", b.timeIntervalSince(a) + (firstStepSeconds ?? 0),
+                                                                 freeAtSampling ?? freeAfterLoad))
+            }
+            if let d = decodeSeconds {
+                stageLines.append(GenerationController.stageLine("Decode", d, freeAtDecode ?? ModelMemoryManager.freeBytes()))
+            }
+            let stageText: String = stageLines.joined(separator: "\n")
             for (n, image) in finished.enumerated() {
                 let jobIndex = n < group.count ? group[n] : group[group.count - 1]
                 var metadata = ImageMetadata(
@@ -611,6 +653,7 @@ final class GenerationController: ObservableObject {
                 )
                 metadata.characterName = activeCharacterName
                 metadata.promptNotes = activePromptNotes
+                metadata.stageTimes = stageText
                 metadata.finalPrompt = engineText
                 metadata.finalNegativePrompt = engineNegative
                 loadSeconds = 0 // later images reuse the loaded model
@@ -764,6 +807,7 @@ final class GenerationController: ObservableObject {
         activeTag = nil
         activeCharacterName = nil
         activePromptNotes = nil
+        activeStageNotes = nil
         if unloadEngine {
             engine?.unload()
             engine = nil
@@ -944,6 +988,11 @@ extension GenerationController {
         runTask = Task { [weak self] in
             guard let self = self else { return }
             await self.freeModelsForUpscale()
+            guard await ModelMemoryManager.shared.prepare(for: .upscaler, needed: 0.8e9) else {
+                self.notice = ModelMemoryManager.lowMemoryMessage
+                self.finishUpscale()
+                return
+            }
             let started = Date()
             let controller: GenerationController = self
             do {
@@ -971,6 +1020,11 @@ extension GenerationController {
             }
             self.finishUpscale()
         }
+    }
+
+    /// "Sampling (8 steps): 27.9 s · 2.1 GB free"
+    static func stageLine(_ name: String, _ seconds: Double, _ free: Double) -> String {
+        String(format: "%@: %.1f s · %@ free", name, seconds, ModelMemoryManager.gb(free))
     }
 
     /// No SD model may be in memory while upscaling: unload the engine completely first.

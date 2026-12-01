@@ -664,3 +664,27 @@ leave it out of your repository if you like.
   body-part focus and lower-body shots; a back view adds "face, looking at viewer, portrait"
   to the negative prompt; and a fixed seed changes when the pose or view changes. Info and
   Settings › About › Test chat prompt show the outfit, pose and view that were used.
+
+### Chat with vision models: crash fix, memory, speed (update)
+
+- **Crash fixed:** with Qwen3.5 vision models, a chat with a long history made the model
+  compute word scores for every token of the whole chat at once (gigabytes), so old chats
+  crashed and new ones didn't. Now only the last token's scores are kept and long chats are
+  read in 512-token chunks. Earlier pictures are never sent to the model (only a note such
+  as "[sent a photo: mirror selfie in her bedroom]"); only a photo you attach to the current
+  message is, at most 448 px. Vision chats keep about the last 6,000 characters.
+- **One model at a time:** a single memory manager unloads every other model (chat, image,
+  upscaler) and empties MLX's cache before a model loads, then checks the free memory. If
+  there isn't enough, you see "Not enough memory. Close other apps and try again." instead of
+  a crash.
+- **No crash loop:** each chat picture saves which step it's on. If the app was closed in the
+  middle, the card says "Stopped — the app ran out of memory" with Retry (Retry unloads
+  everything first); nothing restarts by itself.
+- **Short texting replies:** at most 80 tokens (Fast) / 160 (Detailed), cut at the last full
+  sentence, no "Imagine this…" narration; a photo gets a short caption. The hidden prompt
+  step reads only the look, the last 4 messages and the outfit/pose (70 tokens). The photo
+  card shows one line: Writing prompt… → Getting ready… → Sampling 2/8 → Finishing, without
+  a typing bubble above it. Info shows the time and free memory of each stage.
+- **Sizes:** one table everywhere, now with Fast sizes for SDXL (1:1 768×768, 2:3 640×960,
+  3:2 960×640, 9:16 576×1024, 16:9 1024×576). The character sheet has a **Size** row with
+  the same menu as Imagine. New characters and random Mia girls use 2:3 Fast.

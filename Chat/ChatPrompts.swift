@@ -7,9 +7,11 @@ enum ChatReplyMode: String, CaseIterable, Identifiable {
     var title: String { self == .fast ? "Fast" : "Detailed" }
     var rule: String {
         self == .fast
-            ? "Keep replies short: 1 to 3 sentences, like real text messages."
-            : "Give fuller, more descriptive replies (a short paragraph or two) while staying natural."
+            ? "Keep replies short: 1 to 3 short lines, at most about 40 words, like real text messages."
+            : "Replies can be a little longer (at most about 80 words) but still read like texting."
     }
+    /// Words allowed per reply: Fast ~40, Detailed ~80 (a photo caption ~15).
+    var maxWords: Int { self == .fast ? 40 : 80 }
 }
 
 /// THE place that decides whether the user's latest message asks to see a picture.
@@ -109,6 +111,7 @@ enum ChatPrompts {
         if !c.appearance.isEmpty { lines.append("How you look: \(c.appearance). You are \(c.age) years old.") }
         lines.append("You are \(c.name). You are texting with the user. Never say you are an AI, a chatbot, or an assistant. Never ask 'how can I help you'. Stay in character. The user is NOT \(c.name); never call the user by your own name. Reply in the same language and dialect the user uses (e.g. Saudi Arabic if the user writes Saudi Arabic). Never mix in other languages.")
         lines.append(mode.rule)
+        lines.append("Text like a real person on a phone: short, casual, 1–3 lines. Never narrate or describe a scene ('imagine this', 'picture this'). Never describe the photo in detail; the photo shows it. Reply only in the user's language; never mix other languages.")
         lines.append("Write only your text message: no stage directions in brackets, no lists, no hashtags.")
         if canSeeImages {
             lines.append("You can see photos the user sends: look at them carefully, describe them or read any text in them when asked, and react in character.")
@@ -123,6 +126,40 @@ enum ChatPrompts {
 
     /// Asked once when the reply was empty, looked like a prompt or broke character.
     static let plainReplyReminder: String = "[Reply again to my last message, fully in character, as a normal text message. You are not an AI.]"
+
+    /// Texting length: drops a narrated opening ("Imagine this…", "Picture this…"), keeps
+    /// at most `maxWords` words and cuts at the last full sentence.
+    static func shortened(_ text: String, maxWords: Int) -> String {
+        var t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let openers: [String] = ["imagine this", "picture this", "imagine me", "picture me"]
+        if openers.contains(where: { t.lowercased().hasPrefix($0) }) {
+            // Drop the narrated first sentence (or line).
+            if let r = t.rangeOfCharacter(from: CharacterSet(charactersIn: ".!?…:\n")) {
+                t = String(t[r.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else {
+                t = ""
+            }
+        }
+        let words = t.split(whereSeparator: { $0 == " " || $0 == "\n" })
+        guard words.count > maxWords else { return t }
+        // Keep the first maxWords words, then cut back to the last sentence end.
+        var count = 0
+        var cut = t.endIndex
+        var i = t.startIndex
+        var inWord = false
+        while i < t.endIndex {
+            let ch = t[i]
+            let space = ch == " " || ch == "\n"
+            if !space && !inWord { count += 1; inWord = true; if count > maxWords { cut = i; break } }
+            if space { inWord = false }
+            i = t.index(after: i)
+        }
+        let head = String(t[..<cut])
+        if let end = head.lastIndex(where: { ".!?…؟".contains($0) }), head.distance(from: head.startIndex, to: end) > 8 {
+            return String(head[...end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        return head.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     /// Short in-character line used when the model gave nothing usable.
     static func fallbackLine(withPicture: Bool) -> String {
@@ -223,7 +260,7 @@ enum ChatPrompts {
 
     /// The last messages as a short transcript for the scene step (+ the app's outfit).
     static func sceneRequest(characterName: String, transcript: [(role: ChatRole, text: String)],
-                             outfit: String? = nil) -> String {
+                             outfit: String? = nil, appearance: String? = nil) -> String {
         var lines: [String] = []
         for item in transcript.suffix(8) {
             let who = item.role == .user ? "User" : characterName
@@ -231,7 +268,8 @@ enum ChatPrompts {
             if !text.isEmpty { lines.append("\(who): \(text)") }
         }
         let outfitLine: String = outfit.map { (o: String) -> String in "\n\nFor this photo (follow it exactly): " + o } ?? ""
-        return "Conversation:\n" + lines.joined(separator: "\n") + outfitLine + "\n\nThe photo \(characterName) is sending now:"
+        let look: String = (appearance?.isEmpty == false) ? "\(characterName) looks like: \(appearance ?? "") (added automatically; don't repeat it).\n\n" : ""
+        return look + "Conversation:\n" + lines.joined(separator: "\n") + outfitLine + "\n\nThe photo \(characterName) is sending now:"
     }
 
     /// Cleans what the scene step returned (one line, no labels, no tags).

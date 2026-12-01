@@ -104,7 +104,7 @@ enum SettingTopic: String, Identifiable, CaseIterable {
         case .chatRepetition:
             return "Discourages repeating the same words. 1.1 over the last 64 tokens is a good default; too high can make replies strange."
         case .chatMaxTokens:
-            return "The longest reply in tokens (about ¾ of a word each) for Fast and for Detailed."
+            return "The longest reply in tokens (about ¾ of a word each) for Fast (at most 80) and Detailed (at most 160), so replies read like texting. A photo's caption is shorter."
         case .chatLoopStop:
             return "If the same character or piece repeats more than this many times in a row (e.g. \"||||||||\"), the reply stops and the loop is removed."
         }

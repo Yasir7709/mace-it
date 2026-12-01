@@ -25,7 +25,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     /// Character positive prompt ("realistic iPhone photo, natural skin texture…"); used
     /// instead of the global positive prompt for this character's pictures.
     var photoStyle: String? = nil
-    /// Aspect ratio of this character's pictures ("9:16" by default).
+    /// Size of this character's pictures: a SizeTable id ("2:3 Fast" by default, "9:16"…).
     var aspectRatio: String? = nil
     /// Image model for this character's pictures (nil = the one selected in Imagine).
     var preferredModelID: UUID? = nil
@@ -34,7 +34,10 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
 
     var makesRandomPersonas: Bool { isRandomPersona == true }
 
-    var aspect: AspectRatio { AspectRatio(rawValue: aspectRatio ?? "9:16") ?? .tall9x16 }
+    /// The saved size id (SizeTable), "2:3 Fast" when none was chosen.
+    var sizeID: String { aspectRatio ?? SizeTable.defaultID }
+
+    var aspect: AspectRatio { SizeTable.choice(id: sizeID, sdxl: true).ratio }
 
     static let minimumAge: Int = 18
 
@@ -46,7 +49,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     static func blank() -> ChatCharacter {
         ChatCharacter(id: UUID(), name: "", age: 19, avatarFile: nil, personality: "", appearance: "",
                       useFixedSeed: true, fixedSeed: Int(UInt32.random(in: 0...999_999)), loraID: nil,
-                      loraWeight: 0.8, triggerWords: "", createdAt: Date())
+                      loraWeight: 0.8, triggerWords: "", createdAt: Date(), aspectRatio: SizeTable.defaultID)
     }
 
     /// The default example character.
@@ -58,7 +61,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
             useFixedSeed: true, fixedSeed: 424242, loraID: nil, loraWeight: 0.8, triggerWords: "", createdAt: Date(),
             greeting: "hey you 😊 just got back from the beach, my hair is still full of sand. what are you up to?",
             photoStyle: "realistic iPhone photo, natural skin texture, soft natural light, slight film grain",
-            aspectRatio: "9:16", preferredModelID: nil, isRandomPersona: true)
+            aspectRatio: SizeTable.defaultID, preferredModelID: nil, isRandomPersona: true)
     }
 }
 
@@ -280,7 +283,9 @@ final class CharacterStore: ObservableObject {
         c.photoStyle = p.photoStyle
         c.useFixedSeed = true
         c.fixedSeed = p.seed
-        c.aspectRatio = c.aspectRatio ?? "9:16"
+        // Random Mia girls use 2:3 Fast unless another size was picked for Mia
+        // ("9:16" was the old built-in default).
+        if c.aspectRatio == nil || c.aspectRatio == "9:16" { c.aspectRatio = SizeTable.defaultID }
         c.avatarFile = p.avatarFile
         return c
     }

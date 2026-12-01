@@ -200,10 +200,6 @@ struct CharacterPictureCard: View {
         return items
     }
 
-    private var aspectBinding: Binding<String> {
-        Binding(get: { draft.aspect.rawValue }, set: { (v: String) in draft.aspectRatio = v })
-    }
-
     private var modelName: String {
         guard let id = draft.preferredModelID, let m = models.models.first(where: { $0.id == id }) else {
             return "Same as Imagine"
@@ -224,12 +220,8 @@ struct CharacterPictureCard: View {
 
     var body: some View {
         CompactGroup {
-            VStack(alignment: .leading, spacing: 6) {
-                CompactRow(title: "Aspect ratio", topic: nil) { EmptyView() }
-                ThemedSegmented(options: [(title: "9:16", value: "9:16"), (title: "2:3", value: "2:3"), (title: "1:1", value: "1:1"),
-                                          (title: "3:2", value: "3:2"), (title: "16:9", value: "16:9")],
-                                selection: aspectBinding)
-                    .padding(.bottom, 10)
+            CompactRow(title: "Size", topic: nil) {
+                CharacterSizeMenu(draft: $draft)
             }
             SettingsHairline()
             CompactRow(title: "Image model", topic: nil) {
@@ -264,6 +256,33 @@ struct CharacterPictureCard: View {
             }
             SettingsNote(text: "Pictures use the image model, LoRAs and quality chosen in Imagine. The character's LoRA is added on top (MLX models only).")
         }
+    }
+}
+
+/// "2:3 Fast · 640×960" — opens THE size menu (same as Imagine), for the character's
+/// image model type (Fast sizes only for SDXL).
+struct CharacterSizeMenu: View {
+    @Binding var draft: ChatCharacter
+    @EnvironmentObject private var models: ModelStore
+
+    private var sdxl: Bool {
+        if let id = draft.preferredModelID, let m = models.models.first(where: { $0.id == id }) { return m.isSDXL }
+        return models.selectedModel?.isSDXL == true
+    }
+
+    var body: some View {
+        let current: SizeChoice = SizeTable.choice(id: draft.sizeID, sdxl: sdxl)
+        let rows: CGFloat = CGFloat(SizeTable.choices(sdxl: sdxl).count)
+        ThemedPopover(width: 280, estimate: rows * 46 + (sdxl ? 80 : 20), scrollTarget: nil, label: {
+            ThemedMenuLabel(text: current.detail)
+        }) { (close: @escaping () -> Void) in
+            SizeMenuList(sdxl: sdxl, selectedID: current.id) { (c: SizeChoice) in
+                draft.aspectRatio = c.id
+                close()
+            }
+            .padding(6)
+        }
+        .accessibilityLabel("Size \(current.detail)")
     }
 }
 

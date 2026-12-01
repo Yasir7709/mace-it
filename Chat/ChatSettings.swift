@@ -8,15 +8,16 @@ struct ChatGenerationSettings: Codable, Equatable, Sendable {
     var repetitionPenalty: Double = 1.1
     /// Tokens the repetition penalty looks back over.
     var repetitionContext: Int = 64
-    var maxTokensFast: Int = 200
-    var maxTokensDetailed: Int = 500
+    var maxTokensFast: Int = 80
+    var maxTokensDetailed: Int = 160
     /// Stop when the same character / piece repeats more than this many times in a row.
     var repeatStopLimit: Int = 8
 
     static let defaults = ChatGenerationSettings()
 
     func maxTokens(for mode: ChatReplyMode) -> Int {
-        mode == .fast ? maxTokensFast : maxTokensDetailed
+        // Texting replies: hard caps of 80 (Fast) and 160 (Detailed) tokens.
+        mode == .fast ? min(80, maxTokensFast) : min(160, maxTokensDetailed)
     }
 
     mutating func clamp() {
@@ -24,8 +25,8 @@ struct ChatGenerationSettings: Codable, Equatable, Sendable {
         topP = min(1.0, max(0.5, topP))
         repetitionPenalty = min(1.5, max(1.0, repetitionPenalty))
         repetitionContext = min(256, max(16, repetitionContext))
-        maxTokensFast = min(600, max(50, maxTokensFast))
-        maxTokensDetailed = min(1500, max(100, maxTokensDetailed))
+        maxTokensFast = min(80, max(30, maxTokensFast))
+        maxTokensDetailed = min(160, max(60, maxTokensDetailed))
         repeatStopLimit = min(30, max(4, repeatStopLimit))
     }
 }

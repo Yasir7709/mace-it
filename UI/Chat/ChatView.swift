@@ -308,11 +308,20 @@ struct ChatImageProgress: View {
 
     private var job: GenerationJob? { active ? generator.jobs.first : nil }
 
+    /// One line through the stages: Writing prompt… → Getting ready… → Sampling 2/8 → Finishing.
     private var text: String {
         if queued { return "Queued" }
-        guard let j = job else { return note ?? "Starting…" }
-        if j.step == 0 { return generator.statusText.isEmpty ? "Starting…" : generator.statusText }
-        return "Sampling… \(j.step)/\(j.total)"
+        guard let j = job else { return note ?? "Writing prompt…" }
+        if j.step == 0 { return "Getting ready…" }
+        if j.step >= j.total { return "Finishing…" }
+        return "Sampling \(j.step)/\(j.total)"
+    }
+
+    /// 0 writing the prompt, 1 getting ready, 2 sampling, 3 finishing.
+    private var stage: Int {
+        guard let j = job else { return 0 }
+        if j.step == 0 { return 1 }
+        return j.step >= j.total ? 3 : 2
     }
 
     var body: some View {
@@ -324,9 +333,13 @@ struct ChatImageProgress: View {
                                startPoint: .topLeading, endPoint: .bottomTrailing)
             }
             VStack(alignment: .leading, spacing: 4) {
-                Text(text)
-                    .font(.system(size: 12, weight: .semibold))
-                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    Text(text)
+                        .font(.system(size: 12, weight: .semibold).monospacedDigit())
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    ChatStageDots(stage: stage)
+                }
                 if let j = job {
                     ProgressView(value: Double(j.step), total: Double(max(1, j.total)))
                         .tint(Theme.accent)
@@ -345,6 +358,22 @@ struct ChatImageProgress: View {
         .onAppear {
             withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) { pulse = true }
         }
+    }
+}
+
+/// Four small dots: which stage of the picture is running.
+struct ChatStageDots: View {
+    let stage: Int
+
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<4, id: \.self) { (i: Int) in
+                Circle()
+                    .fill(i <= stage ? Color.white : Color.white.opacity(0.25))
+                    .frame(width: 5, height: 5)
+            }
+        }
+        .accessibilityHidden(true)
     }
 }
 

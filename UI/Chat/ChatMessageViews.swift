@@ -81,9 +81,12 @@ struct AssistantMessageView: View {
     let writing: Bool
     @EnvironmentObject private var chat: ChatController
 
-    /// Never an empty bubble: dots while writing, otherwise only when there is text.
+    /// Never an empty bubble. While a photo card is working there's no extra typing
+    /// bubble: the caption appears, then the card.
     private var showBubble: Bool {
-        writing ? true : !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let hasText: Bool = !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if hasText { return true }
+        return writing && entry.imageStatus == nil
     }
 
     var body: some View {
@@ -270,7 +273,7 @@ struct ChatImagineCard: View {
             }
         case .failed?:
             ChatImageNote(icon: "exclamationmark.triangle", text: entry.imageNote ?? "The picture failed.",
-                          retry: entry.scenePrompt == nil ? nil : { chat.retryPicture(entry) })
+                          retry: { chat.retryPicture(entry) })
         case .refused?:
             ChatImageNote(icon: "hand.raised", text: entry.imageNote ?? "No picture.", retry: nil)
         case .queued?:

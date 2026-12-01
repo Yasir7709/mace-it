@@ -480,7 +480,7 @@ final class ChatEngine: ObservableObject {
             case .assistant: messages.append(.assistant(turn.content))
             }
         }
-        // Photos are scaled to at most 768 px (fewer image tokens, less memory). Thinking is off.
+        // Photos are scaled to at most 448 px (fewer image tokens, less memory). Thinking is off.
         let processing = UserInput.Processing(resize: ChatEngine.resizeTarget(turns))
         return UserInput(chat: messages, processing: processing, additionalContext: ["enable_thinking": false])
     }
@@ -609,13 +609,13 @@ extension ChatEngine {
 }
 
 extension ChatEngine {
-    /// Size for the photo sent to a vision model: its own shape, at most 768 px.
+    /// Size for the photo sent to a vision model: its own shape, at most 448 px (less memory).
     nonisolated static func resizeTarget(_ turns: [ChatTurn]) -> CGSize? {
         guard let url = turns.last(where: { !$0.images.isEmpty })?.images.last,
               let ci = CIImage(contentsOf: url) else { return nil }
         let w = ci.extent.width, h = ci.extent.height
         guard w > 0, h > 0 else { return nil }
-        let k = min(1, 768 / max(w, h))
+        let k = min(1, 448 / max(w, h))
         return CGSize(width: (w * k).rounded(), height: (h * k).rounded())
     }
 }

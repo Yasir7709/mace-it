@@ -110,21 +110,10 @@ struct SDXLSizeOption: Identifiable, Equatable {
 }
 
 extension SDXL {
-    /// The full sizes come from THE size table (AspectRatio); Fast sizes are smaller.
-    static let sizeOptions: [SDXLSizeOption] = {
-        var list: [SDXLSizeOption] = AspectRatio.allCases.map { (r: AspectRatio) -> SDXLSizeOption in
-            let s = r.size(sdxl: true)
-            return SDXLSizeOption(title: r.rawValue, width: s.width, height: s.height, fast: false)
-        }
-        list.append(contentsOf: [
-            SDXLSizeOption(title: "1:1", width: 768, height: 768, fast: true),
-            SDXLSizeOption(title: "2:3", width: 640, height: 960, fast: true),
-            SDXLSizeOption(title: "3:2", width: 960, height: 640, fast: true),
-            SDXLSizeOption(title: "9:16", width: 576, height: 1024, fast: true),
-            SDXLSizeOption(title: "16:9", width: 1024, height: 576, fast: true)
-        ])
-        return list
-    }()
+    /// SDXL sizes from THE size table (SizeTable): 5 full sizes + 5 Fast sizes.
+    static let sizeOptions: [SDXLSizeOption] = SizeTable.choices(sdxl: true).map { (c: SizeChoice) -> SDXLSizeOption in
+        SDXLSizeOption(title: c.ratio.rawValue, width: c.width, height: c.height, fast: c.fast)
+    }
 
     static func option(width: Int, height: Int) -> SDXLSizeOption? {
         sizeOptions.first { $0.width == width && $0.height == height }

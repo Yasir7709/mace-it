@@ -64,6 +64,8 @@ struct ImageMetadata: Codable, Hashable {
     var finalNegativePrompt: String? = nil
     /// Chat pictures: the outfit, pose and camera view the app worked out.
     var promptNotes: String? = nil
+    /// Time and free memory of each stage (reply, prompt, model load, sampling, decode).
+    var stageTimes: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

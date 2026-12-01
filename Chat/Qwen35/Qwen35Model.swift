@@ -919,7 +919,8 @@ enum Qwen35Language {
             positionIds providedPositionIds: MLXArray? = nil,
             pixelValues: MLXArray? = nil,
             imageGridTHW: [THW]? = nil,
-            videoGridTHW: [THW]? = nil
+            videoGridTHW: [THW]? = nil,
+            lastOnly: Bool = false
         ) -> LMOutput {
             if pixelValues != nil {
                 precomputedPositionIds = nil
@@ -994,6 +995,12 @@ enum Qwen35Language {
                 positionIds: positionIds
             )
 
+            // Prompt processing only needs the last token's scores. Scores for every token
+            // (~250k words each) would need gigabytes for a long chat and crash the app.
+            if lastOnly && out.ndim == 3 && out.dim(1) > 1 {
+                let n = out.dim(1)
+                out = out[0..., (n - 1) ..< n, 0...]
+            }
             if let lmHead {
                 out = lmHead(out)
             } else {
@@ -1150,6 +1157,23 @@ public class Qwen35: Module, VLMModel {
         }
 
         let typedCache = castCache(cache)
+        // A long text-only prompt (e.g. an old chat) is read in chunks, like the text
+        // models do, so its working memory stays small.
+        let chunk: Int = Qwen35Support.prefillChunk
+        if pixelValues == nil, let typed = typedCache, inputIds.ndim == 2, inputIds.dim(1) > chunk {
+            let total: Int = inputIds.dim(1)
+            var start = 0
+            while total - start > chunk {
+                let part: MLXArray = inputIds[0..., start ..< (start + chunk)]
+                _ = languageModel(part, cache: typed, lastOnly: true)
+                eval(typed.flatMap { (c: KVCache) -> [MLXArray] in c.innerState() })
+                Memory.clearCache()
+                start += chunk
+            }
+            let rest: MLXArray = inputIds[0..., start ..< total]
+            let output = languageModel(rest, cache: typed, lastOnly: true)
+            return .logits(output)
+        }
         let output = languageModel(
             inputIds,
             inputsEmbeds: inputEmbeddings,
@@ -1158,7 +1182,8 @@ public class Qwen35: Module, VLMModel {
             positionIds: nil,
             pixelValues: pixelValues,
             imageGridTHW: imageFrames,
-            videoGridTHW: videoFrames
+            videoGridTHW: videoFrames,
+            lastOnly: true
         )
 
         return .logits(output)

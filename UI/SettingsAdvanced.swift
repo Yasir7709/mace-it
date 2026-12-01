@@ -649,9 +649,9 @@ struct ChatSettingsContent: View {
         CompactSlider(title: "Over tokens", topic: .chatRepetition, value: context, range: 16...256, step: 8,
                       valueText: "\(s.repetitionContext)")
         SettingsHairline()
-        CompactSlider(title: "Fast max", topic: .chatMaxTokens, value: fast, range: 50...600, step: 10,
+        CompactSlider(title: "Fast max", topic: .chatMaxTokens, value: fast, range: 30...80, step: 5,
                       valueText: "\(s.maxTokensFast)")
-        CompactSlider(title: "Detailed max", topic: .chatMaxTokens, value: detailed, range: 100...1500, step: 25,
+        CompactSlider(title: "Detailed max", topic: .chatMaxTokens, value: detailed, range: 60...160, step: 10,
                       valueText: "\(s.maxTokensDetailed)")
         SettingsHairline()
         CompactSlider(title: "Loop stop", topic: .chatLoopStop, value: loopStop, range: 4...30, step: 1,
