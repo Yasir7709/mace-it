@@ -89,7 +89,17 @@ struct AssistantMessageView: View {
         return writing && entry.imageStatus == nil
     }
 
+    private var isAssistant: Bool { character?.isAssistantChat == true }
+
     var body: some View {
+        if isAssistant {
+            AssistantAnswerView(entry: entry, character: character, writing: writing)
+        } else {
+            characterBody
+        }
+    }
+
+    private var characterBody: some View {
         VStack(alignment: .leading, spacing: 8) {
             if showBubble {
                 AssistantBubble(text: entry.text, writing: writing, character: character)
@@ -110,6 +120,54 @@ struct AssistantMessageView: View {
                     .padding(.leading, 36)
             }
         }
+    }
+}
+
+/// An Assistant answer: thinking row (Think mode), the answer as rich text (no bubble),
+/// the picture card, actions, and two follow-up chips under the last answer.
+struct AssistantAnswerView: View {
+    let entry: ChatEntry
+    let character: ChatCharacter?
+    let writing: Bool
+    @EnvironmentObject private var chat: ChatController
+    @EnvironmentObject private var characters: CharacterStore
+
+    private var isLast: Bool { characters.currentEntries.last?.id == entry.id }
+    private var hasText: Bool { !entry.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                ChatAvatar(character: character, size: 24)
+                if writing && !hasText && (entry.thinking ?? "").isEmpty && entry.imageStatus == nil {
+                    TypingIndicator()
+                }
+            }
+            if let thought = entry.thinking, !thought.isEmpty {
+                ThoughtRow(thinking: thought, seconds: entry.thinkSeconds, live: writing && !hasText)
+            }
+            if hasText {
+                MarkdownView(text: entry.text)
+                    .contextMenu {
+                        Button { chat.copy(entry) } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        Button { chat.regenerate(entry) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
+                            .disabled(chat.isReplying)
+                        Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
+                    }
+                    .tint(Color.primary)
+            }
+            if entry.imageStatus != nil {
+                ChatImagineCard(entry: entry)
+            }
+            if !writing {
+                ChatReplyActions(entry: entry)
+                if isLast, let list = entry.suggestions, !list.isEmpty, !chat.isReplying {
+                    SuggestionChips(suggestions: list) { (s: String) in chat.sendSuggestion(s) }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.trailing, 8)
     }
 }
 

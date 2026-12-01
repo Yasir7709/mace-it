@@ -17,10 +17,17 @@ struct CharacterEditor: View {
     @State private var showGalleryPicker = false
     @State private var confirmDelete = false
     @State private var note: String?
+    /// "Generate random character" (new characters; stays after the first save).
+    @State private var showsGenerator: Bool
+    @State private var male: Bool
+    @State private var shimmer = false
 
     init(original: ChatCharacter) {
         self.original = original
         _draft = State(initialValue: original)
+        let isNewOne: Bool = !CharacterStore.shared.characters.contains { $0.id == original.id }
+        _showsGenerator = State(initialValue: isNewOne && !original.makesRandomPersonas && !original.isAssistantChat)
+        _male = State(initialValue: original.isMale)
     }
 
     private var isNew: Bool { !characters.characters.contains { $0.id == original.id } }
@@ -42,24 +49,33 @@ struct CharacterEditor: View {
                         SettingsNote(text: "Mia is special: every new chat with her is a different random girl (look, vibe, personality and seed are made when the chat starts). Use \u{201C}Save as character\u{201D} in her chat to keep one.",
                                      color: Theme.textSecondary)
                     }
+                    if showsGenerator {
+                        CharacterRandomCard(male: $male, onGenerate: { generateRandom() })
+                    }
                     SettingsSectionTitle(text: "Name & age")
                     CharacterBasicsCard(draft: $draft)
+                        .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Avatar")
                     CharacterAvatarCard(draft: draft, pending: pendingAvatar, note: note,
                                         onPick: { showGalleryPicker = true },
-                                        onGenerate: { generateAvatar() })
+                                        onGenerate: { generateAvatar() },
+                                        onPickRecent: { (image: UIImage) in pendingAvatar = image })
                     SettingsSectionTitle(text: "Personality & how they text")
                     CharacterTextCard(text: $draft.personality, placeholder: "Warm, playful, texts casually with short messages…",
                                       hint: "The character's system prompt. The app adds the roleplay rules (stay in character, same language as you).")
+                        .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Greeting")
                     CharacterTextCard(text: greetingBinding, placeholder: "hey you 😊 what are you up to?",
                                       hint: "Sent automatically as the first message of every new chat. Leave empty for none.")
+                        .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Appearance (never changes)")
                     CharacterTextCard(text: $draft.appearance, placeholder: "25-year-old woman, wavy auburn hair, green eyes…",
                                       hint: "Hair, eyes, face, body type, age (adults only, 18+). Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
+                        .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Photo style")
                     CharacterTextCard(text: photoStyleBinding, placeholder: "realistic iPhone photo, natural skin texture, slight grain",
                                       hint: "Added to the end of this character's pictures instead of the global positive prompt.")
+                        .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Pictures")
                     CharacterPictureCard(draft: $draft)
                     CharacterEditorFooter(problem: problem, isNew: isNew,
@@ -98,8 +114,38 @@ struct CharacterEditor: View {
         if isNew { chat.selectCharacter(draft.id) }
     }
 
+    /// Fills every field for a random girl or man (like Mia), then makes the avatar.
+    private func generateRandom() {
+        Haptics.light()
+        let fresh: ChatCharacter = PersonaGenerator.randomCharacter(male: male, keeping: draft)
+        withAnimation(appSpring) {
+            draft = fresh
+            pendingAvatar = nil
+            shimmer = true
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            withAnimation(.easeOut(duration: 0.3)) { shimmer = false }
+            generateAvatar()
+        }
+    }
+
     private func generateAvatar() {
+        // No appearance yet: auto-fill it (from the name and other fields) first.
+        if draft.appearance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let filled: ChatCharacter = PersonaGenerator.fill(draft)
+            withAnimation(appSpring) {
+                draft.appearance = filled.appearance
+                draft.gender = filled.gender
+                if (draft.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    draft.photoStyle = filled.photoStyle
+                }
+            }
+        }
+        if draft.name.trimmingCharacters(in: .whitespaces).isEmpty {
+            draft.name = draft.isMale ? "Adam" : "Lina"
+        }
         guard problem == nil else { note = problem; return }
+        pendingAvatar = nil
         save()
         if let error = chat.generateAvatar(for: draft) {
             note = error
@@ -120,7 +166,72 @@ struct CharacterBasicsCard: View {
             CompactRow(title: "Age (18+)", topic: nil) {
                 ThemedStepper(value: draft.age, range: ChatCharacter.minimumAge...99) { (n: Int) in draft.age = n }
             }
+            SettingsHairline()
+            CompactRow(title: "Gender", topic: nil) {
+                ThemedSegmented(options: [(title: "Woman", value: false), (title: "Man", value: true)],
+                                selection: maleBinding)
+                    .frame(width: 170)
+            }
         }
+    }
+
+    private var maleBinding: Binding<Bool> {
+        Binding(get: { draft.isMale }, set: { (m: Bool) in draft.gender = m ? "male" : "female" })
+    }
+}
+
+/// "Generate random character": Girl | Man, then one big gradient button.
+struct CharacterRandomCard: View {
+    @Binding var male: Bool
+    let onGenerate: () -> Void
+
+    var body: some View {
+        CompactGroup {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack {
+                    Text("Random character")
+                        .font(.system(size: 15, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                    Spacer()
+                    ThemedSegmented(options: [(title: "Girl", value: false), (title: "Man", value: true)], selection: $male)
+                        .frame(width: 150)
+                }
+                ThemedPillButton(title: "Generate random character", systemImage: "dice", style: .gradient,
+                                 height: 44, action: onGenerate)
+                Text("Fills everything (name, look, personality, greeting, photo style, size) and makes the avatar. Edit anything after, or tap again for a new one.")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textTertiary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+/// A soft light sweep over a field while it's being filled.
+struct FieldShimmer: ViewModifier {
+    let active: Bool
+    @State private var phase: CGFloat = -1
+
+    func body(content: Content) -> some View {
+        content
+            .overlay {
+                if active {
+                    GeometryReader { (g: GeometryProxy) in
+                        LinearGradient(colors: [Color.white.opacity(0), Color.white.opacity(0.18), Color.white.opacity(0)],
+                                       startPoint: .leading, endPoint: .trailing)
+                            .frame(width: g.size.width * 0.5)
+                            .offset(x: phase * g.size.width)
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+                    .allowsHitTesting(false)
+                    .onAppear {
+                        phase = -0.5
+                        withAnimation(.linear(duration: 0.8).repeatForever(autoreverses: false)) { phase = 1.2 }
+                    }
+                    .transition(.opacity)
+                }
+            }
     }
 }
 
@@ -130,7 +241,28 @@ struct CharacterAvatarCard: View {
     let note: String?
     let onPick: () -> Void
     let onGenerate: () -> Void
+    var onPickRecent: (UIImage) -> Void = { (_: UIImage) in }
     @EnvironmentObject private var characters: CharacterStore
+    @EnvironmentObject private var generator: GenerationController
+    @EnvironmentObject private var chat: ChatController
+    @EnvironmentObject private var gallery: GalleryStore
+
+    private var tag: String { "avatar:" + draft.id.uuidString }
+
+    /// 0…1 while this avatar is being made (nil = not running).
+    private var progress: Double? {
+        if generator.isGenerating && generator.activeTag == tag {
+            guard let j = generator.jobs.first, j.total > 0 else { return 0.02 }
+            return max(0.02, Double(j.step) / Double(j.total))
+        }
+        return generator.isQueued(tag: tag) ? 0.02 : nil
+    }
+
+    private var recent: [GalleryItem] {
+        _ = chat.avatarHistoryVersion
+        let files: [String] = chat.avatarHistory(for: draft.id)
+        return files.compactMap { (f: String) -> GalleryItem? in gallery.items.first { $0.id == f } }
+    }
 
     /// The saved version (it gets the generated avatar).
     private var saved: ChatCharacter? { characters.characters.first { $0.id == draft.id } }
@@ -138,11 +270,16 @@ struct CharacterAvatarCard: View {
     var body: some View {
         CompactGroup {
             HStack(spacing: 14) {
-                if let p = pending {
-                    Image(uiImage: p).resizable().scaledToFill()
-                        .frame(width: 64, height: 64).clipShape(Circle())
-                } else {
-                    ChatAvatar(character: saved ?? draft, size: 64)
+                ZStack {
+                    if let p = pending {
+                        Image(uiImage: p).resizable().scaledToFill()
+                            .frame(width: 64, height: 64).clipShape(Circle())
+                    } else {
+                        ChatAvatar(character: saved ?? draft, size: 64)
+                    }
+                    if let p = progress {
+                        AvatarProgressRing(progress: p)
+                    }
                 }
                 VStack(alignment: .leading, spacing: 8) {
                     ThemedPillButton(title: "Pick from Gallery", systemImage: "photo.on.rectangle", style: .glass,
@@ -152,6 +289,10 @@ struct CharacterAvatarCard: View {
                 }
             }
             .padding(.vertical, 10)
+            if recent.count > 1 {
+                RecentAvatarsRow(items: recent, onPick: onPickRecent)
+                    .padding(.bottom, 8)
+            }
             if let n = note {
                 SettingsNote(text: n, color: Theme.textSecondary)
             }
@@ -350,5 +491,52 @@ struct GalleryImagePicker: View {
             onPick(image)
         }
         dismiss()
+    }
+}
+
+/// Gradient ring around the avatar while it's being made.
+struct AvatarProgressRing: View {
+    let progress: Double
+
+    var body: some View {
+        ZStack {
+            Circle().stroke(Color.white.opacity(0.12), lineWidth: 3)
+            Circle()
+                .trim(from: 0, to: CGFloat(progress))
+                .stroke(Theme.accentGradient, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .rotationEffect(.degrees(-90))
+                .animation(.easeOut(duration: 0.3), value: progress)
+        }
+        .frame(width: 72, height: 72)
+        .accessibilityLabel("Making the avatar")
+    }
+}
+
+/// The last 4 generated avatars: tap one to use it.
+struct RecentAvatarsRow: View {
+    let items: [GalleryItem]
+    let onPick: (UIImage) -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text("Recent")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.textTertiary)
+            ForEach(items) { (item: GalleryItem) in
+                Button {
+                    if let image = UIImage(contentsOfFile: item.imageURL.path) {
+                        Haptics.light()
+                        onPick(image)
+                    }
+                } label: {
+                    ThumbnailView(url: item.imageURL, maxPixel: 120)
+                        .frame(width: 40, height: 40)
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                }
+                .buttonStyle(PressableStyle())
+            }
+            Spacer(minLength: 0)
+        }
     }
 }

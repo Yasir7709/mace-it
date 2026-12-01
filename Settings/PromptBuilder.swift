@@ -84,7 +84,7 @@ enum PromptBuilder {
 
     static let kinds: [ClothingKind] = [
         ClothingKind(group: "bra", words: ["sports bra", "bikini top", "bralette", "bra"], covers: [.top], underwear: true),
-        ClothingKind(group: "panties", words: ["bikini bottoms", "bikini bottom", "g-string", "panties", "panty",
+        ClothingKind(group: "panties", words: ["boxer briefs", "boxers", "bikini bottoms", "bikini bottom", "g-string", "panties", "panty",
                                                "thong", "knickers", "briefs"], covers: [.bottom], underwear: true),
         ClothingKind(group: "underwear", words: ["underwear", "undies"], covers: [.top, .bottom], underwear: true),
         ClothingKind(group: "lingerie", words: ["lingerie", "bodysuit", "babydoll", "teddy"], covers: [.top, .bottom], underwear: true),
@@ -92,7 +92,7 @@ enum PromptBuilder {
                                            "sweater", "hoodie", "cardigan", "camisole", "corset", "jersey", "top"],
                      covers: [.top], underwear: false),
         ClothingKind(group: "jacket", words: ["jacket", "coat", "blazer", "vest"], covers: [.top], underwear: false),
-        ClothingKind(group: "shorts", words: ["shorts"], covers: [.bottom], underwear: false),
+        ClothingKind(group: "shorts", words: ["swim trunks", "board shorts", "trunks", "shorts"], covers: [.bottom], underwear: false),
         ClothingKind(group: "pants", words: ["sweatpants", "yoga pants", "leggings", "trousers", "joggers", "jeans", "pants"],
                      covers: [.bottom], underwear: false),
         ClothingKind(group: "skirt", words: ["miniskirt", "skirt"], covers: [.bottom], underwear: false),
@@ -101,7 +101,7 @@ enum PromptBuilder {
         ClothingKind(group: "robe", words: ["bathrobe", "kimono", "robe", "towel"], covers: [.top, .bottom], underwear: false),
         ClothingKind(group: "pajamas", words: ["pajamas", "pyjamas", "onesie", "jumpsuit", "romper", "uniform"],
                      covers: [.top, .bottom], underwear: false),
-        ClothingKind(group: "clothes", words: ["clothes", "clothing", "outfit"], covers: [.top, .bottom], underwear: false),
+        ClothingKind(group: "clothes", words: ["clothes", "clothing", "outfit", "tuxedo", "suit"], covers: [.top, .bottom], underwear: false),
         ClothingKind(group: "legwear", words: ["stockings", "tights", "pantyhose", "socks"], covers: [], underwear: false),
         ClothingKind(group: "shoes", words: ["high heels", "heels", "shoes", "boots", "sneakers"], covers: [], underwear: false)
     ]
@@ -135,7 +135,7 @@ enum PromptBuilder {
     ]
 
     static let toplessPhrases: [String] = [
-        "topless", "braless", "bare breasts", "bare chest", "bare boobs", "bare tits", "tits out", "boobs out",
+        "topless", "braless", "shirtless", "no shirt", "bare chested", "bare breasts", "bare chest", "bare boobs", "bare tits", "tits out", "boobs out",
         "flash me", "flash your", "exposed breasts"
     ]
 
@@ -147,7 +147,7 @@ enum PromptBuilder {
         "tits", "titties", "boobs", "boobies", "breasts", "breast", "nipples", "nipple", "nips",
         "صدرك", "بزازك", "بزازج", "بزاز", "نهودك", "نهود", "ثديك", "حلماتك"
     ]
-    static let bottomlessBodyWords: [String] = ["pussy", "vagina", "كسك"]
+    static let bottomlessBodyWords: [String] = ["pussy", "vagina", "dick", "cock", "penis", "كسك", "زبك"]
     static let seeWords: [String] = [
         "show", "see", "flash", "out", "bare", "look at", "pic", "photo", "picture", "selfie", "send", "naked",
         "exposed", "let me", "وريني", "ورني", "اشوف", "شوف", "طلعي", "صور", "ارسلي", "أرسلي", "سيلفي"
@@ -531,7 +531,15 @@ enum PromptBuilder {
     // MARK: Building prompts
 
     /// Words added to the positive prompt for the nudity asked for.
-    static func nudityTags(_ level: NudityLevel) -> String? {
+    static func nudityTags(_ level: NudityLevel, male: Bool = false) -> String? {
+        if male {
+            switch level {
+            case .none: return nil
+            case .topless: return "shirtless, bare chest"
+            case .bottomless: return "bottomless"
+            case .nude: return "nude, completely naked, bare chest"
+            }
+        }
         switch level {
         case .none: return nil
         case .topless: return "topless, bare breasts, nipples"
@@ -541,7 +549,16 @@ enum PromptBuilder {
     }
 
     /// Clothing words added to the negative prompt for the nudity asked for.
-    static func clothingNegatives(_ level: NudityLevel) -> [String] {
+    static func clothingNegatives(_ level: NudityLevel, male: Bool = false) -> [String] {
+        if male {
+            switch level {
+            case .none: return []
+            case .topless: return ["shirt", "t-shirt", "tank top", "covered chest"]
+            case .bottomless: return ["underwear", "boxers", "briefs", "shorts", "pants", "censored"]
+            case .nude: return ["clothes", "clothing", "dressed", "shirt", "pants", "shorts", "underwear", "boxers", "briefs",
+                                "swim trunks", "covered", "censored"]
+            }
+        }
         switch level {
         case .none: return []
         case .topless: return ["bra", "shirt", "top", "covered breasts", "censored"]
@@ -567,7 +584,15 @@ enum PromptBuilder {
                             pose: PoseState = PoseState(),
                             style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
         let safe = settings.safeMode
-        let o: OutfitState = adopt(scene: scene, into: state)
+        var o: OutfitState = adopt(scene: scene, into: state)
+        // "Take off your shirt / top" before the outfit was known: nothing else covers the
+        // top any more, so it's topless (shirtless for men).
+        let topRemoved: Bool = o.removed.contains { (g: String) -> Bool in kind(g)?.covers.contains(.top) == true }
+        let topCovered: Bool = o.pieces.contains { (p: String) -> Bool in
+            guard let g = groupOf(phrase: p), let k = kind(g) else { return false }
+            return k.covers.contains(.top)
+        }
+        if topRemoved && !topCovered { o.topless = true }
         let level: NudityLevel = safe ? .none : NudityLevel.from(o)
         let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
@@ -580,12 +605,17 @@ enum PromptBuilder {
             }
         }
         rest = PosePrompt.clean(rest: rest, pose: pose)
+        // Men: "chest focus" instead of "breast focus", and "man, male" in the prompt.
+        let male: Bool = c.isMale
+        var pose = pose
+        if male && pose.focus == "breast focus" { pose.focus = "chest focus" }
         var parts: [String] = []
         // A pose or focus asked for: normal appearance weight, so the face doesn't take over.
         if !appearance.isEmpty { parts.append(pose.hasPoseOrFocus ? appearance : "(\(appearance):1.2)") }
+        if male && !containsPhrase(" " + appearance.lowercased() + " ", "man") { parts.append("man, male") }
         parts.append(contentsOf: pose.weightedTags)
         if !trigger.isEmpty { parts.append(trigger) }
-        if let tags = nudityTags(level) { parts.append(tags) }
+        if let tags = nudityTags(level, male: male) { parts.append(tags) }
         let pieces: [String] = o.pieces.filter { (p: String) -> Bool in
             guard !safe, let g = groupOf(phrase: p), let k = kind(g) else { return true }
             if o.topless && k.covers.contains(.top) { return false }
@@ -612,9 +642,23 @@ enum PromptBuilder {
         if let r = ChatPrompts.realismNegative(character: c, globalPositive: settings.positivePrompt) { extras.append(r) }
         extras.append(ChatPrompts.safetyNegative)
         if pose.view == "from behind" { extras.append(PosePrompt.behindNegative.joined(separator: ", ")) }
+        if male { extras.append("woman, female, breasts") }
         let negative = buildNegative(base: settings.negativePrompt, extras: extras, positive: finalPositive,
-                                     level: level, safeMode: false)
+                                     level: level, safeMode: false, male: male)
         return BuiltPrompt(positive: finalPositive, negative: negative, outfit: o, pose: pose)
+    }
+
+    /// Assistant pictures: the Assistant's own prompt + the global positive prompt (or
+    /// quality words), Imagine's negative + the anti-minor words. No look, outfit or pose.
+    static func assistantPicture(scene: String, style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
+        let cleanScene: String = scene.trimmingCharacters(in: .whitespacesAndNewlines)
+        let positive: String = settings.positivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let finalPositive: String = [cleanScene, positive.isEmpty ? style.qualityTags : positive]
+            .filter { !$0.isEmpty }.joined(separator: ", ")
+        let level: NudityLevel = settings.safeMode ? .none : nudity(inPrompt: cleanScene)
+        let negative = buildNegative(base: settings.negativePrompt, extras: [ChatPrompts.safetyNegative],
+                                     positive: finalPositive, level: level, safeMode: false)
+        return BuiltPrompt(positive: finalPositive, negative: negative)
     }
 
     /// What the image engine really gets, for every path (Imagine, Remix, Edit, Extend,
@@ -644,7 +688,7 @@ enum PromptBuilder {
     /// block the nudity asked for, + clothing words for it (only those not in the
     /// positive prompt), + Safe mode words when it's on. No duplicates.
     static func buildNegative(base: String, extras: [String], positive: String,
-                              level: NudityLevel, safeMode: Bool) -> String {
+                              level: NudityLevel, safeMode: Bool, male: Bool = false) -> String {
         var terms: [String] = []
         for chunk in [base] + extras {
             for t in chunk.components(separatedBy: ",") {
@@ -660,7 +704,7 @@ enum PromptBuilder {
                 return !nudityBlockers.contains(plain)
             }
             let lowerPositive = " " + positive.lowercased() + " "
-            for w in clothingNegatives(level) where !containsPhrase(lowerPositive, w) {
+            for w in clothingNegatives(level, male: male) where !containsPhrase(lowerPositive, w) {
                 terms.append(w)
             }
         }
@@ -681,14 +725,14 @@ enum PromptBuilder {
         let level: NudityLevel = safeMode ? .none : NudityLevel.from(o)
         var lines: [String] = []
         switch level {
-        case .nude: lines.append("She is completely nude right now: no clothes at all.")
-        case .topless: lines.append("She is topless right now: bare breasts, no bra, no top.")
-        case .bottomless: lines.append("She is bottomless right now: no panties, no shorts, no pants.")
+        case .nude: lines.append("Right now: completely nude, no clothes at all.")
+        case .topless: lines.append("Right now: topless, nothing on top.")
+        case .bottomless: lines.append("Right now: bottomless, nothing below the waist.")
         case .none: break
         }
-        if !o.pieces.isEmpty { lines.append("She is wearing: \(o.pieces.joined(separator: ", ")).") }
+        if !o.pieces.isEmpty { lines.append("Wearing: \(o.pieces.joined(separator: ", ")).") }
         if !safeMode && !o.removed.isEmpty {
-            lines.append("She is NOT wearing: \(o.removed.joined(separator: ", ")).")
+            lines.append("NOT wearing: \(o.removed.joined(separator: ", ")).")
         }
         return lines.isEmpty ? nil : lines.joined(separator: " ")
     }

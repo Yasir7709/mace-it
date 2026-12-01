@@ -43,13 +43,20 @@ final class ChatController: ObservableObject {
     private var skippedPictures: Set<UUID> = []
     /// Time and free memory of the reply and prompt steps, per picture (for Info).
     private var stageNotes: [UUID: String] = [:]
+    /// Changes when an avatar is added to a character's last-4 list (the editor refreshes).
+     private(set) var avatarHistoryVersion: Int = 0
 
     private var characters: CharacterStore { CharacterStore.shared }
     private var chatModels: ChatModelStore { ChatModelStore.shared }
     private var engine: ChatEngine { ChatEngine.shared }
 
     /// The current chat model can't see attached images (no vision model yet).
-    var canSeeImages: Bool { chatModels.activeModel?.hasVision == true }
+    var canSeeImages: Bool { currentChatModel?.hasVision == true }
+
+    /// The model of the open chat: the Assistant model or the character model.
+    var currentChatModel: InstalledChatModel? {
+        chatModels.model(assistant: characters.currentCharacter?.isAssistantChat == true)
+    }
     static let cantSeeImagesNote: String = "This chat model can't see images yet."
 
     private init() {
@@ -127,7 +134,7 @@ final class ChatController: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
             guard let self = self, self.isVisible, !self.isReplying, !self.engine.isLoaded,
                   let generator = self.generator, !generator.isGenerating, generator.queue.isEmpty,
-                  generator.pendingUpscales.isEmpty, let model = self.chatModels.activeModel else { return }
+                  generator.pendingUpscales.isEmpty, let model = self.currentChatModel else { return }
             Task { [weak self] in
                 guard let self = self else { return }
                 do { try await self.ensureLoaded(model) } catch {}
@@ -192,7 +199,8 @@ final class ChatController: ObservableObject {
         let conversationID = characters.ensureCurrentConversation()
         let existing = characters.entries(conversation: conversationID)
         // A character saved with empty fields gets them filled from its name on the first chat.
-        if existing.isEmpty && !selectedCharacter.makesRandomPersonas && PersonaGenerator.hasEmptyFields(selectedCharacter) {
+        if existing.isEmpty && !selectedCharacter.makesRandomPersonas && !selectedCharacter.isAssistantChat
+            && PersonaGenerator.hasEmptyFields(selectedCharacter) {
             let filled = PersonaGenerator.fill(selectedCharacter)
             characters.save(filled)
             notice = ChatNotice(text: "Filled in \(filled.name)'s details — tap to edit", editCharacterID: filled.id)
@@ -204,7 +212,10 @@ final class ChatController: ObservableObject {
         // is on, or it's a follow-up ("turn around", "closer"…) right after a picture.
         let lastReply = existing.last(where: { $0.role == .assistant })
         let afterPicture = lastReply?.imageStatus == .done || lastReply?.imageStatus == .queued
-        let asked = photoMode || PictureRequest.asks(trimmed) || (afterPicture && PictureRequest.isFollowUp(trimmed))
+        // The Assistant only makes a picture when clearly asked ("create an image of…").
+        let asked: Bool = character.isAssistantChat
+            ? (photoMode || PictureRequest.assistantAsks(trimmed) || (afterPicture && PictureRequest.isAssistantFollowUp(trimmed)))
+            : (photoMode || PictureRequest.asks(trimmed) || (afterPicture && PictureRequest.isFollowUp(trimmed)))
         var wantsPicture = !(hasPhoto && !canSeeImages) && asked
         // Never for anyone under 18: decided now, so the reply text doesn't promise a picture.
         let blocked: Bool = wantsPicture && (character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(trimmed)
@@ -247,6 +258,10 @@ final class ChatController: ObservableObject {
         isReplying = true
         Haptics.light()
         replyTask = Task { [weak self] in
+            if character.isAssistantChat {
+                await self?.runAssistant(character: character, userText: userText, replyID: replyID, wantsPicture: wantsPicture)
+                return
+            }
             await self?.runReply(character: character, userText: userText, replyID: replyID, wantsPicture: wantsPicture)
         }
     }
@@ -478,7 +493,7 @@ final class ChatController: ObservableObject {
     }
 
     /// Always ends the typing state, and never leaves an empty reply bubble.
-    private func finishReply(_ replyID: UUID, wantsPicture: Bool) {
+    private func finishReply(_ replyID: UUID, wantsPicture: Bool, assistant: Bool = false) {
         let tag: String = replyID.uuidString
         let pictureStarted: Bool = generator.map { (g: GenerationController) -> Bool in
             g.activeTag == tag || g.isQueued(tag: tag) || g.taggedResults[tag] != nil || g.taggedFailures[tag] != nil
@@ -494,8 +509,8 @@ final class ChatController: ObservableObject {
         }
         characters.update(replyID) { (e: inout ChatEntry) in
             let trimmed = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty || ChatPrompts.looksLikePromptText(trimmed) {
-                e.text = ChatPrompts.fallbackLine(withPicture: wantsPicture || e.imageStatus != nil)
+            if trimmed.isEmpty || (!assistant && ChatPrompts.looksLikePromptText(trimmed)) {
+                e.text = assistant ? "…" : ChatPrompts.fallbackLine(withPicture: wantsPicture || e.imageStatus != nil)
             }
         }
         isReplying = false
@@ -507,6 +522,7 @@ final class ChatController: ObservableObject {
     /// The messages before this reply (last 20), plus the chat's memory notes. Pictures are
     /// never described in the history, so the model doesn't learn to write prompts itself.
     private func history(for character: ChatCharacter, before replyID: UUID) -> [ChatTurn] {
+        if character.isAssistantChat { return assistantHistory(before: replyID) }
         let memory: String? = conversation(containing: replyID)?.memory
         var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode,
                                                                                      canSeeImages: canSeeImages,
@@ -746,6 +762,18 @@ final class ChatController: ObservableObject {
         let model: ImportedModel? = pictureModel(for: character)
         let style = ChatPromptStyle.forModel(model)
         let base = settingsStore.settings
+        if character.isAssistantChat {
+            // The Assistant's own prompt with Imagine's model and settings (no look, outfit
+            // or pose state).
+            let built: BuiltPrompt = PromptBuilder.assistantPicture(scene: scene, style: style, settings: base)
+            var settings = base
+            settings.batchSize = 1
+            settings.negativePrompt = built.negative
+            if newSeed { settings.seed = -1 }
+            enqueuePicture(replyID: replyID, character: character, scene: scene, prompt: built.positive,
+                           settings: settings, model: model, loras: models.enabledLoRAs, notes: "")
+            return
+        }
         // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
         let poses = poseBefore(replyID)
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene,
@@ -760,6 +788,14 @@ final class ChatController: ObservableObject {
         var notes: String = built.notes ?? ""
         if poseChanged && character.useFixedSeed { notes += "\nNew seed: the pose or view changed" }
         let loras = ChatController.pictureLoRAs(models: models, character: character)
+        enqueuePicture(replyID: replyID, character: character, scene: scene, prompt: prompt,
+                       settings: settings, model: model, loras: loras, notes: notes)
+    }
+
+    /// Puts a chat picture in the generation queue (the chat model goes out of memory first).
+    private func enqueuePicture(replyID: UUID, character: ChatCharacter, scene: String, prompt: String,
+                                settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA], notes: String) {
+        guard let generator = generator, let gallery = gallery else { return }
         characters.update(replyID) { (e: inout ChatEntry) in
             e.imageStatus = .queued
             e.imagePrompt = prompt
@@ -895,14 +931,17 @@ final class ChatController: ObservableObject {
         }
         let model: ImportedModel? = pictureModel(for: character)
         let style = ChatPromptStyle.forModel(model)
+        // Face and shoulders, 1:1, from the character's own appearance and photo style.
         let scene = style.isTags
-            ? "solo, portrait, upper body, looking at viewer, smile, simple background, soft lighting"
-            : "head and shoulders portrait photo, looking at the camera, friendly smile, soft window light, simple background"
+            ? "solo, portrait, face and shoulders, looking at viewer, smile, simple background, soft lighting"
+            : "face and shoulders portrait photo, looking at the camera, friendly smile, soft window light, simple background"
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: OutfitState(),
                                                            style: style, settings: settingsStore.settings)
         let prompt = built.positive
         var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character, model: model)
         settings.negativePrompt = built.negative
+        // Every tap makes a new avatar (the last 4 can be picked again in the editor).
+        settings.seed = -1
         settings.width = 512
         settings.height = 512
         if model?.isSDXL == true {
@@ -918,6 +957,24 @@ final class ChatController: ObservableObject {
         return ok ? nil : "The picture queue is full."
     }
 
+    // MARK: Avatars
+
+    /// The last 4 generated avatars of a character (Gallery file names), newest first.
+    func avatarHistory(for id: UUID) -> [String] {
+        let all = UserDefaults.standard.dictionary(forKey: "chat.avatarHistory") as? [String: [String]] ?? [:]
+        return all[id.uuidString] ?? []
+    }
+
+    private func rememberAvatar(_ file: String, for id: UUID) {
+        var all = UserDefaults.standard.dictionary(forKey: "chat.avatarHistory") as? [String: [String]] ?? [:]
+        var list: [String] = all[id.uuidString] ?? []
+        list.removeAll { $0 == file }
+        list.insert(file, at: 0)
+        all[id.uuidString] = Array(list.prefix(4))
+        UserDefaults.standard.set(all, forKey: "chat.avatarHistory")
+        avatarHistoryVersion += 1
+    }
+
     // MARK: Results
 
     private func applyResults(_ results: [String: GalleryItem]) {
@@ -928,6 +985,7 @@ final class ChatController: ObservableObject {
                 let idText = String(tag.dropFirst("avatar:".count))
                 if let id = UUID(uuidString: idText), let image = UIImage(contentsOfFile: item.imageURL.path) {
                     characters.setAvatar(image, for: id)
+                    rememberAvatar(item.id, for: id)
                 }
                 continue
             }
@@ -967,4 +1025,234 @@ struct ChatNotice: Equatable, Identifiable {
     let id = UUID()
     let text: String
     var editCharacterID: UUID? = nil
+}
+
+// MARK: - Assistant chats
+
+extension ChatController {
+    /// Assistant chats: a normal AI assistant (no roleplay wrapper, no look). Fast, Smart or
+    /// Think; pictures only when clearly asked, with a prompt it writes itself.
+    fileprivate func runAssistant(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
+        defer { finishReply(replyID, wantsPicture: wantsPicture, assistant: true) }
+        guard let model = chatModels.model(assistant: true) else {
+            characters.update(replyID) { (e: inout ChatEntry) in
+                e.text = "To chat, download a chat model first: ☰ › Models › Chat models."
+            }
+            return
+        }
+        do {
+            try await ensureLoaded(model)
+            if Task.isCancelled { return }
+            status = ""
+            if wantsPicture {
+                try await assistantPicture(character: character, userText: userText, replyID: replyID)
+                return
+            }
+            let started = Date()
+            let mode: AssistantMode = AssistantSettings.shared.mode
+            let turns: [ChatTurn] = history(for: character, before: replyID)
+            let result = try await assistantAnswer(turns: turns, mode: mode, replyID: replyID)
+            let seconds = Date().timeIntervalSince(started)
+            characters.update(replyID) { (e: inout ChatEntry) in
+                e.text = result.answer.isEmpty ? "…" : result.answer
+                e.thinking = result.thinking
+                e.thinkSeconds = result.thinkSeconds
+                e.replySeconds = seconds
+            }
+            if Task.isCancelled { return }
+            await assistantSuggestions(question: userText, answer: result.answer, replyID: replyID)
+            if Task.isCancelled { return }
+            await updateAssistantMemoryIfDue(replyID: replyID)
+        } catch is CancellationError {
+            // Stopped: keep what was written.
+        } catch ChatEngineError.garbage {
+            characters.update(replyID) { (e: inout ChatEntry) in e.text = GarbageDetector.message }
+        } catch {
+            let message = error.localizedDescription
+            characters.update(replyID) { (e: inout ChatEntry) in
+                if e.text.isEmpty || e.text.count < 2 { e.text = "⚠️ \(message)" }
+            }
+        }
+    }
+
+    /// Streams the answer (Think: the thinking first, shown in its own row). Thinking is
+    /// capped; at the cap the model is asked to answer now.
+    fileprivate func assistantAnswer(turns: [ChatTurn], mode: AssistantMode,
+                                     replyID: UUID) async throws -> (answer: String, thinking: String?, thinkSeconds: Double?) {
+        let thinkingOn: Bool = mode == .think
+        let settings: ChatGenerationSettings = AssistantSettings.generation
+        let maxTokens: Int = thinkingOn ? AssistantMode.thinkingCap + mode.answerTokens : mode.answerTokens
+        var raw = ""
+        var pieces = 0
+        var thinkPieces = 0
+        let thinkStart = Date()
+        var thinkEnd: Date? = nil
+        var capped = false
+        var loopGuard = RepetitionGuard(limit: settings.repeatStopLimit)
+        for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: nil,
+                                                  thinking: thinkingOn, settings: settings) {
+            raw += piece
+            pieces += 1
+            if pieces <= 40 && pieces % 8 == 0 && GarbageDetector.isGarbage(raw) { throw ChatEngineError.garbage }
+            if loopGuard.add(piece, total: raw) {
+                raw = RepetitionGuard.trimmed(raw, lastPiece: piece)
+                break
+            }
+            let split = ChatPrompts.splitThinking(raw, thinkingOn: thinkingOn, finished: false)
+            if thinkingOn && !split.done {
+                thinkPieces += 1
+                if thinkPieces >= AssistantMode.thinkingCap { capped = true; break }
+            } else if thinkingOn && thinkEnd == nil {
+                thinkEnd = Date()
+            }
+            if pieces % 3 == 0 || split.done {
+                let answer: String = ChatPrompts.stripThinking(split.answer)
+                characters.update(replyID, persist: false) { (e: inout ChatEntry) in
+                    e.thinking = split.thinking
+                    e.text = answer
+                }
+            }
+            if Task.isCancelled { break }
+        }
+        let final = ChatPrompts.splitThinking(raw, thinkingOn: thinkingOn, finished: !capped)
+        var answer: String = ChatPrompts.stripThinking(final.answer)
+        if capped && !Task.isCancelled {
+            // Thought long enough: answer now (without thinking).
+            thinkEnd = Date()
+            let now = ChatController.appending("\n\n(Stop thinking. Give your final answer now.)", toLastUserIn: turns)
+            answer = ""
+            var count = 0
+            for try await piece in engine.replyStream(turns: now, maxTokens: mode.answerTokens, temperature: nil,
+                                                      thinking: false, settings: settings) {
+                answer += piece
+                count += 1
+                if count % 3 == 0 {
+                    let shown: String = ChatPrompts.stripThinking(answer)
+                    characters.update(replyID, persist: false) { (e: inout ChatEntry) in e.text = shown }
+                }
+                if Task.isCancelled { break }
+            }
+            answer = ChatPrompts.stripThinking(answer)
+        }
+        let thought: String? = final.thinking.flatMap { (t: String) -> String? in t.isEmpty ? nil : t }
+        let seconds: Double? = thought == nil ? nil : (thinkEnd ?? Date()).timeIntervalSince(thinkStart)
+        return (answer.trimmingCharacters(in: .whitespacesAndNewlines), thought, seconds)
+    }
+
+    /// Two short follow-up questions under the answer (one quick extra pass).
+    fileprivate func assistantSuggestions(question: String, answer: String, replyID: UUID) async {
+        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty, !answer.isEmpty else { return }
+        let turns: [ChatTurn] = [
+            ChatTurn(role: .system, content: "You suggest short follow-up questions."),
+            ChatTurn(role: .user, content: ChatPrompts.suggestionsRequest(question: q, answer: answer))
+        ]
+        guard let raw = try? await collect(turns: turns, maxTokens: 48, temperature: 0.5, liveID: nil) else { return }
+        let list: [String] = ChatPrompts.parseSuggestions(raw)
+        guard !list.isEmpty else { return }
+        characters.update(replyID) { (e: inout ChatEntry) in e.suggestions = list }
+    }
+
+    /// Every 6 messages in an Assistant chat: facts the user shared go into the memory
+    /// (Settings › Chat › Memory).
+    fileprivate func updateAssistantMemoryIfDue(replyID: UUID) async {
+        guard let conv = conversation(containing: replyID) else { return }
+        let userCount = conv.messages.filter { $0.role == .user }.count
+        guard userCount > 0, userCount % 6 == 0 else { return }
+        let transcript: [(role: ChatRole, text: String)] = conv.messages.map { (e: ChatEntry) -> (role: ChatRole, text: String) in
+            (role: e.role, text: e.text)
+        }
+        let previous: String = AssistantSettings.shared.memory
+        let turns: [ChatTurn] = [
+            ChatTurn(role: .system, content: ChatPrompts.memorySystem),
+            ChatTurn(role: .user, content: ChatPrompts.memoryRequest(previous: previous.isEmpty ? nil : previous,
+                                                                     transcript: transcript))
+        ]
+        guard let raw = try? await collect(turns: turns, maxTokens: 120, temperature: 0.3, liveID: nil),
+              let notes = ChatPrompts.cleanMemory(raw) else { return }
+        AssistantSettings.shared.memory = notes
+    }
+
+    /// "Create an image of…": one short caption, then the Assistant writes the prompt.
+    fileprivate func assistantPicture(character: ChatCharacter, userText: String, replyID: UUID) async throws {
+        let caption = ChatPrompts.assistantCaption(for: userText)
+        characters.update(replyID) { (e: inout ChatEntry) in e.text = caption }
+        status = "Writing the picture…"
+        JobBreadcrumb.update(stage: "Writing prompt")
+        characters.update(replyID, persist: false) { (e: inout ChatEntry) in e.imageNote = "Writing prompt…" }
+        let started = Date()
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        let before: [ChatEntry] = entries.firstIndex(where: { $0.id == replyID }).map { Array(entries[..<$0]) } ?? entries
+        let transcript: [(role: ChatRole, text: String)] = before.map { (e: ChatEntry) -> (role: ChatRole, text: String) in
+            (role: e.role, text: e.text)
+        }
+        let style = ChatPromptStyle.forModel(pictureModel(for: character))
+        let safe: Bool = settingsStore?.settings.safeMode ?? false
+        let turns: [ChatTurn] = [
+            ChatTurn(role: .system, content: ChatPrompts.assistantSceneSystem(style: style, safeMode: safe)),
+            ChatTurn(role: .user, content: ChatPrompts.assistantSceneRequest(transcript: transcript))
+        ]
+        let raw = try await collect(turns: turns, maxTokens: 90, temperature: 0.4, liveID: nil)
+        guard let scene = ChatPrompts.cleanScene(raw), !skippedPictures.contains(replyID) else {
+            JobBreadcrumb.finish(tag: replyID.uuidString)
+            characters.update(replyID) { (e: inout ChatEntry) in
+                if e.imageStatus == .queued {
+                    e.imageStatus = .failed
+                    e.imageNote = "Couldn't describe the picture. Ask again or tap Retry."
+                }
+            }
+            return
+        }
+        stageNotes[replyID] = GenerationController.stageLine("Prompt", Date().timeIntervalSince(started),
+                                                             ModelMemoryManager.freeBytes())
+        requestPicture(replyID: replyID, character: character, scene: scene, userText: userText, newSeed: false)
+    }
+
+    /// Assistant history: its own system prompt (instructions, date, memory), up to ~8k
+    /// tokens of chat (oldest messages dropped first). Pictures are a short note.
+    fileprivate func assistantHistory(before replyID: UUID) -> [ChatTurn] {
+        let model: InstalledChatModel? = chatModels.model(assistant: true)
+        let vision: Bool = model?.hasVision == true
+        let mode: AssistantMode = AssistantSettings.shared.mode
+        var turns: [ChatTurn] = [ChatTurn(role: .system,
+                                          content: AssistantSettings.shared.systemPrompt(canSeeImages: vision, mode: mode))]
+        let all: [ChatEntry] = conversationEntries(containing: replyID)
+        let upTo: ArraySlice<ChatEntry>
+        if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
+        let recent = upTo.suffix(80)
+        let lastUserID: UUID? = recent.last(where: { $0.role == .user })?.id
+        for e in recent {
+            switch e.role {
+            case .user:
+                var text = e.text
+                var images: [URL] = []
+                if let file = e.photoFile {
+                    if vision && e.id == lastUserID {
+                        images = [CharacterStore.attachmentsFolder.appendingPathComponent(file)]
+                        if text.isEmpty { text = "What do you see in this photo?" }
+                    } else if text.isEmpty {
+                        text = "(I sent you a photo earlier.)"
+                    }
+                }
+                if !text.isEmpty || !images.isEmpty { turns.append(ChatTurn(role: .user, content: text, images: images)) }
+            case .assistant:
+                var text = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if e.imageStatus == .done, let scene = e.scenePrompt {
+                    let words: String = scene.split(separator: " ").prefix(12).joined(separator: " ")
+                    text = "[Made an image: \(words)]"
+                }
+                if !text.isEmpty && text != "…" { turns.append(ChatTurn(role: .assistant, content: text)) }
+            }
+        }
+        // Qwen3.5 reads long chats in chunks; other vision models read them in one go.
+        let budget: Int = (vision && model?.modelType != "qwen3_5")
+            ? ChatController.visionContextCharacters : AssistantSettings.contextCharacters
+        return ChatController.trimmed(turns, maxCharacters: budget)
+    }
+
+    /// A suggestion chip was tapped: sent like a typed message.
+    func sendSuggestion(_ text: String) {
+        guard !isReplying else { return }
+        send(text)
+    }
 }

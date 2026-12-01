@@ -124,10 +124,14 @@ enum PosePrompt {
              "my breasts", "tits", "boobs", "boobies", "breasts", "titties", "chest", "nipples", "cleavage",
              "صدرك", "بزازك", "نهودك", "صدري", "بزازي", "نهودي", "بزاز"], .focus,
             "breast focus", view: "facing viewer", framing: "upper body")
-        add(["your belly", "your stomach", "your abs", "your tummy", "my belly", "my tummy", "بطنك", "بطني"], .focus,
+        add(["your belly", "your stomach", "your tummy", "my belly", "my tummy", "بطنك", "بطني"], .focus,
             "midriff focus", framing: "upper body")
         add(["your hips", "my hips", "خصرك", "وراكك", "خصري"], .focus, "hips focus", framing: "lower body")
         add(["your pussy", "my pussy", "pussy", "كسك", "كسي"], .focus, "pussy focus", framing: "lower body")
+        // Men (and anyone): abs, pecs, arms.
+        add(["your abs", "my abs", "abs", "six pack", "six-pack", "your pecs", "my pecs", "pecs", "your muscles", "my muscles",
+             "عضلاتك", "بطنك المشدود"], .focus, "abs focus", view: "facing viewer", framing: "upper body")
+        add(["your arms", "your biceps", "my arms", "biceps", "ذراعك", "ذراعيك"], .focus, "arms focus", framing: "upper body")
         // Longest first, so "lie on your back" wins over "your back".
         return list.sorted { $0.phrase.count > $1.phrase.count }
     }()
@@ -300,7 +304,7 @@ enum PosePrompt {
         guard !pose.isEmpty else { return nil }
         let tags: [String] = [pose.view, pose.pose, pose.focus, pose.framing].compactMap { $0 }
         var text = "Pose and camera: " + tags.joined(separator: ", ") + "."
-        if pose.hidesFace { text += " Her face is not the focus." }
+        if pose.hidesFace { text += " The face is not the focus." }
         return text
     }
 }

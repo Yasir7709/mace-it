@@ -31,8 +31,23 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var preferredModelID: UUID? = nil
     /// Built-in Mia: every new chat is a different random girl (see ChatPersona).
     var isRandomPersona: Bool? = nil
+    /// The built-in Assistant (a normal AI assistant: no roleplay, no look).
+    var isAssistant: Bool? = nil
+    /// "female" (default) or "male".
+    var gender: String? = nil
 
     var makesRandomPersonas: Bool { isRandomPersona == true }
+    var isAssistantChat: Bool { isAssistant == true }
+    var isMale: Bool { gender == "male" }
+
+    static let assistantID: UUID = UUID(uuidString: "00000000-0000-0000-0000-0000000A5515")!
+
+    /// The built-in Assistant (first in the character list, default for new installs).
+    static func assistant() -> ChatCharacter {
+        ChatCharacter(id: assistantID, name: "Assistant", age: 30, avatarFile: nil, personality: "", appearance: "",
+                      useFixedSeed: false, fixedSeed: 0, loraID: nil, loraWeight: 0.8, triggerWords: "",
+                      createdAt: Date(timeIntervalSince1970: 0), isAssistant: true)
+    }
 
     /// The saved size id (SizeTable), "2:3 Fast" when none was chosen.
     var sizeID: String { aspectRatio ?? SizeTable.defaultID }
@@ -96,6 +111,11 @@ struct ChatEntry: Codable, Identifiable, Hashable {
     var replySeconds: Double? = nil
     /// The app decided this reply comes with a picture.
     var wantsPicture: Bool? = nil
+    /// Assistant Think mode: what it thought (shown collapsed) and for how long.
+    var thinking: String? = nil
+    var thinkSeconds: Double? = nil
+    /// Assistant: two short follow-up questions shown as chips.
+    var suggestions: [String]? = nil
 
     var tag: String { id.uuidString }
 }
@@ -203,6 +223,15 @@ final class CharacterStore: ObservableObject {
         if selectedID == nil || !characters.contains(where: { $0.id == selectedID }) {
             selectedID = characters.first?.id
         }
+        // The built-in Assistant is always first; the first time, it becomes the default chat.
+        if !characters.contains(where: { $0.id == ChatCharacter.assistantID }) {
+            characters.insert(ChatCharacter.assistant(), at: 0)
+        }
+        if !UserDefaults.standard.bool(forKey: "chat.assistantDefaultSet") {
+            UserDefaults.standard.set(true, forKey: "chat.assistantDefaultSet")
+            selectedID = ChatCharacter.assistantID
+            savedCurrent = nil
+        }
         // Older installs: the built-in Mia becomes the random-girl character.
         for i in characters.indices where characters[i].name == "Mia" && characters[i].isRandomPersona == nil
             && characters[i].appearance.contains("wavy auburn hair") {
@@ -287,6 +316,7 @@ final class CharacterStore: ObservableObject {
         // ("9:16" was the old built-in default).
         if c.aspectRatio == nil || c.aspectRatio == "9:16" { c.aspectRatio = SizeTable.defaultID }
         c.avatarFile = p.avatarFile
+        if let g = p.gender { c.gender = g }
         return c
     }
 
@@ -482,6 +512,7 @@ final class CharacterStore: ObservableObject {
     }
 
     func delete(_ character: ChatCharacter) {
+        guard !character.isAssistantChat else { return }
         for conv in conversations where conv.characterID == character.id {
             deleteConversation(conv.id)
         }

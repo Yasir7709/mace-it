@@ -98,9 +98,33 @@ final class ChatModelStore: ObservableObject {
     /// The download manager's id for a repo.
     static func jobID(_ repo: String) -> String { "chat:" + repo }
 
+    /// The character model (the one selected in Models › Chat models).
     var activeModel: InstalledChatModel? {
         if let r = selectedRepo, let m = installed.first(where: { $0.repo == r }), !isUnsupported(r) { return m }
         return installed.first { !isUnsupported($0.repo) }
+    }
+
+    /// Settings › Chat › Assistant model (nil = automatic: the official Qwen3.5 4B when
+    /// installed, otherwise the character model).
+    @Published var assistantRepo: String? = UserDefaults.standard.string(forKey: "chat.assistantRepo") {
+        didSet { UserDefaults.standard.set(assistantRepo, forKey: "chat.assistantRepo") }
+    }
+
+    static let defaultAssistantRepo: String = "mlx-community/Qwen3.5-4B-MLX-4bit"
+
+    var assistantModel: InstalledChatModel? {
+        let usable: (String) -> InstalledChatModel? = { [weak self] (r: String) -> InstalledChatModel? in
+            guard let self = self, !self.isUnsupported(r) else { return nil }
+            return self.installed.first { $0.repo == r }
+        }
+        if let r = assistantRepo, let m = usable(r) { return m }
+        if let m = usable(ChatModelStore.defaultAssistantRepo) { return m }
+        return activeModel
+    }
+
+    /// The model for a chat: Assistant chats use the assistant model, characters theirs.
+    func model(assistant: Bool) -> InstalledChatModel? {
+        assistant ? assistantModel : activeModel
     }
 
     func isInstalled(_ repo: String) -> Bool {
@@ -397,18 +421,19 @@ final class ChatEngine: ObservableObject {
     /// Streams the reply text piece by piece. Breaking out of the loop stops it.
     /// `temperature` nil = the value from Settings › Chat.
     func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Float? = nil,
-                     reuseCache: Bool = true) -> AsyncThrowingStream<String, Error> {
+                     reuseCache: Bool = true, thinking: Bool = false,
+                     settings override: ChatGenerationSettings? = nil) -> AsyncThrowingStream<String, Error> {
         guard let container = container else {
             return AsyncThrowingStream { (c: AsyncThrowingStream<String, Error>.Continuation) in
                 c.finish(throwing: ChatEngineError.notLoaded)
             }
         }
         let ready = ChatEngine.normalized(turns, systemInUser: systemInUser)
-        var settings = ChatSettingsStore.shared.settings
+        var settings = override ?? ChatSettingsStore.shared.settings
         if let t = temperature { settings.temperature = Double(t) }
         // Reuse the prompt cache for text models (their caches can be trimmed).
         let job = ChatGenerationJob(turns: ready, maxTokens: maxTokens, settings: settings,
-                                    box: promptCache, reuse: reuseCache && !visionLoaded)
+                                    box: promptCache, reuse: reuseCache && !visionLoaded, thinking: thinking)
         return ChatEngine.stream(container: container, job: job)
     }
 
@@ -438,7 +463,7 @@ final class ChatEngine: ObservableObject {
     /// Runs inside the model container: prepares the prompt, reuses the cached prefix
     /// (system prompt + earlier messages) when possible, and streams the reply.
     nonisolated private static func run(context: ModelContext, job: ChatGenerationJob, sink: ChatTextSink) async throws {
-        let userInput = ChatEngine.makeUserInput(job.turns)
+        let userInput = ChatEngine.makeUserInput(job.turns, thinking: job.thinking)
         let input = try await context.processor.prepare(input: userInput)
         let s = job.settings
         let parameters = GenerateParameters(maxTokens: job.maxTokens, temperature: Float(s.temperature),
@@ -466,7 +491,7 @@ final class ChatEngine: ObservableObject {
         }
     }
 
-    nonisolated private static func makeUserInput(_ turns: [ChatTurn]) -> UserInput {
+    nonisolated private static func makeUserInput(_ turns: [ChatTurn], thinking: Bool) -> UserInput {
         var messages: [Chat.Message] = []
         for turn in turns {
             switch turn.role {
@@ -480,9 +505,10 @@ final class ChatEngine: ObservableObject {
             case .assistant: messages.append(.assistant(turn.content))
             }
         }
-        // Photos are scaled to at most 448 px (fewer image tokens, less memory). Thinking is off.
+        // Photos are scaled to at most 448 px (fewer image tokens, less memory). Thinking is
+        // only on for the Assistant's Think mode.
         let processing = UserInput.Processing(resize: ChatEngine.resizeTarget(turns))
-        return UserInput(chat: messages, processing: processing, additionalContext: ["enable_thinking": false])
+        return UserInput(chat: messages, processing: processing, additionalContext: ["enable_thinking": thinking])
     }
 }
 
@@ -493,6 +519,7 @@ struct ChatGenerationJob: Sendable {
     let settings: ChatGenerationSettings
     let box: PromptCacheBox
     let reuse: Bool
+    var thinking: Bool = false
 }
 
 struct ChatGenerationValues: Sendable {

@@ -639,6 +639,13 @@ struct ChatSettingsContent: View {
 
     var body: some View {
         let s = store.settings
+        ChatModelPickers()
+        SettingsHairline()
+        AssistantTextRow(kind: .instructions)
+        SettingsHairline()
+        AssistantTextRow(kind: .memory)
+        SettingsHairline()
+        SettingsNote(text: "The settings below are for character chats. Assistant chats use temperature 0.6, top-p 0.9 and repetition 1.05.")
         CompactSlider(title: "Temperature", topic: .chatTemperature, value: temperature, range: 0.1...1.5, step: 0.05,
                       valueText: String(format: "%.2f", s.temperature))
         CompactSlider(title: "Top-p", topic: .chatTopP, value: topP, range: 0.5...1.0, step: 0.01,

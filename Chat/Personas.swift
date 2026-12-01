@@ -15,6 +15,8 @@ struct ChatPersona: Codable, Hashable {
     var suggestedName: String
     /// Her first picture, used as the avatar of this chat.
     var avatarFile: String? = nil
+    /// "female" (default) or "male".
+    var gender: String? = nil
 }
 
 /// Backgrounds with fitting names, looks and language.
@@ -152,8 +154,16 @@ enum PersonaGenerator {
     /// Fills the empty fields of a character from its name (background guessed from it).
     static func fill(_ character: ChatCharacter) -> ChatCharacter {
         var c = character
-        let bg = NameCulture.background(for: c.name)
-        let persona = random(background: bg, name: c.name.isEmpty ? nil : c.name)
+        // A man's name (e.g. "Faisal") makes a male character when no gender was chosen.
+        let n = c.name.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let maleLook: MaleLook? = maleLooks.first { (l: MaleLook) -> Bool in l.names.contains { $0.lowercased() == n } }
+        if c.gender == nil && maleLook != nil { c.gender = "male" }
+        let bg: PersonaBackground? = maleLook.flatMap { (l: MaleLook) -> PersonaBackground? in
+            backgrounds.first { $0.label == l.label }
+        } ?? NameCulture.background(for: c.name)
+        let persona: ChatPersona = c.isMale
+            ? randomMan(background: bg, name: c.name.isEmpty ? nil : c.name)
+            : random(background: bg, name: c.name.isEmpty ? nil : c.name)
         let ageText = "\(max(ChatCharacter.minimumAge, c.age))-year-old"
         if c.appearance.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             c.appearance = persona.appearance.replacingOccurrences(of: "\(persona.age)-year-old", with: ageText)
@@ -202,4 +212,125 @@ enum NameCulture {
 
 extension PersonaGenerator {
     typealias Background = PersonaBackground
+}
+
+// MARK: - Random men (same rules as Mia: always an adult, 20–30, very good-looking)
+
+/// Male names and looks per background (the label matches PersonaBackground).
+struct MaleLook {
+    let label: String
+    let names: [String]
+    let hair: [String]
+    let beard: [String]
+}
+
+extension PersonaGenerator {
+    static let maleLooks: [MaleLook] = [
+        MaleLook(label: "Saudi", names: ["Faisal", "Abdulaziz", "Turki", "Saud", "Nawaf", "Fahad", "Khalid"],
+                 hair: ["short neat black hair", "short wavy black hair", "black hair in a modern fade"],
+                 beard: ["a well-groomed full black beard", "a sharp short beard", "light stubble"]),
+        MaleLook(label: "Gulf Arab", names: ["Hamad", "Rashid", "Saif", "Mansour", "Zayed"],
+                 hair: ["short black hair", "short dark hair swept back"], beard: ["a neat trimmed beard", "a sharp goatee"]),
+        MaleLook(label: "Levantine", names: ["Karim", "Omar", "Rami", "Tarek", "Ziad"],
+                 hair: ["short dark brown hair", "thick wavy brown hair"], beard: ["light stubble", "a short trimmed beard"]),
+        MaleLook(label: "Egyptian", names: ["Youssef", "Ahmed", "Mostafa", "Karim"],
+                 hair: ["short curly black hair", "short dark hair"], beard: ["a neat short beard", "light stubble"]),
+        MaleLook(label: "Moroccan", names: ["Amine", "Yassine", "Mehdi", "Hamza"],
+                 hair: ["short curly dark hair", "wavy dark hair"], beard: ["light stubble", "a trimmed beard"]),
+        MaleLook(label: "Persian", names: ["Arash", "Dariush", "Kian", "Reza"],
+                 hair: ["thick dark brown hair", "short black hair"], beard: ["a well-groomed beard", "light stubble"]),
+        MaleLook(label: "Turkish", names: ["Emre", "Burak", "Kerem", "Can"],
+                 hair: ["short dark brown hair", "thick wavy hair"], beard: ["a trimmed beard", "light stubble"]),
+        MaleLook(label: "European", names: ["Lucas", "Matteo", "Julien", "Alexander", "Leon"],
+                 hair: ["short tousled brown hair", "short blond hair", "dark hair swept back"],
+                 beard: ["clean-shaven", "light stubble", "a short beard"]),
+        MaleLook(label: "Russian", names: ["Dmitri", "Alexei", "Ivan", "Nikolai", "Maxim"],
+                 hair: ["short light brown hair", "short dark blond hair"], beard: ["clean-shaven", "light stubble"]),
+        MaleLook(label: "Ukrainian", names: ["Andriy", "Taras", "Bohdan", "Oleh"],
+                 hair: ["short blond hair", "short chestnut hair"], beard: ["light stubble", "clean-shaven"]),
+        MaleLook(label: "Scandinavian", names: ["Erik", "Lars", "Magnus", "Oskar"],
+                 hair: ["short platinum blond hair", "longer swept-back blond hair"], beard: ["a short blond beard", "clean-shaven"]),
+        MaleLook(label: "Latina", names: ["Mateo", "Diego", "Santiago", "Alejandro"],
+                 hair: ["thick dark wavy hair", "short black hair"], beard: ["light stubble", "a trimmed beard"]),
+        MaleLook(label: "American", names: ["Jake", "Ryan", "Tyler", "Mason", "Ethan"],
+                 hair: ["short brown hair", "short sandy blond hair", "dark hair in a modern cut"],
+                 beard: ["clean-shaven", "light stubble"]),
+        MaleLook(label: "Brazilian", names: ["Rafael", "Thiago", "Gustavo", "Bruno"],
+                 hair: ["short curly brown hair", "dark wavy hair"], beard: ["light stubble", "a trimmed beard"]),
+        MaleLook(label: "Japanese", names: ["Haruto", "Ren", "Sota", "Kaito"],
+                 hair: ["short black hair with textured bangs", "medium-length black hair"], beard: ["clean-shaven"]),
+        MaleLook(label: "Korean", names: ["Min-jun", "Ji-hoon", "Seo-jun", "Hyun-woo"],
+                 hair: ["soft black hair with a middle part", "short dark brown hair"], beard: ["clean-shaven"]),
+        MaleLook(label: "Chinese", names: ["Wei", "Hao", "Jun", "Liang"],
+                 hair: ["short black hair", "neat black hair swept to the side"], beard: ["clean-shaven"]),
+        MaleLook(label: "Indian", names: ["Arjun", "Rohan", "Vikram", "Aditya"],
+                 hair: ["thick black hair", "short wavy black hair"], beard: ["a well-groomed beard", "light stubble"]),
+        MaleLook(label: "African", names: ["Kofi", "Jabari", "Chidi", "Malik"],
+                 hair: ["a short fade", "short twists", "a clean buzz cut"], beard: ["a sharp trimmed beard", "clean-shaven"]),
+        MaleLook(label: "mixed", names: ["Adam", "Zane", "Elias", "Noah"],
+                 hair: ["curly dark hair", "short wavy brown hair"], beard: ["light stubble", "a short beard"])
+    ]
+
+    static let maleVibes: [(vibe: String, outfits: String, place: String, texting: String)] = [
+        ("gym guy", "fitted t-shirts, tank tops, joggers", "a modern gym and his bright apartment", "confident, motivating, a bit cocky"),
+        ("businessman", "tailored suits, crisp shirts, a luxury watch", "a glass office and a penthouse with city views", "smooth, calm, charming"),
+        ("gamer", "hoodies, joggers, headphones", "a room with RGB lights and a gaming setup", "lowercase, funny, teasing"),
+        ("musician", "leather jackets, band tees, rings", "a small studio full of guitars", "laid-back, romantic, playful"),
+        ("doctor", "scrubs at work, smart casual at home", "a hospital and a tidy modern apartment", "caring, witty, a little flirty"),
+        ("traveller", "linen shirts, shorts, sunglasses", "beaches, cafés and hotel rooms around the world", "adventurous, warm, curious"),
+        ("college student", "jeans, sneakers, varsity jackets", "a campus café and a messy dorm room", "casual, funny, chatty"),
+        ("model", "designer streetwear, open shirts", "photo studios and rooftop bars", "confident, flirty, a little arrogant")
+    ]
+
+    static let maleBodies: [String] = ["tall athletic build", "lean muscular build", "broad-shouldered fit build",
+                                       "toned swimmer's build", "strong muscular build"]
+    static let maleFaces: [String] = ["a sharp jawline and high cheekbones", "a strong jaw and a warm smile",
+                                      "chiselled features and a confident smile", "handsome symmetrical features"]
+    static let maleDetails: [String] = ["a small scar on his eyebrow", "a silver chain he always wears", "a tattoo on his forearm",
+                                        "a dimple when he smiles", "a classic watch on his wrist"]
+
+    static func maleGreetings(for vibe: String) -> [String] {
+        switch vibe {
+        case "gym guy": return ["hey 💪 just finished training, what are you up to?", "yo, skipped the gym today or nah? 😏"]
+        case "businessman": return ["hey you. finally done with meetings… talk to me", "good evening 😊 how was your day?"]
+        case "gamer": return ["heyy, wanna be my player 2? 🎮", "just won a ranked match, celebrate with me 😏"]
+        default: return ["hey you 😊 what are you up to?", "hey, I was just thinking about you 👀", "finally, someone fun to talk to 😏"]
+        }
+    }
+
+    /// A fresh random man (or one for a given background / name). Always 20–30.
+    static func randomMan(background fixed: PersonaBackground? = nil, name: String? = nil) -> ChatPersona {
+        let bg = fixed ?? backgrounds.randomElement()!
+        let look: MaleLook = maleLooks.first { $0.label == bg.label } ?? maleLooks.randomElement()!
+        let v = maleVibes.randomElement()!
+        let age = Int.random(in: minimumAge...maximumAge)
+        let manName = name ?? look.names.randomElement()!
+        let label: String = bg.label == "Latina" ? "Latino" : bg.label
+        let appearance = "\(age)-year-old very handsome \(label) man, \(look.hair.randomElement()!), \(look.beard.randomElement()!), \(bg.eyes.randomElement()!), \(maleFaces.randomElement()!), \(bg.skin.randomElement()!), \(maleBodies.randomElement()!), \(maleDetails.randomElement()!), attractive and masculine"
+        var personality = "You are \(manName), a \(age)-year-old \(label) \(v.vibe). You are fun, flirty and confident, you love teasing and playful banter, and you text like a real guy: \(v.texting), short messages, emojis sometimes. You usually wear \(v.outfits). You spend a lot of time in \(v.place)."
+        if let lang = bg.language {
+            personality += " If the user writes Arabic, you text in \(lang); otherwise in the user's language."
+        }
+        return ChatPersona(background: label, vibe: v.vibe, age: age, appearance: appearance, personality: personality,
+                           greeting: maleGreetings(for: v.vibe).randomElement()!,
+                           photoStyle: "realistic iPhone photo, natural skin texture, soft natural light, slight film grain",
+                           seed: Int(UInt32.random(in: 0...999_999_999)), suggestedName: manName, gender: "male")
+    }
+
+    /// "Generate random character": every field of a new character (girl or man), 2:3 Fast.
+    static func randomCharacter(male: Bool, keeping base: ChatCharacter) -> ChatCharacter {
+        let p: ChatPersona = male ? randomMan() : random()
+        var c = base
+        c.name = p.suggestedName
+        c.age = max(ChatCharacter.minimumAge, p.age)
+        c.appearance = p.appearance
+        c.personality = p.personality
+        c.greeting = p.greeting
+        c.photoStyle = p.photoStyle
+        c.aspectRatio = SizeTable.defaultID
+        c.useFixedSeed = true
+        c.fixedSeed = p.seed
+        c.gender = male ? "male" : "female"
+        return c
+    }
 }

@@ -700,3 +700,30 @@ leave it out of your repository if you like.
 - When your recent messages don't say (e.g. just "let me see"), her last reply fills in
   ("I'm still in my black bra" → bra; "my chest" → chest, front view). Your words always win.
 - Settings › About › Test chat prompt takes 1–3 messages in a row (yours and hers).
+
+### Assistant chat, random characters, men (update)
+
+- **Assistant (default chat):** "New chat" opens a normal AI assistant (sparkle avatar, no
+  roleplay). The header picker lists Assistant, Mia (random), your characters, then Create
+  character; "New chat" inside a character's chat starts a new chat with that character.
+- **Separate models:** Settings › Chat › Assistant model (automatic = the official
+  Qwen3.5-4B-MLX-4bit when installed) and Character model. Switching chats loads the right
+  one through the memory manager (one model at a time).
+- **Fast / Smart / Think** (Assistant only): Think turns on the model's thinking, shown
+  folded as "Thought for 12s"; thinking stops at ~1,500 tokens and it answers. Smart answers
+  up to 1,024 tokens, Think up to 2,048 after thinking. Temperature 0.6, top-p 0.9,
+  repetition 1.05, about 8k tokens of chat.
+- **Instructions and Memory:** Settings › Chat › Assistant instructions (with {date}) and
+  Memory (facts you share, updated every 6 messages, editable).
+- **Rich answers:** headings, bold/italic, lists, tables (scroll sideways), code blocks with
+  a language label and Copy, links, Arabic right-to-left. Two follow-up suggestions appear
+  under the last answer.
+- **Pictures:** "create an image of…", "draw…", "make a picture of…" or the Photo chip. The
+  Assistant writes the prompt itself and uses Imagine's model and settings.
+- **Generate random character** (Create character): Girl | Man, fills every field like Mia
+  (2:3 Fast, fixed seed), then makes the avatar with a progress ring. The avatar Generate
+  button uses your own appearance and photo style (it fills the appearance first if it's
+  empty), makes a new avatar each time and keeps the last 4 to pick from.
+- **Men:** characters have a Gender (Woman / Man). Pictures of men use "man, male", male
+  clothes (boxers, trunks, suit…), shirtless instead of topless, chest/abs/arms focus, and
+  the same outfit / pose rules.

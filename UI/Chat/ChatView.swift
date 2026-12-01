@@ -67,10 +67,16 @@ struct ChatHeader: View {
 
     /// Every character the same way (avatar + name, the selected one checked), then actions.
     private var items: [ThemedMenuItem] {
-        var list: [ThemedMenuItem] = characters.characters.map { (c: ChatCharacter) -> ThemedMenuItem in
-            ThemedMenuItem(title: c.name, subtitle: "\(c.age)", selected: c.id == characters.selectedID,
-                           leading: AnyView(ChatAvatar(character: c, size: 26)),
-                           action: { chat.selectCharacter(c.id) })
+        // Assistant first, then Mia (random), then saved characters.
+        let ordered: [ChatCharacter] = characters.characters.sorted { (a: ChatCharacter, b: ChatCharacter) -> Bool in
+            func rank(_ c: ChatCharacter) -> Int { c.isAssistantChat ? 0 : (c.makesRandomPersonas ? 1 : 2) }
+            return rank(a) < rank(b)
+        }
+        var list: [ThemedMenuItem] = ordered.map { (c: ChatCharacter) -> ThemedMenuItem in
+            let subtitle: String = c.isAssistantChat ? "Smart AI assistant" : (c.makesRandomPersonas ? "A random girl every chat" : "\(c.age)")
+            return ThemedMenuItem(title: c.name, subtitle: subtitle, selected: c.id == characters.selectedID,
+                                  leading: AnyView(ChatAvatar(character: c, size: 26)),
+                                  action: { chat.selectCharacter(c.id) })
         }
         list.append(ThemedMenuItem.divider())
         list.append(ThemedMenuItem(title: "Create character", systemImage: "person.badge.plus", action: onCreate))
@@ -79,7 +85,7 @@ struct ChatHeader: View {
                                        systemImage: "person.crop.circle.badge.plus",
                                        action: { chat.savePersonaAsCharacter(conversationID: id) }))
         }
-        if let c = characters.selected {
+        if let c = characters.selected, !c.isAssistantChat {
             list.append(ThemedMenuItem(title: "Edit \(c.name)", systemImage: "pencil", action: { onEdit(c) }))
         }
         return list
@@ -118,7 +124,7 @@ struct ChatCharacterLabel: View {
     private var statusText: String {
         if !chat.status.isEmpty { return chat.status }
         if chat.isReplying { return "typing…" }
-        guard let m = chatModels.activeModel else { return "No chat model" }
+        guard let m = chat.currentChatModel else { return "No chat model" }
         return engine.loadedRepo == m.repo ? "Online · \(m.name)" : m.name
     }
 
@@ -152,7 +158,12 @@ struct ChatAvatar: View {
 
     var body: some View {
         ZStack {
-            if let url = character?.avatarURL, let image = UIImage(contentsOfFile: url.path) {
+            if character?.isAssistantChat == true {
+                Circle().fill(Theme.accentGradient)
+                Image(systemName: "sparkles")
+                    .font(.system(size: size * 0.45, weight: .semibold))
+                    .foregroundStyle(Color.white)
+            } else if let url = character?.avatarURL, let image = UIImage(contentsOfFile: url.path) {
                 Image(uiImage: image).resizable().scaledToFill()
             } else {
                 Circle().fill(Theme.accentGradient).opacity(0.8)

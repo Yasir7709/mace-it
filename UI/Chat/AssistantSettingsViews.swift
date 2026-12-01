@@ -1,0 +1,116 @@
+import SwiftUI
+
+/// Settings › Chat: "Assistant model" and "Character model".
+struct ChatModelPickers: View {
+    @ObservedObject private var chatModels: ChatModelStore = ChatModelStore.shared
+
+    private var assistantItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Automatic", subtitle: "Qwen3.5 4B when installed",
+                                                      selected: chatModels.assistantRepo == nil,
+                                                      action: { chatModels.assistantRepo = nil })]
+        for m in chatModels.installed {
+            items.append(ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
+                                        selected: chatModels.assistantRepo == m.repo,
+                                        action: { chatModels.assistantRepo = m.repo }))
+        }
+        return items
+    }
+
+    private var characterItems: [ThemedMenuItem] {
+        chatModels.installed.map { (m: InstalledChatModel) -> ThemedMenuItem in
+            ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
+                           selected: chatModels.activeModel?.repo == m.repo,
+                           action: { chatModels.selectedRepo = m.repo })
+        }
+    }
+
+    var body: some View {
+        CompactRow(title: "Assistant model", topic: nil) {
+            ThemedMenu(items: assistantItems, title: "Assistant model") {
+                ThemedMenuLabel(text: chatModels.assistantModel?.name ?? "None")
+            }
+        }
+        CompactRow(title: "Character model", topic: nil) {
+            ThemedMenu(items: characterItems, title: "Character model") {
+                ThemedMenuLabel(text: chatModels.activeModel?.name ?? "None")
+            }
+        }
+    }
+}
+
+/// "Assistant instructions" / "Memory": 2-line preview + an editor sheet.
+struct AssistantTextRow: View {
+    enum Kind { case instructions, memory }
+    let kind: Kind
+    @ObservedObject private var settings: AssistantSettings = AssistantSettings.shared
+    @State private var editing = false
+
+    private var title: String { kind == .instructions ? "Assistant instructions" : "Memory" }
+    private var text: String { kind == .instructions ? settings.instructions : settings.memory }
+    private var placeholder: String {
+        kind == .instructions ? "Default instructions" : "Nothing yet · facts you share in Assistant chats appear here"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            CompactRow(title: title, topic: nil) {
+                Button("Edit") { editing = true }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .padding(.horizontal, 12)
+                    .frame(height: 28)
+                    .background(Capsule().fill(Color.white.opacity(0.08)))
+                    .buttonStyle(.plain)
+            }
+            NegativePreviewText(text: text, placeholder: placeholder)
+                .onTapGesture { editing = true }
+                .padding(.bottom, 10)
+        }
+        .sheet(isPresented: $editing) {
+            AssistantTextEditor(kind: kind)
+                .settingsSheetStyle()
+                .presentationDetents([.large])
+        }
+    }
+}
+
+struct AssistantTextEditor: View {
+    let kind: AssistantTextRow.Kind
+    @ObservedObject private var settings: AssistantSettings = AssistantSettings.shared
+    @Environment(\.dismiss) private var dismiss
+
+    private var binding: Binding<String> {
+        kind == .instructions
+            ? Binding(get: { settings.instructions }, set: { (v: String) in settings.instructions = v })
+            : Binding(get: { settings.memory }, set: { (v: String) in settings.memory = v })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            SheetHeader(title: kind == .instructions ? "Assistant instructions" : "Memory") { dismiss() }
+            Text(kind == .instructions
+                 ? "The Assistant's system prompt. {date} becomes today's date. Characters don't use it."
+                 : "Short facts the Assistant remembers about you (name, preferences). Added to its instructions; updated every few messages.")
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.horizontal, 16)
+            TextEditor(text: binding)
+                .font(.system(size: 15))
+                .scrollContentBackground(.hidden)
+                .padding(10)
+                .modifier(SettingsCardChrome())
+                .padding(.horizontal, 16)
+            HStack(spacing: 8) {
+                if kind == .instructions {
+                    NegativeChip(title: "Default") { settings.resetInstructions() }
+                } else {
+                    NegativeChip(title: "Clear") { settings.memory = "" }
+                }
+            }
+            .padding(.horizontal, 16)
+            ThemedPillButton(title: "Done", style: .gradient) { dismiss() }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+        }
+    }
+}

@@ -212,8 +212,50 @@ struct ChatAttachMenu: View {
     }
 }
 
-/// "Fast" (short replies) / "Detailed" (longer replies) in a themed menu.
+/// Characters: "Fast" / "Detailed". Assistant chats: "Fast" / "Smart" / "Think".
 struct ChatModePill: View {
+    @EnvironmentObject private var characters: CharacterStore
+
+    var body: some View {
+        if characters.currentCharacter?.isAssistantChat == true {
+            AssistantModePill()
+        } else {
+            CharacterModePill()
+        }
+    }
+}
+
+/// Fast (short, no thinking) · Smart (full answers) · Think (thinking on).
+struct AssistantModePill: View {
+    @ObservedObject private var settings: AssistantSettings = AssistantSettings.shared
+
+    private var items: [ThemedMenuItem] {
+        AssistantMode.allCases.map { (m: AssistantMode) -> ThemedMenuItem in
+            ThemedMenuItem(title: m.title, subtitle: m.subtitle, systemImage: m.icon,
+                           selected: m == settings.mode, action: { settings.mode = m })
+        }
+    }
+
+    var body: some View {
+        ThemedMenu(items: items, title: "Mode", width: 240) {
+            HStack(spacing: 4) {
+                Image(systemName: settings.mode.icon)
+                    .font(.system(size: 11, weight: .semibold))
+                Text(settings.mode.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
+        }
+        .accessibilityLabel("Mode: \(settings.mode.title)")
+    }
+}
+
+struct CharacterModePill: View {
     @EnvironmentObject private var chat: ChatController
 
     private var items: [ThemedMenuItem] {
