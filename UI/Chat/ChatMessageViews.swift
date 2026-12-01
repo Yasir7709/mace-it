@@ -209,13 +209,14 @@ struct ChatActionIconLabel: View {
 // MARK: - Imagine card
 
 /// The picture under a reply: progress (with a stop button) while it's made, then the
-/// image. Tap opens the viewer; long-press: Save, Share, Regenerate picture, Upscale, Delete.
+/// image. Tap opens the viewer; long-press: Save, Share, Info, Regenerate picture, Upscale, Delete.
 struct ChatImagineCard: View {
     let entry: ChatEntry
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var gallery: GalleryStore
     @EnvironmentObject private var generator: GenerationController
     @EnvironmentObject private var chat: ChatController
+    @State private var showInfo = false
 
     private var galleryItem: GalleryItem? {
         guard let f = entry.imageFile else { return nil }
@@ -247,8 +248,15 @@ struct ChatImagineCard: View {
             }
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .onTapGesture { open() }
-            .contextMenu { ChatPictureMenu(entry: entry, item: galleryItem) }
+            .contextMenu { ChatPictureMenu(entry: entry, item: galleryItem, onInfo: { showInfo = true }) }
             .tint(Color.primary)
+            .sheet(isPresented: $showInfo) {
+                if let item = galleryItem {
+                    MetadataSheet(item: item)
+                        .environmentObject(app)
+                        .appSheetStyle(detents: [.medium, .large])
+                }
+            }
     }
 
     @ViewBuilder
@@ -300,6 +308,7 @@ struct ChatPictureStopButton: View {
 struct ChatPictureMenu: View {
     let entry: ChatEntry
     let item: GalleryItem?
+    let onInfo: () -> Void
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var chat: ChatController
     @EnvironmentObject private var characters: CharacterStore
@@ -317,6 +326,7 @@ struct ChatPictureMenu: View {
                 PhotoSaver.save(fileURL: item.imageURL) { (_: Bool, message: String) in app.showToast(message) }
             } label: { Label("Save", systemImage: "square.and.arrow.down") }
             ShareLink(item: item.imageURL) { Label("Share", systemImage: "square.and.arrow.up") }
+            Button(action: onInfo) { Label("Info", systemImage: "info.circle") }
         }
         if entry.scenePrompt != nil {
             Button { chat.regeneratePicture(entry) } label: { Label("Regenerate picture", systemImage: "arrow.clockwise") }

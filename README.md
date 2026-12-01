@@ -513,8 +513,22 @@ like "image prompt:" are removed). Step 2 — only when a picture is allowed, a 
 call writes one Stable Diffusion prompt for the photo being sent; it is never shown. A picture
 is allowed when your message asks for one, the 📷 Photo chip is on, or right after a picture
 you ask for a follow-up ("turn around", "closer", "another one", "from the side"…).
-Final prompt = `(Appearance:1.2)` + scene + "face visible" (unless the scene is from behind /
-lower body) + the character's **Photo style** (or the global **Positive prompt**).
+Final prompt = `(Appearance:1.2)` + nudity words (if asked) + outfit + scene without clothing +
+"face visible" (unless the scene is from behind / lower body) + the character's **Photo style**
+(or the global **Positive prompt**).
+
+**One shared prompt builder (every model, every path).** Imagine, Remix, Edit, Extend, chat
+pictures, Regenerate picture and avatars all use the same builder, whatever chat or image model
+is selected (SD 1.5, SDXL, Core ML, MLX, Pony / Illustrious / NoobAI, any LoRA). In chat, the
+**app** works out what she is wearing from what you wrote (English and Arabic: "nude", "naked",
+"take off your bra", "remove your shorts", "no bra", "topless", "show me your tits", "put on a
+red dress", "عارية", "بدون ملابس", "شيلي…"), never from the chat model. Removed clothes are taken
+out of the prompt and never come back until you ask; nudity adds clear words to the prompt and
+clothing words to the negative prompt, and words that would block it are taken out of the
+negative. Safe mode works exactly like in Imagine (on = no nudity). Characters are always adults
+(18+); the anti-minor checks stay. Long-press a chat picture › **Info** shows **Sent to the
+model** (the exact final prompt and negative prompt); **Settings › About › Test chat prompt**
+shows them for any message without making a picture.
 
 **Characters** now also have a **Greeting** (first message of every new chat), a **Photo
 style**, a default **aspect ratio** (9:16) and an optional **image model**. Replies stay in

@@ -565,6 +565,7 @@ struct MetadataSheet: View {
         }
     }
 
+    @ViewBuilder
     private var promptSection: some View {
         Section("Prompt") {
             HStack(alignment: .top, spacing: 8) {
@@ -575,6 +576,9 @@ struct MetadataSheet: View {
             if !m.negativePrompt.isEmpty {
                 LabeledContent("Negative", value: m.negativePrompt)
             }
+        }
+        if m.finalPrompt != nil || m.finalNegativePrompt != nil {
+            FinalPromptSection(positive: m.finalPrompt ?? "", negative: m.finalNegativePrompt ?? "")
         }
     }
 
@@ -684,5 +688,42 @@ struct MetadataSheet: View {
                 }
             }
         }
+    }
+}
+
+/// Info › "Sent to the model": exactly what the image model got (positive + negative),
+/// including hidden words, Safe mode and nudity handling.
+struct FinalPromptSection: View {
+    let positive: String
+    let negative: String
+
+    var body: some View {
+        Section("Sent to the model") {
+            FinalPromptRow(title: "Final prompt", text: positive)
+            FinalPromptRow(title: "Final negative prompt", text: negative.isEmpty ? "None" : negative)
+        }
+    }
+}
+
+struct FinalPromptRow: View {
+    let title: String
+    let text: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer()
+                CopyIconButton(text: text, label: "Copy " + title.lowercased())
+            }
+            Text(text)
+                .font(.system(size: 13))
+                .foregroundStyle(Theme.textPrimary)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .padding(.vertical, 2)
     }
 }

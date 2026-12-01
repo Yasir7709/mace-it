@@ -534,6 +534,8 @@ struct AboutContent: View {
         }
         SettingsNote(text: "Everything runs on this iPhone. No prompts or images ever leave it.",
                      color: Theme.textSecondary)
+        SettingsHairline()
+        ChatPromptTestRow()
     }
 }
 

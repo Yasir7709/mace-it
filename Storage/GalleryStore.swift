@@ -58,6 +58,10 @@ struct ImageMetadata: Codable, Hashable {
     var upscaledFrom: String? = nil
     /// e.g. "Capped at 4096 px".
     var upscaleNote: String? = nil
+    /// Exactly what the image model got (from PromptBuilder): the full positive and
+    /// negative prompt, including hidden words, Safe mode and nudity handling.
+    var finalPrompt: String? = nil
+    var finalNegativePrompt: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

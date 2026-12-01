@@ -219,13 +219,13 @@ final class GenerationController: ObservableObject {
         onWillUseGPU?()
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-        // Automatic prompts get extra wording for the engine only (never shown or saved).
-        var engineText = hiddenSuffix.map { text + ", " + $0 } ?? text
-        // The global positive prompt is always added (chat pictures add their own style instead).
-        let positive = settings.positivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        if tag == nil && !positive.isEmpty && !engineText.lowercased().contains(positive.lowercased()) {
-            engineText += ", " + positive
-        }
+        // PromptBuilder makes what the engine really gets, the same way for every path:
+        // automatic prompts' hidden wording, the global positive prompt (chat pictures add
+        // their own style instead), Safe mode words, nudity handling and the negative prompt.
+        let built: BuiltPrompt = PromptBuilder.engine(prompt: text, hiddenSuffix: hiddenSuffix, settings: settings,
+                                                      addGlobalPositive: tag == nil)
+        let engineText: String = built.positive
+        let engineNegative: String = built.negative
 
         var s = settings
         s.clamp()
@@ -334,7 +334,7 @@ final class GenerationController: ObservableObject {
 
         runTask = Task { [weak self] in
             guard let self = self else { return }
-            await self.run(text: text, engineText: engineText, isExtend: isExtend && kind == .mlx, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
+            await self.run(text: text, engineText: engineText, engineNegative: engineNegative, isExtend: isExtend && kind == .mlx, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
                            descriptor: descriptor, modelName: modelName,
                            modelKey: model?.id.uuidString ?? "preview",
                            loras: loraSelections, gallery: gallery)
@@ -391,7 +391,7 @@ final class GenerationController: ObservableObject {
         return fresh
     }
 
-    private func run(text: String, engineText: String, isExtend: Bool, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
+    private func run(text: String, engineText: String, engineNegative: String, isExtend: Bool, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
                      kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String, modelKey: String,
                      loras: [LoRASelection], gallery: GalleryStore) async {
         let engine = obtainEngine(kind: kind, modelPath: descriptor?.url.path)
@@ -446,8 +446,8 @@ final class GenerationController: ObservableObject {
 
             let request = GenerationRequest(
                 prompt: engineText,
-                // Safe mode adds its terms here only (never shown in the prompt box).
-                negativePrompt: s.safeMode ? SafeMode.negativePrompt(adding: s.negativePrompt) : s.negativePrompt,
+                // Built by PromptBuilder (Safe mode words are added there, never shown in the prompt box).
+                negativePrompt: engineNegative,
                 width: s.width,
                 height: s.height,
                 steps: s.steps,
@@ -605,6 +605,8 @@ final class GenerationController: ObservableObject {
                     fastDecode: (kind == .mlx && s.fastDecode) ? true : nil
                 )
                 metadata.characterName = activeCharacterName
+                metadata.finalPrompt = engineText
+                metadata.finalNegativePrompt = engineNegative
                 loadSeconds = 0 // later images reuse the loaded model
                 do {
                     let saved = try await gallery.add(image: image, metadata: metadata,

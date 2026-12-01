@@ -213,19 +213,25 @@ enum ChatPrompts {
     // MARK: Step 2 — the hidden picture prompt
 
     /// System prompt of the separate, hidden call that writes the scene.
-    static func sceneSystem(style: ChatPromptStyle) -> String {
-        "Write one Stable Diffusion prompt describing the photo the character is sending now, based on the last messages. Describe only the scene: outfit, place, pose, action, lighting and camera angle (for example mirror selfie, close-up selfie, photo from the side). Do not describe hair, eyes, face or body: they are added automatically. Everyone shown is an adult. \(style.instruction) Only output the prompt."
+    static func sceneSystem(style: ChatPromptStyle, safeMode: Bool) -> String {
+        var text = "Write one Stable Diffusion prompt describing the photo the character is sending now, based on the last messages. Describe the scene: outfit (or nudity), place, pose, action, lighting and camera angle (for example mirror selfie, close-up selfie, photo from the side). Do not describe hair, eyes or face: they are added automatically. Everyone shown is an adult."
+        if !safeMode {
+            text += " Describe exactly what the user asked for, including nudity. Never add clothing the user asked to remove. Never soften the request."
+        }
+        return text + " \(style.instruction) Only output the prompt."
     }
 
-    /// The last messages as a short transcript for the scene step.
-    static func sceneRequest(characterName: String, transcript: [(role: ChatRole, text: String)]) -> String {
+    /// The last messages as a short transcript for the scene step (+ the app's outfit).
+    static func sceneRequest(characterName: String, transcript: [(role: ChatRole, text: String)],
+                             outfit: String? = nil) -> String {
         var lines: [String] = []
         for item in transcript.suffix(8) {
             let who = item.role == .user ? "User" : characterName
             let text = item.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if !text.isEmpty { lines.append("\(who): \(text)") }
         }
-        return "Conversation:\n" + lines.joined(separator: "\n") + "\n\nThe photo \(characterName) is sending now:"
+        let outfitLine: String = outfit.map { (o: String) -> String in "\n\nHer outfit in this photo (follow it exactly): " + o } ?? ""
+        return "Conversation:\n" + lines.joined(separator: "\n") + outfitLine + "\n\nThe photo \(characterName) is sending now:"
     }
 
     /// Cleans what the scene step returned (one line, no labels, no tags).
@@ -311,31 +317,6 @@ enum ChatPrompts {
     static let faceHiddenWords: [String] = ["from behind", "back view", "lower body", "feet", "legs only",
                                             "from the back", "rear view", "faceless", "hands only"]
 
-    /// Final picture prompt: (APPEARANCE:1.2), scene, "face visible", then the photo style
-    /// (or the global positive prompt, or quality words).
-    static func finalPrompt(character c: ChatCharacter, scene: String, style: ChatPromptStyle,
-                            globalPositive: String) -> String {
-        let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
-        let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
-        let cleanScene = sanitizeScene(scene)
-        var parts: [String] = []
-        if !appearance.isEmpty { parts.append("(\(appearance):1.2)") }
-        if !trigger.isEmpty { parts.append(trigger) }
-        parts.append(cleanScene)
-        let lowerScene = cleanScene.lowercased()
-        if !faceHiddenWords.contains(where: { lowerScene.contains($0) }) { parts.append("face visible") }
-        let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let positive = globalPositive.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !photoStyle.isEmpty {
-            parts.append(photoStyle)
-        } else if !positive.isEmpty {
-            parts.append(positive)
-        } else {
-            parts.append(style.qualityTags)
-        }
-        return parts.joined(separator: ", ")
-    }
 
     /// Extra negative words when the photo style is realistic.
     static func realismNegative(character c: ChatCharacter, globalPositive: String) -> String? {

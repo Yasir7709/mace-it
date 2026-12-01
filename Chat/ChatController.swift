@@ -376,9 +376,14 @@ final class ChatController: ObservableObject {
             (role: e.role, text: e.text)
         }
         let style = ChatPromptStyle.forModel(pictureModel(for: character))
+        let safe: Bool = settingsStore?.settings.safeMode ?? false
+        // The app's outfit (from what the user wrote), so removed clothes aren't carried over.
+        let outfit: OutfitState = outfitBefore(replyID)
+        let outfitText: String? = PromptBuilder.outfitInstruction(outfit, safeMode: safe)
         let turns: [ChatTurn] = [
-            ChatTurn(role: .system, content: ChatPrompts.sceneSystem(style: style)),
-            ChatTurn(role: .user, content: ChatPrompts.sceneRequest(characterName: character.name, transcript: transcript))
+            ChatTurn(role: .system, content: ChatPrompts.sceneSystem(style: style, safeMode: safe)),
+            ChatTurn(role: .user, content: ChatPrompts.sceneRequest(characterName: character.name, transcript: transcript,
+                                                                    outfit: outfitText))
         ]
         let raw = try await collect(turns: turns, maxTokens: 120, temperature: 0.6, liveID: nil)
         return ChatPrompts.cleanScene(raw)
@@ -656,9 +661,12 @@ final class ChatController: ObservableObject {
         let model: ImportedModel? = pictureModel(for: character)
         let style = ChatPromptStyle.forModel(model)
         let base = settingsStore.settings
-        let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style,
-                                             globalPositive: base.positivePrompt)
+        // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
+        let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene,
+                                                           outfit: outfitBefore(replyID), style: style, settings: base)
+        let prompt = built.positive
         var settings = ChatController.pictureSettings(base: base, character: character, model: model)
+        settings.negativePrompt = built.negative
         if newSeed { settings.seed = -1 }
         let loras = ChatController.pictureLoRAs(models: models, character: character)
         characters.update(replyID) { (e: inout ChatEntry) in
@@ -681,26 +689,61 @@ final class ChatController: ObservableObject {
         }
     }
 
+    /// The outfit for this reply's picture: every earlier message and picture of the chat,
+    /// replayed by the app (so edits, deletes and regenerates always stay right).
+    private func outfitBefore(_ replyID: UUID) -> OutfitState {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        guard let i = entries.firstIndex(where: { $0.id == replyID }) else {
+            return PromptBuilder.outfit(replaying: entries)
+        }
+        return PromptBuilder.outfit(replaying: Array(entries[..<i]))
+    }
+
+    /// Settings › About › Test chat prompt: the final prompts a message would give in the
+    /// current chat, without generating anything.
+    func previewPicturePrompt(userText: String, scene: String) -> ChatPromptPreview {
+        guard let settingsStore = settingsStore else {
+            return ChatPromptPreview(positive: "", negative: "", outfit: "", sceneNote: "", note: "Not ready yet.")
+        }
+        let conversationID: UUID? = characters.currentConversationID
+        let entries: [ChatEntry] = conversationID.map { (id: UUID) -> [ChatEntry] in characters.entries(conversation: id) } ?? []
+        let effective: ChatCharacter? = conversationID.flatMap { (id: UUID) -> ChatCharacter? in characters.effectiveCharacter(conversation: id) }
+        guard let character = effective ?? characters.selected else {
+            return ChatPromptPreview(positive: "", negative: "", outfit: "", sceneNote: "", note: "Pick a character in Chat first.")
+        }
+        if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(userText)
+            || ChatPrompts.mentionsMinor(scene) || ChatPrompts.mentionsMinor(character.appearance) {
+            return ChatPromptPreview(positive: "", negative: "", outfit: "", sceneNote: "",
+                                     note: "No picture: images of anyone under 18 are never made.")
+        }
+        let base: GenerationSettings = settingsStore.settings
+        let outfit: OutfitState = PromptBuilder.apply(message: userText, to: PromptBuilder.outfit(replaying: entries))
+        let style = ChatPromptStyle.forModel(pictureModel(for: character))
+        let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: outfit,
+                                                           style: style, settings: base)
+        var s = base
+        s.negativePrompt = built.negative
+        let final: BuiltPrompt = PromptBuilder.engine(prompt: built.positive, hiddenSuffix: nil, settings: s,
+                                                      addGlobalPositive: false)
+        let sceneNote: String = PromptBuilder.outfitInstruction(outfit, safeMode: base.safeMode) ?? "None"
+        let note: String = "\(character.name) · Safe mode \(base.safeMode ? "on" : "off") · \(entries.count) messages in this chat"
+        return ChatPromptPreview(positive: final.positive, negative: final.negative,
+                                 outfit: (built.outfit ?? outfit).summary, sceneNote: sceneNote, note: note)
+    }
+
     /// The character's preferred image model, or the one selected in Imagine.
     func pictureModel(for character: ChatCharacter) -> ImportedModel? {
         if let id = character.preferredModelID, let m = models?.models.first(where: { $0.id == id }) { return m }
         return models?.selectedModel
     }
 
-    /// Imagine's quality settings, one image, the character's fixed seed and aspect ratio,
-    /// the global negative + safety words (+ anti-cartoon words for realistic styles).
+    /// Imagine's quality settings (and Safe mode), one image, the character's fixed seed and
+    /// aspect ratio. The negative prompt comes from PromptBuilder.chatPicture.
     static func pictureSettings(base: GenerationSettings, character: ChatCharacter,
                                 model: ImportedModel?) -> GenerationSettings {
         var s = base
         s.batchSize = 1
         s.seed = character.useFixedSeed ? max(0, character.fixedSeed) : -1
-        var negatives: [String] = []
-        if !s.negativePrompt.isEmpty { negatives.append(s.negativePrompt) }
-        if let extra = ChatPrompts.realismNegative(character: character, globalPositive: base.positivePrompt) {
-            negatives.append(extra)
-        }
-        negatives.append(ChatPrompts.safetyNegative)
-        s.negativePrompt = negatives.joined(separator: ", ")
         if model?.lockedSize == nil {
             let size = character.aspect.size
             let adapted = SizePresets.adapt(width: size.width, height: size.height, sdxl: model?.isSDXL == true)
@@ -736,9 +779,11 @@ final class ChatController: ObservableObject {
         let scene = style.isTags
             ? "solo, portrait, upper body, looking at viewer, smile, simple background, soft lighting"
             : "head and shoulders portrait photo, looking at the camera, friendly smile, soft window light, simple background"
-        let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style,
-                                             globalPositive: settingsStore.settings.positivePrompt)
+        let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: OutfitState(),
+                                                           style: style, settings: settingsStore.settings)
+        let prompt = built.positive
         var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character, model: model)
+        settings.negativePrompt = built.negative
         settings.width = 512
         settings.height = 512
         if model?.isSDXL == true {
