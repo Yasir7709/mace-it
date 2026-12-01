@@ -125,6 +125,30 @@ final class ChatController: ObservableObject {
         engine.unload()
         _ = await generator?.freeImageModelForChat()
         try await engine.load(model)
+        if !chatModels.verified.contains(model.repo) {
+            try await selfTest(model)
+        }
+    }
+
+    /// First load of a chat model: greedy "The capital of France is" must say "Paris".
+    /// If not, the model is not used (marked unsupported) and the previous one is chosen.
+    private func selfTest(_ model: InstalledChatModel) async throws {
+        status = "Checking \(model.name)…"
+        let turns: [ChatTurn] = [ChatTurn(role: .user, content: ChatSelfTest.prompt)]
+        var output = ""
+        for try await piece in engine.replyStream(turns: turns, maxTokens: 16, temperature: 0, reuseCache: false) {
+            output += piece
+            if Task.isCancelled { throw CancellationError() }
+        }
+        if ChatSelfTest.passed(output) {
+            chatModels.markVerified(model.repo)
+            return
+        }
+        engine.unload()
+        chatModels.markUnsupported(model.repo)
+        PopupCenter.shared.notice("This model type isn't supported yet",
+                                  message: "\(model.name) gave unreadable output in a quick test, so it won't be used. Your previous chat model is selected again.")
+        throw ChatEngineError.unsupported(model.name)
     }
 
     // MARK: Sending
@@ -188,6 +212,15 @@ final class ChatController: ObservableObject {
         if isReplying { replyTask?.cancel() }
         cancelEdit()
         characters.startNewChat()
+    }
+
+    /// Deletes a chat for good (its pictures stay in the Gallery).
+    func deleteConversation(_ id: UUID) {
+        let messages: [ChatEntry] = characters.entries(conversation: id)
+        if let w = writingID, messages.contains(where: { $0.id == w }) { replyTask?.cancel() }
+        if let e = editingEntry, messages.contains(where: { $0.id == e.id }) { cancelEdit() }
+        for e in messages where e.imageStatus == .queued { generator?.cancelTagged(e.tag) }
+        characters.deleteConversation(id)
     }
 
     /// Opens a chat from the history drawer.
@@ -264,10 +297,12 @@ final class ChatController: ObservableObject {
             }
         } catch is CancellationError {
             // Stopped: keep what was written.
+        } catch ChatEngineError.garbage {
+            characters.update(replyID) { (e: inout ChatEntry) in e.text = GarbageDetector.message }
         } catch {
             let message = error.localizedDescription
             characters.update(replyID) { (e: inout ChatEntry) in
-                if e.text.isEmpty { e.text = "⚠️ \(message)" }
+                if e.text.isEmpty || e.text.count < 2 { e.text = "⚠️ \(message)" }
             }
         }
     }
@@ -322,19 +357,27 @@ final class ChatController: ObservableObject {
     private func collect(turns: [ChatTurn], maxTokens: Int, temperature: Float?, liveID: UUID?) async throws -> String {
         var raw = ""
         var loopGuard = RepetitionGuard(limit: ChatSettingsStore.shared.settings.repeatStopLimit)
+        var pieces = 0
         for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature) {
             raw += piece
+            pieces += 1
+            // Unreadable output in the first ~40 tokens: stop and never show it.
+            if liveID != nil && pieces <= 40 && pieces % 8 == 0 && GarbageDetector.isGarbage(raw) {
+                throw ChatEngineError.garbage
+            }
             if loopGuard.add(piece, total: raw) {
                 raw = RepetitionGuard.trimmed(raw, lastPiece: piece)
                 break
             }
-            if let id = liveID {
+            // The first few pieces stay hidden (typing dots) until the garbage check has run once.
+            if let id = liveID, pieces >= 8 {
                 let shown = ChatPrompts.visibleText(raw)
                 let safe = ChatPrompts.looksLikePromptText(shown) ? "" : shown
                 characters.update(id, persist: false) { (e: inout ChatEntry) in e.text = safe }
             }
             if Task.isCancelled { break }
         }
+        if liveID != nil && pieces <= 40 && GarbageDetector.isGarbage(raw) { throw ChatEngineError.garbage }
         return raw
     }
 

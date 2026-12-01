@@ -40,7 +40,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     }
 
     static func blank() -> ChatCharacter {
-        ChatCharacter(id: UUID(), name: "", age: 25, avatarFile: nil, personality: "", appearance: "",
+        ChatCharacter(id: UUID(), name: "", age: 21, avatarFile: nil, personality: "", appearance: "",
                       useFixedSeed: true, fixedSeed: Int(UInt32.random(in: 0...999_999)), loraID: nil,
                       loraWeight: 0.8, triggerWords: "", createdAt: Date())
     }
@@ -310,8 +310,16 @@ final class CharacterStore: ObservableObject {
         conversations.removeAll { $0.id == id }
         try? FileManager.default.removeItem(at: CharacterStore.conversationURL(id))
         if currentConversationID == id {
-            currentConversationID = selectedID.flatMap { latestConversation(for: $0)?.id }
+            // Open the character's next most recent chat, or a new empty one.
+            if let next = latestConversation(for: conv.characterID) {
+                currentConversationID = next.id
+            } else {
+                let fresh = ChatConversation.empty(for: conv.characterID)
+                conversations.append(fresh)
+                currentConversationID = fresh.id
+            }
         }
+        saveCharacters()
     }
 
     private func dropEmptyConversations(except keep: UUID? = nil) {

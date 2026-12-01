@@ -175,7 +175,8 @@ final class DownloadManager: ObservableObject {
     func cancel(_ id: String) {
         tasks[id]?.cancel()
         tasks[id] = nil
-        if let job = jobs[id] { try? FileManager.default.removeItem(at: job.destinationURL.appendingPathComponent(".partial-marker")) }
+        // All partial files go: the job's folder only ever holds this download.
+        if let job = jobs[id] { try? FileManager.default.removeItem(at: job.destinationURL) }
         try? FileManager.default.removeItem(at: resumeURL(id))
         jobs[id] = nil
         progress[id] = nil

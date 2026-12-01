@@ -93,6 +93,7 @@ struct InstalledChatModelCard: View {
             ModelBadgeRow(badges: InstalledChatModelCard.badges(for: model))
             if model.isLarge { ChatSizeWarning() }
             ChatMemoryNote(model: model)
+            ChatUnsupportedNote(repo: model.repo)
             Text(model.repo)
                 .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
@@ -147,7 +148,7 @@ struct ChatDownloadCard: View {
                 trailing
             }
             ModelBadgeRow(badges: badges)
-            if large { ChatSizeWarning() }
+            if large || (store.remoteSizes[repo] ?? 0) > chatModelWarningBytes { ChatSizeWarning() }
             if let p = job {
                 DownloadProgressLine(progress: p)
             } else {
@@ -155,6 +156,7 @@ struct ChatDownloadCard: View {
             }
         }
         .modifier(CardChrome(selected: false))
+        .onAppear { store.fetchSize(repo) }
     }
 
     @ViewBuilder
@@ -186,6 +188,12 @@ struct ChatDownloadStatus: View {
     let state: ChatModelStore.DownloadState?
     let repo: String
     let onDismiss: () -> Void
+    @EnvironmentObject private var store: ChatModelStore
+
+    private var sizeText: String {
+        guard let total = store.remoteSizes[repo] else { return "checking size…" }
+        return "Total \(DownloadProgress.size(total, unitOf: total))"
+    }
 
     var body: some View {
         switch state {
@@ -209,7 +217,7 @@ struct ChatDownloadStatus: View {
                     .foregroundStyle(Theme.textSecondary)
             }
         case nil:
-            Text("Hugging Face: \(repo) · works offline after the download")
+            Text("\(sizeText) · \(repo) · works offline after the download")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
                 .lineLimit(2)
@@ -259,27 +267,17 @@ struct ChatSizeWarning: View {
 }
 
 /// "Needs about 4.0 GB free · 2.1 GB free now" when there isn't enough memory right now.
-struct ChatMemoryNote: View {
-    let model: InstalledChatModel
-
-    private var needed: Double { ChatEngine.memoryNeeded(for: model) }
-    private var available: Double { Double(os_proc_available_memory()) }
-
-    var body: some View {
-        if available > 0 && available < needed {
-            Label("Needs about \(ChatEngine.formatGB(needed)) free · \(ChatEngine.formatGB(available)) free now. Close other apps first.",
-                  systemImage: "memorychip")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-}
 
 /// "Import from Files": a folder or .zip with an MLX chat model.
 struct FilesImportCard: View {
     @EnvironmentObject private var store: ChatModelStore
     @State private var picking = false
+
+    private var importLine: String {
+        if let p = store.importProgressText { return p }
+        if let n = store.importingName { return "Importing \(n)…" }
+        return "Select all the model's files (config.json, tokenizer files, every .safetensors part), or a folder / .zip."
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -291,8 +289,7 @@ struct FilesImportCard: View {
                 Text("Import from Files")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Theme.textPrimary)
-                Text(store.importingName.map { "Copying \($0)…" }
-                     ?? "A folder or .zip with config.json, tokenizer files and .safetensors (split files work too).")
+                Text(importLine)
                     .font(.system(size: 11))
                     .foregroundStyle(Color.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -305,9 +302,76 @@ struct FilesImportCard: View {
             }
         }
         .modifier(CardChrome(selected: false))
-        .fileImporter(isPresented: $picking, allowedContentTypes: [.folder, .zip], allowsMultipleSelection: false) {
+        // Any files (multi-select: .safetensors parts, .json, tokenizer.model, .jinja, .txt), a folder or a .zip.
+        .fileImporter(isPresented: $picking, allowedContentTypes: [.item, .folder, .zip], allowsMultipleSelection: true) {
             (result: Result<[URL], Error>) in
-            if case .success(let urls) = result, let url = urls.first { store.importModel(from: url) }
+            if case .success(let urls) = result, !urls.isEmpty { store.importModel(from: urls) }
+        }
+    }
+}
+
+/// "Needs about 4.4 GB free · 3.2 GB free now" with a "Free up memory" button.
+struct ChatMemoryNote: View {
+    let model: InstalledChatModel
+    @EnvironmentObject private var generator: GenerationController
+    @State private var available: Double = Double(os_proc_available_memory())
+    @State private var freeing = false
+
+    private var needed: Double { ChatEngine.memoryNeeded(for: model) }
+
+    var body: some View {
+        if available > 0 && available < needed {
+            HStack(alignment: .center, spacing: 8) {
+                Label("Needs about \(ChatEngine.formatGB(needed)) free · \(ChatEngine.formatGB(available)) free now.",
+                      systemImage: "memorychip")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                if freeing {
+                    ProgressView().tint(Theme.accent)
+                } else {
+                    SmallPillButton(title: "Free up memory", systemImage: "arrow.down.right.and.arrow.up.left",
+                                    filled: false) { freeUp() }
+                }
+            }
+        }
+    }
+
+    /// Unloads every model (image + chat) and clears caches, then measures again.
+    private func freeUp() {
+        freeing = true
+        Task {
+            if ChatController.shared.isReplying { ChatController.shared.stop() }
+            ChatEngine.shared.unload()
+            _ = await generator.freeImageModelForChat()
+            ThumbnailCache.shared.clear()
+            URLCache.shared.removeAllCachedResponses()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            available = Double(os_proc_available_memory())
+            freeing = false
+            Haptics.light()
+        }
+    }
+}
+
+/// Shown when the model failed the quick test.
+struct ChatUnsupportedNote: View {
+    let repo: String
+    @EnvironmentObject private var store: ChatModelStore
+
+    var body: some View {
+        if store.isUnsupported(repo) {
+            HStack(spacing: 8) {
+                Label("This model type isn't supported yet", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.danger)
+                Spacer(minLength: 4)
+                SmallPillButton(title: "Test again", systemImage: "arrow.clockwise", filled: false) {
+                    store.clearUnsupported(repo)
+                    store.selectedRepo = repo
+                }
+            }
         }
     }
 }

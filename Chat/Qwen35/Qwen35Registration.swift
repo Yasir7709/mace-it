@@ -50,3 +50,29 @@ struct ChatModelTraits {
         return ChatModelTraits(modelType: type, hasVision: vision)
     }
 }
+
+extension Qwen35Support {
+    /// Set from the model folder's safetensors header right before loading
+    /// ("__metadata__": {"format": "mlx"} = already converted by mlx-vlm / mlx-lm).
+    nonisolated(unsafe) static var loadingFormatIsMLX: Bool? = nil
+
+    /// Reads the "format" of the first .safetensors file in the folder.
+    static func readFormatIsMLX(directory: URL) -> Bool? {
+        let files = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        guard let first = files.filter({ $0.hasSuffix(".safetensors") }).sorted().first,
+              let header = SafetensorsInspector.readHeader(url: directory.appendingPathComponent(first)),
+              let meta = header["__metadata__"] as? [String: Any],
+              let format = meta["format"] as? String else { return nil }
+        return format.lowercased() == "mlx"
+    }
+
+    /// True when the weights are already in MLX layout: from the file metadata, or (if
+    /// unknown) from the names — converted files use "language_model.model." / "vision_tower.",
+    /// original Hugging Face files use "model.language_model." / "model.visual.".
+    static func weightsAreMLX(_ weights: [String: MLXArray]) -> Bool {
+        if let known = loadingFormatIsMLX { return known }
+        let hasOriginalNames = weights.keys.contains { $0.hasPrefix("model.language_model") || $0.hasPrefix("model.visual") }
+        let hasConvertedNames = weights.keys.contains { $0.hasPrefix("language_model.model.") || $0.hasPrefix("vision_tower.") }
+        return hasConvertedNames && !hasOriginalNames
+    }
+}

@@ -73,8 +73,13 @@ final class ChatModelStore: ObservableObject {
 
     @Published private(set) var installed: [InstalledChatModel] = []
     @Published private(set) var states: [String: DownloadState] = [:]
+    /// Total download size of a repo (from the Hugging Face file list).
+    @Published var remoteSizes: [String: Int64] = [:]
+    private var sizeRequests: Set<String> = []
     /// Name of the folder / zip being imported from Files (nil = none).
     @Published var importingName: String?
+    /// "Moving 2 of 5 · 1.2 / 3.4 GB" while importing.
+    @Published var importProgressText: String?
     @Published var selectedRepo: String? {
         didSet { UserDefaults.standard.set(selectedRepo, forKey: "chat.selectedRepo") }
     }
@@ -94,8 +99,8 @@ final class ChatModelStore: ObservableObject {
     static func jobID(_ repo: String) -> String { "chat:" + repo }
 
     var activeModel: InstalledChatModel? {
-        if let r = selectedRepo, let m = installed.first(where: { $0.repo == r }) { return m }
-        return installed.first
+        if let r = selectedRepo, let m = installed.first(where: { $0.repo == r }), !isUnsupported(r) { return m }
+        return installed.first { !isUnsupported($0.repo) }
     }
 
     func isInstalled(_ repo: String) -> Bool {
@@ -157,9 +162,20 @@ final class ChatModelStore: ObservableObject {
                 guard let self = self else { return }
                 self.tasks[trimmed] = nil
                 self.states[trimmed] = nil
+                let total: Int64 = files.reduce(0) { $0 + $1.size }
+                self.remoteSizes[trimmed] = total
                 let job = DownloadJob(id: ChatModelStore.jobID(trimmed), kind: "chat", title: trimmed,
                                       destination: ChatModelStore.directory(for: trimmed).path, items: files)
-                DownloadManager.shared.start(job)
+                if total > chatModelWarningBytes {
+                    // Too big for an iPhone: ask first (Cancel is the safe choice).
+                    let gb = String(format: "%.1f", Double(total) / 1e9)
+                    PopupCenter.shared.choice("This model is \(gb) GB",
+                                              message: "This model is \(gb) GB. Models over 5 GB will not run on this iPhone.",
+                                              confirmTitle: "Download anyway", cancelTitle: "Cancel", destructive: true,
+                                              onConfirm: { DownloadManager.shared.start(job) }, onCancel: {})
+                } else {
+                    DownloadManager.shared.start(job)
+                }
                 return
             }
             let result: String? = await ChatModelStore.runDownload(trimmed) { (fraction: Double) in
@@ -229,6 +245,20 @@ final class ChatModelStore: ObservableObject {
         tasks[repo]?.cancel()
         tasks[repo] = nil
         states[repo] = nil
+        // Remove every partial file of a model that isn't installed.
+        if !isInstalled(repo) { try? FileManager.default.removeItem(at: ChatModelStore.directory(for: repo)) }
+    }
+
+    /// Real total size of a repo (shown on the card before downloading).
+    func fetchSize(_ repo: String) {
+        guard remoteSizes[repo] == nil, !sizeRequests.contains(repo) else { return }
+        sizeRequests.insert(repo)
+        Task { [weak self] in
+            let files = await ChatModelStore.listFiles(repo)
+            guard let self = self else { return }
+            self.sizeRequests.remove(repo)
+            if let f = files { self.remoteSizes[repo] = f.reduce(0) { $0 + $1.size } }
+        }
     }
 
     func dismissError(_ repo: String) {
@@ -322,6 +352,8 @@ final class ChatEngine: ObservableObject {
         await Qwen35Support.register()
         let configuration = ModelConfiguration(directory: directory)
         let traits = ChatModelTraits.read(directory: directory)
+        Qwen35Support.loadingFormatIsMLX = Qwen35Support.readFormatIsMLX(directory: directory)
+        defer { Qwen35Support.loadingFormatIsMLX = nil }
         if vision || Qwen35Support.modelTypes.contains(traits.modelType) {
             do {
                 let c = try await VLMModelFactory.shared.loadContainer(hub: ChatModelStore.hub, configuration: configuration)
@@ -364,7 +396,8 @@ final class ChatEngine: ObservableObject {
 
     /// Streams the reply text piece by piece. Breaking out of the loop stops it.
     /// `temperature` nil = the value from Settings › Chat.
-    func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Float? = nil) -> AsyncThrowingStream<String, Error> {
+    func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Float? = nil,
+                     reuseCache: Bool = true) -> AsyncThrowingStream<String, Error> {
         guard let container = container else {
             return AsyncThrowingStream { (c: AsyncThrowingStream<String, Error>.Continuation) in
                 c.finish(throwing: ChatEngineError.notLoaded)
@@ -375,7 +408,7 @@ final class ChatEngine: ObservableObject {
         if let t = temperature { settings.temperature = Double(t) }
         // Reuse the prompt cache for text models (their caches can be trimmed).
         let job = ChatGenerationJob(turns: ready, maxTokens: maxTokens, settings: settings,
-                                    box: promptCache, reuse: !visionLoaded)
+                                    box: promptCache, reuse: reuseCache && !visionLoaded)
         return ChatEngine.stream(container: container, job: job)
     }
 
@@ -523,10 +556,14 @@ final class PromptCacheBox: @unchecked Sendable {
 enum ChatEngineError: LocalizedError {
     case notLoaded
     case lowMemory(String)
+    case unsupported(String)
+    case garbage
     var errorDescription: String? {
         switch self {
         case .notLoaded: return "The chat model isn't loaded."
         case .lowMemory(let message): return message
+        case .unsupported(let name): return "\(name): this model type isn't supported yet (it failed the quick test). Switched back to your previous model."
+        case .garbage: return GarbageDetector.message
         }
     }
 }

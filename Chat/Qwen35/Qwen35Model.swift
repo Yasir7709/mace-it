@@ -1189,6 +1189,12 @@ public class Qwen35: Module, VLMModel {
     }
 
     public func sanitize(weights: [String: MLXArray]) -> [String: MLXArray] {
+        // The pinned mlx-swift-lm 2.30.6 loader never passes the safetensors metadata, so the
+        // "already MLX" check of sanitize(weights:metadata:) must happen here. Converting MLX
+        // weights a second time (+1 on every norm, conv1d axes moved again) gives garbage text.
+        if Qwen35Support.weightsAreMLX(weights) {
+            return weights.filter { !$0.key.contains("mtp.") }
+        }
         var weights = weights.filter { !$0.key.contains("mtp.") }
 
         if config.textConfiguration.tieWordEmbeddings {

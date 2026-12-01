@@ -474,6 +474,21 @@ from Imagine updates the chat card the same way.
 with extra weight `(appearance:1.2)`, the fixed seed is on by default, and words about
 hair, eyes or face are removed from the scene the chat writes.
 
+**Model checks:** the first time a chat model loads, it is asked "The capital of France is"
+(greedy, a few tokens). If the answer doesn't contain "Paris", the model isn't used: its card
+says "This model type isn't supported yet" (with "Test again") and your previous working model
+is selected again. During chat, a reply that starts as unreadable text (many "�", random
+switching between scripts, or code) is stopped and replaced by "The model produced unreadable
+text. Try another model." Before any Hugging Face download the real total size is shown;
+over 5 GB you are warned first. Cancelling a download deletes its partial files. The memory
+note on a chat model card has a **Free up memory** button (unloads all models, clears caches).
+
+**Qwen3.5 fix:** mlx-community files are already converted to MLX format. The pinned library
+(2.30.6) doesn't pass the file's "format: mlx" flag to the model, so the ported Qwen3.5 code
+converted the weights a second time (every norm +1, conv weights re-ordered), which produced
+the garbage. It now reads that flag itself and leaves MLX-format weights untouched (same as
+mlx-swift-lm 2.31.3 and Python mlx-vlm).
+
 **How chat pictures are made now (two steps):** step 1 — the chat model writes only the
 reply (its instructions never mention pictures or prompts; anything in `<…>` or `[…]` and lines
 like "image prompt:" are removed). Step 2 — only when a picture is allowed, a separate hidden

@@ -211,12 +211,12 @@ struct ThemedPopupModifier: ViewModifier {
                 if isPresented {
                     Theme.dim
                         .ignoresSafeArea()
-                        .onTapGesture { close(); onCancel?() }
+                        .onTapGesture { onCancel?(); close() }
                         .transition(.opacity)
                     ThemedPopupCard(content: content, text: text, placeholder: placeholder,
-                                    onConfirm: { close(); onConfirm() },
-                                    onSecondary: onSecondary.map { (f: @escaping () -> Void) -> () -> Void in { close(); f() } },
-                                    onCancel: { close(); onCancel?() })
+                                    onConfirm: { onConfirm(); close() },
+                                    onSecondary: onSecondary.map { (f: @escaping () -> Void) -> () -> Void in { f(); close() } },
+                                    onCancel: { onCancel?(); close() })
                         .transition(.scale(scale: 0.9).combined(with: .opacity))
                 }
             }
@@ -224,6 +224,8 @@ struct ThemedPopupModifier: ViewModifier {
         }
     }
 
+    /// Runs after the action, so the action still sees what the popup was about
+    /// (closing first cleared e.g. the chat to delete, and Delete did nothing).
     private func close() {
         isPresented = false
     }

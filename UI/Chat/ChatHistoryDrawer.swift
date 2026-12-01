@@ -40,7 +40,7 @@ struct ChatHistoryDrawer: View {
                        message: "The messages are removed. Pictures stay in the Gallery.",
                        confirmTitle: "Delete") {
             if let c = deleting {
-                withAnimation(appSpring) { characters.deleteConversation(c.id) }
+                withAnimation(appSpring) { chat.deleteConversation(c.id) }
             }
             deleting = nil
         }
