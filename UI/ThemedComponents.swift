@@ -63,6 +63,13 @@ struct ThemedMenu<Label: View>: View {
     var arrowEdge: Edge = .top
     @ViewBuilder let label: () -> Label
     @State private var open = false
+    /// Where the button is on screen (decides up / down and the menu's height).
+    @State private var anchor: CGRect = .zero
+
+    /// Opens downward when there is room, otherwise upward; never taller than the space.
+    private var layout: ThemedMenuLayout {
+        ThemedMenuLayout.make(anchor: anchor, items: items, hasTitle: title != nil, preferred: arrowEdge)
+    }
 
     var body: some View {
         Button {
@@ -72,8 +79,15 @@ struct ThemedMenu<Label: View>: View {
             label()
         }
         .buttonStyle(.plain)
-        .popover(isPresented: $open, arrowEdge: arrowEdge) {
-            ThemedMenuPanel(title: title, items: items, width: width) { open = false }
+        .background {
+            GeometryReader { (g: GeometryProxy) in
+                Color.clear
+                    .onAppear { anchor = g.frame(in: .global) }
+                    .onChange(of: g.frame(in: .global)) { (_: CGRect, f: CGRect) in anchor = f }
+            }
+        }
+        .popover(isPresented: $open, arrowEdge: layout.edge) {
+            ThemedMenuPanel(title: title, items: items, width: width, maxHeight: layout.maxHeight) { open = false }
                 .presentationCompactAdaptation(.popover)
                 .presentationBackground(.ultraThinMaterial)
         }
@@ -84,9 +98,19 @@ struct ThemedMenuPanel: View {
     let title: String?
     let items: [ThemedMenuItem]
     let width: CGFloat
+    var maxHeight: CGFloat = 600
     let dismiss: () -> Void
 
     var body: some View {
+        let height: CGFloat = min(maxHeight, ThemedMenuLayout.contentHeight(items: items, hasTitle: title != nil))
+        ScrollView(.vertical, showsIndicators: height < ThemedMenuLayout.contentHeight(items: items, hasTitle: title != nil)) {
+            rows
+        }
+        .frame(width: width, height: height)
+        .preferredColorScheme(.dark)
+    }
+
+    private var rows: some View {
         VStack(alignment: .leading, spacing: 2) {
             if let t = title {
                 Text(t.uppercased())
@@ -110,8 +134,38 @@ struct ThemedMenuPanel: View {
             }
         }
         .padding(6)
-        .frame(width: width)
-        .preferredColorScheme(.dark)
+    }
+}
+
+/// Size and direction of a ThemedMenu from where its button is on screen.
+struct ThemedMenuLayout {
+    let edge: Edge
+    let maxHeight: CGFloat
+
+    /// Estimated full height of the rows (row 44 + spacing, dividers, title, padding).
+    static func contentHeight(items: [ThemedMenuItem], hasTitle: Bool) -> CGFloat {
+        var h: CGFloat = 12 + (hasTitle ? 24 : 0)
+        for item in items {
+            if item.isDivider { h += 9 } else { h += (item.subtitle == nil ? 46 : 54) }
+        }
+        return h
+    }
+
+    static func make(anchor: CGRect, items: [ThemedMenuItem], hasTitle: Bool, preferred: Edge) -> ThemedMenuLayout {
+        let screen: CGRect = UIScreen.main.bounds
+        let margin: CGFloat = 60
+        let below: CGFloat = max(0, screen.height - anchor.maxY - margin)
+        let above: CGFloat = max(0, anchor.minY - margin)
+        let needed: CGFloat = contentHeight(items: items, hasTitle: hasTitle)
+        let openDown: Bool
+        if preferred == .top {
+            openDown = below >= needed || below >= above
+        } else {
+            openDown = !(above >= needed || above >= below)
+        }
+        let space: CGFloat = openDown ? below : above
+        // arrowEdge .top = the popover hangs below the button; .bottom = it sits above.
+        return ThemedMenuLayout(edge: openDown ? .top : .bottom, maxHeight: max(140, space))
     }
 }
 

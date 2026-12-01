@@ -27,6 +27,8 @@ final class ChatController: ObservableObject {
     @Published var draft: String = ""
     /// "Edit message" mode: sending replaces this message and everything after it.
     @Published private(set) var editingEntry: ChatEntry?
+    /// Small toast for the Chat screen (e.g. auto-filled details, saved character).
+    @Published var notice: ChatNotice?
     /// True while the Chat tab is on screen (the model reloads after pictures then).
     var isVisible = false
 
@@ -37,6 +39,8 @@ final class ChatController: ObservableObject {
     private var bag: Set<AnyCancellable> = []
     private var replyTask: Task<Void, Never>?
     private var handledTags: Set<String> = []
+    /// Pictures stopped while still "taking the pic…".
+    private var skippedPictures: Set<UUID> = []
 
     private var characters: CharacterStore { CharacterStore.shared }
     private var chatModels: ChatModelStore { ChatModelStore.shared }
@@ -155,7 +159,7 @@ final class ChatController: ObservableObject {
 
     func send(_ text: String) {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !isReplying, let character = characters.selected else { return }
+        guard !isReplying, let selectedCharacter = characters.selected else { return }
         guard !trimmed.isEmpty || attachedPhoto != nil else { return }
         if let editing = editingEntry {
             cancelPictures(from: editing.id)
@@ -164,13 +168,25 @@ final class ChatController: ObservableObject {
         }
         let conversationID = characters.ensureCurrentConversation()
         let existing = characters.entries(conversation: conversationID)
+        // A character saved with empty fields gets them filled from its name on the first chat.
+        if existing.isEmpty && !selectedCharacter.makesRandomPersonas && PersonaGenerator.hasEmptyFields(selectedCharacter) {
+            let filled = PersonaGenerator.fill(selectedCharacter)
+            characters.save(filled)
+            notice = ChatNotice(text: "Filled in \(filled.name)'s details — tap to edit", editCharacterID: filled.id)
+        }
+        // Mia chats use this chat's random girl.
+        let character: ChatCharacter = characters.effectiveCharacter(conversation: conversationID) ?? selectedCharacter
         let hasPhoto = attachedPhoto != nil
         // The app decides when a picture is made: the latest message asks for one, the 📷 chip
         // is on, or it's a follow-up ("turn around", "closer"…) right after a picture.
         let lastReply = existing.last(where: { $0.role == .assistant })
         let afterPicture = lastReply?.imageStatus == .done || lastReply?.imageStatus == .queued
         let asked = photoMode || PictureRequest.asks(trimmed) || (afterPicture && PictureRequest.isFollowUp(trimmed))
-        let wantsPicture = !(hasPhoto && !canSeeImages) && asked
+        var wantsPicture = !(hasPhoto && !canSeeImages) && asked
+        // Never for anyone under 18: decided now, so the reply text doesn't promise a picture.
+        let blocked: Bool = wantsPicture && (character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(trimmed)
+                                             || ChatPrompts.mentionsMinor(character.appearance))
+        if blocked { wantsPicture = false }
         photoMode = false
         let now = Date()
         // A new chat starts with the character's greeting.
@@ -190,6 +206,14 @@ final class ChatController: ObservableObject {
         // A moment later than the user message, so the order is always user → reply.
         var reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: now.addingTimeInterval(0.001))
         reply.wantsPicture = wantsPicture
+        if wantsPicture {
+            // The Imagine card appears right away, so there's never a dead gap.
+            reply.imageStatus = .queued
+            reply.imageNote = "taking the pic…"
+        } else if blocked {
+            reply.imageStatus = .refused
+            reply.imageNote = "No picture: images of anyone under 18 are never made."
+        }
         characters.append(reply, to: conversationID)
         startReply(character: character, userText: trimmed, replyID: reply.id, wantsPicture: wantsPicture)
     }
@@ -212,6 +236,23 @@ final class ChatController: ObservableObject {
         if isReplying { replyTask?.cancel() }
         cancelEdit()
         characters.startNewChat()
+    }
+
+    /// "Save as character": asks for a name (a fitting one is suggested), then copies this
+    /// chat's random girl into a normal character that keeps her look in every new chat.
+    func savePersonaAsCharacter(conversationID: UUID) {
+        guard let persona = characters.conversations.first(where: { $0.id == conversationID })?.persona else { return }
+        PopupCenter.shared.prompt("Save as character", message: "She keeps this look and personality in every new chat. Mia keeps making new girls.",
+                                  text: persona.suggestedName, placeholder: "Name", confirmTitle: "Save") { [weak self] (name: String) in
+            guard let self = self, let saved = self.characters.saveAsCharacter(conversationID: conversationID, name: name) else { return }
+            Haptics.success()
+            self.notice = ChatNotice(text: "Saved \(saved.name) as a character", editCharacterID: saved.id)
+        }
+    }
+
+    /// The chat a message belongs to (for "Save as character" on pictures).
+    func conversationID(of entry: ChatEntry) -> UUID? {
+        characters.entry(tag: entry.tag)?.conversationID
     }
 
     /// Deletes a chat for good (its pictures stay in the Gallery).
@@ -265,7 +306,8 @@ final class ChatController: ObservableObject {
             let started = Date()
             let maxTokens: Int = ChatSettingsStore.shared.settings.maxTokens(for: mode)
             let base: [ChatTurn] = history(for: character, before: replyID)
-            var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: replyID)
+            // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
+            var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: wantsPicture ? nil : replyID)
             if ChatController.needsRetry(text, name: character.name) && !Task.isCancelled {
                 // Empty, a prompt instead of a message, or out of character: write it once more.
                 let retryTurns = ChatController.appending("\n\n" + ChatPrompts.plainReplyReminder, toLastUserIn: base)
@@ -276,6 +318,13 @@ final class ChatController: ObservableObject {
                     text = ""
                 }
             }
+            if wantsPicture && ChatPrompts.isRefusal(text) && !Task.isCancelled {
+                // The picture wins: it will be made, so the text must not refuse it.
+                let agree = ChatController.appending("\n\n" + ChatPrompts.agreeInstruction, toLastUserIn: base)
+                let again = try await replyText(turns: agree, maxTokens: maxTokens, liveID: nil)
+                text = (ChatPrompts.isRefusal(again) || ChatController.needsRetry(again, name: character.name))
+                    ? ChatPrompts.agreeFallback : again
+            }
             if text.isEmpty { text = ChatPrompts.fallbackLine(withPicture: wantsPicture) }
             let finalText = text
             let seconds = Date().timeIntervalSince(started)
@@ -284,7 +333,7 @@ final class ChatController: ObservableObject {
                 e.replySeconds = seconds
             }
             if !Task.isCancelled { await updateMemoryIfDue(replyID: replyID) }
-            if wantsPicture && !Task.isCancelled {
+            if wantsPicture && !Task.isCancelled && !skippedPictures.contains(replyID) {
                 status = "Writing the picture…"
                 if let scene = try await writeScene(character: character, replyID: replyID) {
                     requestPicture(replyID: replyID, character: character, scene: scene, userText: userText, newSeed: false)
@@ -383,6 +432,18 @@ final class ChatController: ObservableObject {
 
     /// Always ends the typing state, and never leaves an empty reply bubble.
     private func finishReply(_ replyID: UUID, wantsPicture: Bool) {
+        let tag: String = replyID.uuidString
+        let pictureStarted: Bool = generator.map { (g: GenerationController) -> Bool in
+            g.activeTag == tag || g.isQueued(tag: tag) || g.taggedResults[tag] != nil || g.taggedFailures[tag] != nil
+        } ?? false
+        if !pictureStarted {
+            characters.update(replyID) { (e: inout ChatEntry) in
+                if e.imageStatus == .queued && e.imageNote == "taking the pic…" {
+                    e.imageStatus = .failed
+                    e.imageNote = "The picture was stopped."
+                }
+            }
+        }
         characters.update(replyID) { (e: inout ChatEntry) in
             let trimmed = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
             if trimmed.isEmpty || ChatPrompts.looksLikePromptText(trimmed) {
@@ -477,9 +538,9 @@ final class ChatController: ObservableObject {
         clearTag(entry.tag)
         characters.update(entry.id) { (e: inout ChatEntry) in
             e.text = ""
-            e.imageStatus = nil
+            e.imageStatus = wants ? .queued : nil
             e.imageFile = nil
-            e.imageNote = nil
+            e.imageNote = wants ? "taking the pic…" : nil
             e.imagePrompt = nil
             e.scenePrompt = nil
             e.replySeconds = nil
@@ -524,7 +585,17 @@ final class ChatController: ObservableObject {
 
     /// Stop button on the Imagine card (running or waiting in the queue).
     func stopPicture(_ entry: ChatEntry) {
-        generator?.cancelTagged(entry.tag)
+        guard let g = generator else { return }
+        if g.activeTag == entry.tag || g.isQueued(tag: entry.tag) {
+            g.cancelTagged(entry.tag)
+            return
+        }
+        // Still "taking the pic…" (not queued yet): don't make it.
+        skippedPictures.insert(entry.id)
+        characters.update(entry.id) { (e: inout ChatEntry) in
+            e.imageStatus = .failed
+            e.imageNote = "The picture was stopped."
+        }
     }
 
     func retryPicture(_ entry: ChatEntry) {
@@ -559,7 +630,7 @@ final class ChatController: ObservableObject {
 
     private func characterOwning(_ entryID: UUID) -> ChatCharacter? {
         guard let found = characters.entry(tag: entryID.uuidString) else { return nil }
-        return characters.characters.first { $0.id == found.characterID }
+        return characters.effectiveCharacter(conversation: found.conversationID)
     }
 
     private func clearTag(_ tag: String) {
@@ -695,6 +766,9 @@ final class ChatController: ObservableObject {
                 }
                 continue
             }
+            if let found = characters.entry(tag: tag), let image = UIImage(contentsOfFile: item.imageURL.path) {
+                characters.setPersonaAvatarIfNeeded(conversationID: found.conversationID, image: image)
+            }
             guard let found = characters.entry(tag: tag) else { continue }
             characters.update(found.entry.id) { (e: inout ChatEntry) in
                 e.imageFile = item.imageURL.lastPathComponent
@@ -720,4 +794,11 @@ final class ChatController: ObservableObject {
             }
         }
     }
+}
+
+/// A toast from the chat (with an optional "Edit" that opens a character).
+struct ChatNotice: Equatable, Identifiable {
+    let id = UUID()
+    let text: String
+    var editCharacterID: UUID? = nil
 }

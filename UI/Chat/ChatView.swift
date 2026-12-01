@@ -29,9 +29,9 @@ struct ChatView: View {
                 .padding(.top, 6)
             }
             ChatMessagesList(entries: characters.currentEntries,
-                             character: characters.selected,
+                             character: characters.currentCharacter,
                              conversationID: characters.currentConversationID)
-            ChatComposer(characterName: characters.selected?.name ?? "")
+            ChatComposer(characterName: characters.currentCharacter?.name ?? "")
         }
         .background(Color.black)
         .sheet(item: $editing) { (c: ChatCharacter) in
@@ -41,6 +41,18 @@ struct ChatView: View {
                 .themedSheetStyle(detents: [.large])
         }
         .onAppear { chat.appeared() }
+        .onChange(of: chat.notice) { (_: ChatNotice?, n: ChatNotice?) in showNotice(n) }
+    }
+
+    /// "Filled in Jawahir's details — tap to edit", "Saved Layla as a character".
+    private func showNotice(_ n: ChatNotice?) {
+        guard let n = n else { return }
+        chat.notice = nil
+        if let id = n.editCharacterID, let c = characters.character(id) {
+            app.showToast(n.text, actionTitle: "Edit") { editing = c }
+        } else {
+            app.showToast(n.text)
+        }
     }
 }
 
@@ -62,6 +74,11 @@ struct ChatHeader: View {
         }
         list.append(ThemedMenuItem.divider())
         list.append(ThemedMenuItem(title: "Create character", systemImage: "person.badge.plus", action: onCreate))
+        if let p = characters.currentPersona, let id = characters.currentConversationID {
+            list.append(ThemedMenuItem(title: "Save as character", subtitle: "Keep this \(p.vibe) (\(p.background)) as a character",
+                                       systemImage: "person.crop.circle.badge.plus",
+                                       action: { chat.savePersonaAsCharacter(conversationID: id) }))
+        }
         if let c = characters.selected {
             list.append(ThemedMenuItem(title: "Edit \(c.name)", systemImage: "pencil", action: { onEdit(c) }))
         }
@@ -71,7 +88,7 @@ struct ChatHeader: View {
     var body: some View {
         HStack(spacing: 10) {
             ThemedMenu(items: items, title: "Characters", width: 260) {
-                ChatCharacterLabel(character: characters.selected)
+                ChatCharacterLabel(character: characters.currentCharacter, vibe: characters.currentPersona?.vibe)
             }
             Spacer(minLength: 6)
             Button(action: onNewChat) {
@@ -92,6 +109,8 @@ struct ChatHeader: View {
 
 struct ChatCharacterLabel: View {
     let character: ChatCharacter?
+    /// Mia: this chat's vibe ("gamer girl"), shown as "Mia · gamer girl".
+    var vibe: String? = nil
     @EnvironmentObject private var chat: ChatController
     @EnvironmentObject private var engine: ChatEngine
     @EnvironmentObject private var chatModels: ChatModelStore
@@ -108,7 +127,7 @@ struct ChatCharacterLabel: View {
             ChatAvatar(character: character, size: 38)
             VStack(alignment: .leading, spacing: 1) {
                 HStack(spacing: 4) {
-                    Text(character?.name ?? "Character")
+                    Text(vibe.map { "\(character?.name ?? "Mia") · \($0)" } ?? (character?.name ?? "Character"))
                         .font(.system(size: 16, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
@@ -282,6 +301,8 @@ struct ChatImagineBadge: View {
 struct ChatImageProgress: View {
     let active: Bool
     let queued: Bool
+    /// Shown before the picture starts (e.g. "taking the pic…").
+    var note: String? = nil
     @EnvironmentObject private var generator: GenerationController
     @State private var pulse = false
 
@@ -289,7 +310,7 @@ struct ChatImageProgress: View {
 
     private var text: String {
         if queued { return "Queued" }
-        guard let j = job else { return "Starting…" }
+        guard let j = job else { return note ?? "Starting…" }
         if j.step == 0 { return generator.statusText.isEmpty ? "Starting…" : generator.statusText }
         return "Sampling… \(j.step)/\(j.total)"
     }
@@ -308,6 +329,10 @@ struct ChatImageProgress: View {
                     .lineLimit(1)
                 if let j = job {
                     ProgressView(value: Double(j.step), total: Double(max(1, j.total)))
+                        .tint(Theme.accent)
+                } else {
+                    // Not started yet: a gently moving bar, so it never looks stuck.
+                    ProgressView(value: pulse ? 0.35 : 0.08)
                         .tint(Theme.accent)
                 }
             }

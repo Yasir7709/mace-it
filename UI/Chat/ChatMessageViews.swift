@@ -266,7 +266,7 @@ struct ChatImagineCard: View {
         case .refused?:
             ChatImageNote(icon: "hand.raised", text: entry.imageNote ?? "No picture.", retry: nil)
         case .queued?:
-            ChatImageProgress(active: isActive, queued: generator.isQueued(tag: entry.tag))
+            ChatImageProgress(active: isActive, queued: generator.isQueued(tag: entry.tag), note: entry.imageNote)
         case nil:
             EmptyView()
         }
@@ -302,6 +302,14 @@ struct ChatPictureMenu: View {
     let item: GalleryItem?
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var chat: ChatController
+    @EnvironmentObject private var characters: CharacterStore
+
+    /// The Mia chat this picture belongs to (nil for normal characters).
+    private var personaChatID: UUID? {
+        guard let id = chat.conversationID(of: entry),
+              characters.conversations.first(where: { $0.id == id })?.persona != nil else { return nil }
+        return id
+    }
 
     var body: some View {
         if let item = item {
@@ -318,6 +326,11 @@ struct ChatPictureMenu: View {
         }
         if entry.imageStatus == .queued {
             Button { chat.stopPicture(entry) } label: { Label("Stop", systemImage: "xmark") }
+        }
+        if let id = personaChatID {
+            Button { chat.savePersonaAsCharacter(conversationID: id) } label: {
+                Label("Save as character", systemImage: "person.crop.circle.badge.plus")
+            }
         }
         Button(role: .destructive) { chat.deletePicture(entry) } label: { Label("Delete", systemImage: "trash") }
     }

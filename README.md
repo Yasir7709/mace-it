@@ -474,6 +474,24 @@ from Imagine updates the chat card the same way.
 with extra weight `(appearance:1.2)`, the fixed seed is on by default, and words about
 hair, eyes or face are removed from the scene the chat writes.
 
+**Mia = a new girl every chat:** every new chat with the built-in Mia makes a random adult
+persona (20–30) once, when the chat starts: background (Saudi, Gulf, Levantine, Egyptian,
+Moroccan, Persian, Turkish, European, Russian, Ukrainian, Scandinavian, Latina, American,
+Brazilian, Japanese, Korean, Chinese, Indian, African, mixed), a vibe (gamer girl, gym girl,
+fashion model, college student, artist, nurse, office girl, e-girl, goth, girly-pink, elegant,
+sporty) with matching outfits and home, a fun and flirty texting style (Arab backgrounds text
+in their dialect when you write Arabic), one appearance block used word for word in all her
+pictures, and her own seed. Inside one chat she never changes. The header shows
+"Mia · gamer girl"; her first picture becomes that chat's avatar. **Save as character** (header
+menu or a picture's long-press menu) copies her into a normal character with a fitting
+suggested name. A character saved with empty fields gets them filled from its name on the first
+chat (e.g. Jawahir → Saudi), and a toast offers "Edit". Characters are always adults (18+).
+
+**Pictures win:** when a picture is allowed, the Imagine card appears at once ("taking the
+pic…"). If the reply refuses the picture, it is written again once ("she agrees playfully");
+if it still refuses, a short line like "ok fine… just for you 😏" is shown. Menus scroll and
+open upward when there's no room below.
+
 **Model checks:** the first time a chat model loads, it is asked "The capital of France is"
 (greedy, a few tokens). If the answer doesn't contain "Paris", the model isn't used: its card
 says "This model type isn't supported yet" (with "Test again") and your previous working model

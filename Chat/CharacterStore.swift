@@ -29,6 +29,10 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var aspectRatio: String? = nil
     /// Image model for this character's pictures (nil = the one selected in Imagine).
     var preferredModelID: UUID? = nil
+    /// Built-in Mia: every new chat is a different random girl (see ChatPersona).
+    var isRandomPersona: Bool? = nil
+
+    var makesRandomPersonas: Bool { isRandomPersona == true }
 
     var aspect: AspectRatio { AspectRatio(rawValue: aspectRatio ?? "9:16") ?? .tall9x16 }
 
@@ -40,7 +44,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     }
 
     static func blank() -> ChatCharacter {
-        ChatCharacter(id: UUID(), name: "", age: 21, avatarFile: nil, personality: "", appearance: "",
+        ChatCharacter(id: UUID(), name: "", age: 19, avatarFile: nil, personality: "", appearance: "",
                       useFixedSeed: true, fixedSeed: Int(UInt32.random(in: 0...999_999)), loraID: nil,
                       loraWeight: 0.8, triggerWords: "", createdAt: Date())
     }
@@ -54,7 +58,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
             useFixedSeed: true, fixedSeed: 424242, loraID: nil, loraWeight: 0.8, triggerWords: "", createdAt: Date(),
             greeting: "hey you 😊 just got back from the beach, my hair is still full of sand. what are you up to?",
             photoStyle: "realistic iPhone photo, natural skin texture, soft natural light, slight film grain",
-            aspectRatio: "9:16", preferredModelID: nil)
+            aspectRatio: "9:16", preferredModelID: nil, isRandomPersona: true)
     }
 }
 
@@ -109,6 +113,8 @@ struct ChatConversation: Codable, Identifiable, Hashable {
     var memory: String? = nil
     /// Number of user messages when the memory was last updated.
     var memoryAt: Int? = nil
+    /// Mia chats: the random girl of this chat (same look, seed and personality all chat).
+    var persona: ChatPersona? = nil
 
     static let untitled = "New chat"
 
@@ -194,6 +200,11 @@ final class CharacterStore: ObservableObject {
         if selectedID == nil || !characters.contains(where: { $0.id == selectedID }) {
             selectedID = characters.first?.id
         }
+        // Older installs: the built-in Mia becomes the random-girl character.
+        for i in characters.indices where characters[i].name == "Mia" && characters[i].isRandomPersona == nil
+            && characters[i].appearance.contains("wavy auburn hair") {
+            characters[i].isRandomPersona = true
+        }
         conversations = CharacterStore.loadAll(characterIDs: Set(characters.map { $0.id }))
         if let c = savedCurrent, conversations.contains(where: { $0.id == c }) {
             currentConversationID = c
@@ -236,13 +247,84 @@ final class CharacterStore: ObservableObject {
         characters.first { $0.id == id }
     }
 
+    // MARK: Personas (Mia)
+
+    /// A new empty chat; Mia chats get a fresh random girl.
+    func newConversation(for characterID: UUID) -> ChatConversation {
+        var c = ChatConversation.empty(for: characterID)
+        if character(characterID)?.makesRandomPersonas == true { c.persona = PersonaGenerator.random() }
+        return c
+    }
+
+    /// The character as used in a chat: Mia + this chat's random girl, or the character itself.
+    func effectiveCharacter(conversation id: UUID) -> ChatCharacter? {
+        guard let conv = conversations.first(where: { $0.id == id }), let base = character(conv.characterID) else { return nil }
+        return CharacterStore.merge(base, conv.persona)
+    }
+
+    /// The character of the open chat (with its persona).
+    var currentCharacter: ChatCharacter? {
+        if let id = currentConversationID, let c = effectiveCharacter(conversation: id) { return c }
+        return selected
+    }
+
+    var currentPersona: ChatPersona? { currentConversation?.persona }
+
+    static func merge(_ base: ChatCharacter, _ persona: ChatPersona?) -> ChatCharacter {
+        guard let p = persona else { return base }
+        var c = base
+        c.age = max(ChatCharacter.minimumAge, p.age)
+        c.appearance = p.appearance
+        c.personality = p.personality
+        c.greeting = p.greeting
+        c.photoStyle = p.photoStyle
+        c.useFixedSeed = true
+        c.fixedSeed = p.seed
+        c.aspectRatio = c.aspectRatio ?? "9:16"
+        c.avatarFile = p.avatarFile
+        return c
+    }
+
+    /// The first picture of a Mia chat becomes her avatar in that chat.
+    func setPersonaAvatarIfNeeded(conversationID: UUID, image: UIImage) {
+        guard let i = conversations.firstIndex(where: { $0.id == conversationID }),
+              var p = conversations[i].persona, p.avatarFile == nil else { return }
+        let file = "persona-\(conversationID.uuidString).png"
+        guard let data = CharacterStore.squareThumbnail(image, side: 512)?.pngData() else { return }
+        try? data.write(to: CharacterStore.avatarsFolder.appendingPathComponent(file), options: .atomic)
+        p.avatarFile = file
+        conversations[i].persona = p
+        saveConversation(conversations[i])
+    }
+
+    /// "Save as character": this chat's random girl becomes a normal character.
+    @discardableResult
+    func saveAsCharacter(conversationID: UUID, name: String) -> ChatCharacter? {
+        guard let conv = conversations.first(where: { $0.id == conversationID }), let p = conv.persona,
+              let base = character(conv.characterID) else { return nil }
+        var c = CharacterStore.merge(base, p)
+        c.id = UUID()
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        c.name = trimmed.isEmpty ? p.suggestedName : String(trimmed.prefix(40))
+        c.personality = p.personality.replacingOccurrences(of: "You are \(p.suggestedName),", with: "You are \(c.name),")
+        c.isRandomPersona = nil
+        c.createdAt = Date()
+        c.avatarFile = nil
+        characters.append(c)
+        if let file = p.avatarFile, let image = UIImage(contentsOfFile: CharacterStore.avatarsFolder.appendingPathComponent(file).path) {
+            setAvatar(image, for: c.id)
+        }
+        saveCharacters()
+        return c
+    }
+
     // MARK: Conversations (changing)
 
     /// The open chat for the selected character (a new one when there is none).
     func ensureCurrentConversation() -> UUID {
         guard let sel = selectedID ?? characters.first?.id else { return UUID() }
         if let cur = currentConversation, cur.characterID == sel { return cur.id }
-        let fresh = ChatConversation.empty(for: sel)
+        let fresh = newConversation(for: sel)
         conversations.append(fresh)
         currentConversationID = fresh.id
         return fresh.id
@@ -253,7 +335,7 @@ final class CharacterStore: ObservableObject {
         guard let sel = selectedID ?? characters.first?.id else { return }
         if let cur = currentConversation, cur.characterID == sel, cur.messages.isEmpty { return }
         dropEmptyConversations()
-        let fresh = ChatConversation.empty(for: sel)
+        let fresh = newConversation(for: sel)
         conversations.append(fresh)
         currentConversationID = fresh.id
     }
@@ -273,7 +355,7 @@ final class CharacterStore: ObservableObject {
         if let latest = latestConversation(for: id) {
             currentConversationID = latest.id
         } else {
-            let fresh = ChatConversation.empty(for: id)
+            let fresh = newConversation(for: id)
             conversations.append(fresh)
             currentConversationID = fresh.id
         }
@@ -314,7 +396,7 @@ final class CharacterStore: ObservableObject {
             if let next = latestConversation(for: conv.characterID) {
                 currentConversationID = next.id
             } else {
-                let fresh = ChatConversation.empty(for: conv.characterID)
+                let fresh = newConversation(for: conv.characterID)
                 conversations.append(fresh)
                 currentConversationID = fresh.id
             }

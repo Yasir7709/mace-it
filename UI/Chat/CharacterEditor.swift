@@ -38,6 +38,10 @@ struct CharacterEditor: View {
         ThemedSheet(title: isNew ? "Create character" : "Edit \(original.name)", onClose: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsStyle.cardSpacing) {
+                    if original.makesRandomPersonas {
+                        SettingsNote(text: "Mia is special: every new chat with her is a different random girl (look, vibe, personality and seed are made when the chat starts). Use \u{201C}Save as character\u{201D} in her chat to keep one.",
+                                     color: Theme.textSecondary)
+                    }
                     SettingsSectionTitle(text: "Name & age")
                     CharacterBasicsCard(draft: $draft)
                     SettingsSectionTitle(text: "Avatar")
@@ -52,7 +56,7 @@ struct CharacterEditor: View {
                                       hint: "Sent automatically as the first message of every new chat. Leave empty for none.")
                     SettingsSectionTitle(text: "Appearance (never changes)")
                     CharacterTextCard(text: $draft.appearance, placeholder: "25-year-old woman, wavy auburn hair, green eyes…",
-                                      hint: "Hair, eyes, face, body type, age 21+. Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
+                                      hint: "Hair, eyes, face, body type, age (adults only, 18+). Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
                     SettingsSectionTitle(text: "Photo style")
                     CharacterTextCard(text: photoStyleBinding, placeholder: "realistic iPhone photo, natural skin texture, slight grain",
                                       hint: "Added to the end of this character's pictures instead of the global positive prompt.")

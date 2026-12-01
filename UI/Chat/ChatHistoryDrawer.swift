@@ -269,7 +269,7 @@ struct ChatHistoryRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ChatAvatar(character: characters.character(conversation.characterID), size: 36)
+            ChatAvatar(character: characters.effectiveCharacter(conversation: conversation.id) ?? characters.character(conversation.characterID), size: 36)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     if conversation.pinned {
