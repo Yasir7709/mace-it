@@ -804,12 +804,21 @@ final class ChatController: ObservableObject {
 
     /// Settings › About › Test chat prompt: the final prompts a message would give in the
     /// current chat, without generating anything.
-    func previewPicturePrompt(userText: String, scene: String) -> ChatPromptPreview {
+    /// `messages`: 1–3 test messages in a row (yours and hers), added after the open chat's
+    /// messages (or on their own when `useOpenChat` is off), so follow-ups can be tested.
+    func previewPicturePrompt(messages: [(role: ChatRole, text: String)], scene: String,
+                              useOpenChat: Bool = true) -> ChatPromptPreview {
         guard let settingsStore = settingsStore else {
             return ChatPromptPreview(positive: "", negative: "", outfit: "", pose: "", sceneNote: "", note: "Not ready yet.")
         }
         let conversationID: UUID? = characters.currentConversationID
-        let entries: [ChatEntry] = conversationID.map { (id: UUID) -> [ChatEntry] in characters.entries(conversation: id) } ?? []
+        let earlier: [ChatEntry] = useOpenChat
+            ? (conversationID.map { (id: UUID) -> [ChatEntry] in characters.entries(conversation: id) } ?? []) : []
+        let added: [ChatEntry] = messages.map { (m: (role: ChatRole, text: String)) -> ChatEntry in
+            ChatEntry(id: UUID(), role: m.role, text: m.text, createdAt: Date())
+        }
+        let entries: [ChatEntry] = earlier + added
+        let userText: String = messages.filter { $0.role == .user }.map { $0.text }.joined(separator: "\n")
         let effective: ChatCharacter? = conversationID.flatMap { (id: UUID) -> ChatCharacter? in characters.effectiveCharacter(conversation: id) }
         guard let character = effective ?? characters.selected else {
             return ChatPromptPreview(positive: "", negative: "", outfit: "", pose: "", sceneNote: "", note: "Pick a character in Chat first.")
@@ -820,9 +829,9 @@ final class ChatController: ObservableObject {
                                      note: "No picture: images of anyone under 18 are never made.")
         }
         let base: GenerationSettings = settingsStore.settings
-        let outfit: OutfitState = PromptBuilder.apply(message: userText, to: PromptBuilder.outfit(replaying: entries))
+        let outfit: OutfitState = PromptBuilder.outfit(replaying: entries)
         let poses = PosePrompt.history(entries)
-        let pose: PoseState = PosePrompt.apply(message: userText, to: poses.now)
+        let pose: PoseState = poses.now
         let style = ChatPromptStyle.forModel(pictureModel(for: character))
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: outfit, pose: pose,
                                                            style: style, settings: base)
@@ -834,7 +843,7 @@ final class ChatController: ObservableObject {
             .compactMap { $0 }
         let sceneNote: String = sceneParts.isEmpty ? "None" : sceneParts.joined(separator: " ")
         let changed: Bool = poses.lastPicture.map { (p: PoseState) -> Bool in p != pose } ?? false
-        var note: String = "\(character.name) · Safe mode \(base.safeMode ? "on" : "off") · \(entries.count) messages in this chat"
+        var note: String = "\(character.name) · Safe mode \(base.safeMode ? "on" : "off") · \(earlier.count) earlier + \(added.count) test messages"
         if changed && character.useFixedSeed { note += " · new seed (pose or view changed)" }
         return ChatPromptPreview(positive: final.positive, negative: final.negative,
                                  outfit: (built.outfit ?? outfit).summary, pose: pose.summary,

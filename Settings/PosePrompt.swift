@@ -42,7 +42,7 @@ struct PoseState: Codable, Hashable {
 }
 
 enum PoseKind {
-    case pose, view, framing, focus, front
+    case pose, view, framing, focus, front, portrait
 }
 
 /// One phrase the person may write and what it means.
@@ -96,24 +96,38 @@ enum PosePrompt {
         add(["pov", "point of view", "first person"], .view, "pov")
         add(["mirror selfie", "in the mirror", "mirror pic", "بالمراية", "بالمرايه", "في المراية", "في المرايه"], .view, "mirror selfie")
         add(["from the front", "front view", "face the camera", "facing the camera", "look at me", "look at the camera",
-             "turn back around", "show me your face", "your face", "من قدام", "من الأمام", "من الامام", "وجهك",
-             "شوفي الكاميرا"], .front, "front")
+             "turn back around", "من قدام", "من الأمام", "من الامام", "شوفي الكاميرا"], .front, "front")
+        // Face → close-up portrait
+        add(["your face", "my face", "your smile", "my smile", "your eyes", "my eyes", "your lips", "وجهك", "وجهي",
+             "ابتسامتك", "عيونك", "عيونج", "شفايفك"], .portrait, "portrait", view: "facing viewer", framing: "close-up portrait")
         // Framing
         add(["full body", "whole body", "head to toe", "head to toes", "جسمك كامل", "كامل جسمك", "جسمك كله"], .framing, "full body")
         add(["upper body", "waist up", "من الخصر وفوق"], .framing, "upper body")
         add(["lower body", "waist down", "من الخصر وتحت"], .framing, "lower body")
         add(["close-up", "close up", "closeup", "closer", "zoom in", "zoom", "قربي", "عن قرب", "زوم"], .framing, "close-up")
-        // Body-part focus (only when the person asks to see it)
-        add(["your butt", "your ass", "your booty", "your bum", "your behind", "طيزك", "مؤخرتك", "طيز"], .focus, "ass focus",
+        // Her own words ("lying on my back") for reading her last reply.
+        add(["lying on my back", "on my back", "على ظهري"], .pose, "lying on back")
+        add(["lying on my stomach", "on my stomach", "on my belly", "على بطني"], .pose, "lying on stomach")
+        add(["on my knees", "على ركبي"], .pose, "kneeling")
+        // Body-part focus: any mention counts ("tits", "my chest"), and it replaces the old
+        // view: chest → front, upper body; butt / back → from behind; legs → full body;
+        // feet → lower body.
+        add(["your butt", "your ass", "your booty", "your bum", "your behind", "my butt", "my ass", "my booty",
+             "butt", "ass", "booty", "طيزك", "مؤخرتك", "طيز", "طيزي", "مؤخرتي"], .focus, "ass focus",
             view: "from behind", framing: "lower body")
-        add(["your back", "ظهرك"], .focus, "back focus", view: "from behind", framing: "upper body")
-        add(["your legs", "your thighs", "رجولك", "رجلينك", "سيقانك", "فخوذك", "فخذك"], .focus, "legs focus", framing: "lower body")
-        add(["your feet", "your foot", "your toes", "قدميك", "اقدامك", "أقدامك", "رجليك"], .focus, "feet focus", framing: "lower body")
-        add(["your chest", "your tits", "your boobs", "your breasts", "your titties", "صدرك", "بزازك", "نهودك"], .focus,
-            "breast focus", framing: "upper body")
-        add(["your belly", "your stomach", "your abs", "your tummy", "بطنك"], .focus, "midriff focus", framing: "upper body")
-        add(["your hips", "خصرك", "وراكك"], .focus, "hips focus", framing: "lower body")
-        add(["your pussy", "كسك"], .focus, "pussy focus", framing: "lower body")
+        add(["your back", "my back", "ظهرك", "ظهري"], .focus, "back focus", view: "from behind", framing: "upper body")
+        add(["your legs", "your thighs", "my legs", "my thighs", "legs", "thighs", "رجولك", "رجلينك", "سيقانك", "فخوذك",
+             "فخذك", "رجولي", "فخوذي"], .focus, "legs focus", framing: "full body")
+        add(["your feet", "your foot", "your toes", "my feet", "my toes", "feet", "toes", "قدميك", "اقدامك", "أقدامك",
+             "رجليك", "قدمي", "اقدامي"], .focus, "feet focus", framing: "lower body")
+        add(["your chest", "your tits", "your boobs", "your breasts", "your titties", "my chest", "my tits", "my boobs",
+             "my breasts", "tits", "boobs", "boobies", "breasts", "titties", "chest", "nipples", "cleavage",
+             "صدرك", "بزازك", "نهودك", "صدري", "بزازي", "نهودي", "بزاز"], .focus,
+            "breast focus", view: "facing viewer", framing: "upper body")
+        add(["your belly", "your stomach", "your abs", "your tummy", "my belly", "my tummy", "بطنك", "بطني"], .focus,
+            "midriff focus", framing: "upper body")
+        add(["your hips", "my hips", "خصرك", "وراكك", "خصري"], .focus, "hips focus", framing: "lower body")
+        add(["your pussy", "my pussy", "pussy", "كسك", "كسي"], .focus, "pussy focus", framing: "lower body")
         // Longest first, so "lie on your back" wins over "your back".
         return list.sorted { $0.phrase.count > $1.phrase.count }
     }()
@@ -122,23 +136,35 @@ enum PosePrompt {
         "close", "zoom", "focus", "closer", "قربي", "زوم", "ابي اشوف", "ابغى اشوف"
     ]
 
-    /// Changes the pose / view from one message the person wrote.
+    /// "same pose", "like before": keep the old pose / view even with a new body part.
+    static let sameWords: [String] = ["same pose", "same position", "like before", "same as before", "same angle",
+                                      "same view", "نفس الوضعية", "نفس الوضع", "نفس الشي", "زي قبل", "مثل قبل"]
+
+    /// True when the text says anything about pose, view, framing or a body part.
+    static func mentions(_ text: String) -> Bool {
+        let t = " " + text.lowercased() + " "
+        if sameWords.contains(where: { PromptBuilder.containsPhrase(t, $0) }) { return true }
+        return phrases.contains { PromptBuilder.containsPhrase(t, $0.phrase) }
+    }
+
+    /// Changes the pose / view from one message (the person's, or her last reply).
     static func apply(message: String, to state: PoseState) -> PoseState {
         var o = state
+        let keepSame: Bool = sameWords.contains { PromptBuilder.containsPhrase(" " + message.lowercased() + " ", $0) }
         let sentences: [String] = message.lowercased()
             .components(separatedBy: CharacterSet(charactersIn: ".!?\n؟"))
         for sentence in sentences {
             var text = " " + sentence.trimmingCharacters(in: .whitespaces) + " "
             guard text.trimmingCharacters(in: .whitespaces).isEmpty == false else { continue }
-            let wantsToSee: Bool = seeWords.contains { PromptBuilder.containsPhrase(text, $0) }
             var setView = false
             var setFraming = false
             var setFocus = false
+            var setPose = false
             for p in phrases where PromptBuilder.containsPhrase(text, p.phrase) {
-                if p.kind == .focus && !wantsToSee { continue }
                 switch p.kind {
                 case .pose:
                     o.pose = p.tag
+                    setPose = true
                 case .view:
                     o.view = p.tag
                     setView = true
@@ -150,11 +176,17 @@ enum PosePrompt {
                     o.focus = nil
                     if o.framing == "lower body" { o.framing = nil }
                     setView = true
-                case .focus:
-                    o.focus = p.tag
+                case .focus, .portrait:
+                    // A new body part replaces the old pose and view (unless "same pose").
+                    if !keepSame {
+                        o.focus = p.kind == .focus ? p.tag : nil
+                        if !setView { o.view = p.view }
+                        if !setFraming { o.framing = p.framing }
+                        if !setPose { o.pose = nil }
+                    } else if p.kind == .focus {
+                        o.focus = p.tag
+                    }
                     setFocus = true
-                    if !setView { o.view = p.view }
-                    if !setFraming { o.framing = p.framing }
                 }
                 text = text.replacingOccurrences(of: p.phrase, with: String(repeating: " ", count: p.phrase.count))
             }
@@ -164,19 +196,54 @@ enum PosePrompt {
         return o
     }
 
-    /// Replays a chat's messages: the pose now, and the pose of the last picture before it.
+    /// Messages without any pose / view / body-part mention before it all goes back to a
+    /// normal front-facing selfie.
+    static let expiresAfter: Int = 6
+
+    /// Replays a chat: the pose now (newest words win, old ones expire), and the pose of the
+    /// last picture before it. When the person's last 3 messages say nothing about pose,
+    /// body or outfit (e.g. just "let me see"), her last reply fills in ("my chest" →
+    /// chest, front view). The person's words always win over hers.
     static func history(_ entries: [ChatEntry]) -> (now: PoseState, lastPicture: PoseState?) {
         var o = PoseState()
         var last: PoseState? = nil
+        var quiet = 0
         for e in entries {
             switch e.role {
             case .user:
-                o = apply(message: e.text, to: o)
+                if mentions(e.text) {
+                    o = apply(message: e.text, to: o)
+                    quiet = 0
+                } else {
+                    quiet += 1
+                }
             case .assistant:
                 if e.scenePrompt != nil { last = o }
+                quiet += 1
+            }
+            if quiet >= expiresAfter && !o.isEmpty {
+                o = PoseState()
+                quiet = 0
             }
         }
+        if !PosePrompt.userSaidSomething(entries), let her = PosePrompt.herLastReply(entries), mentions(her) {
+            o = apply(message: her, to: o)
+        }
         return (o, last)
+    }
+
+    /// The person's last 3 messages mention a pose, view, body part or clothes.
+    static func userSaidSomething(_ entries: [ChatEntry]) -> Bool {
+        let recent: [ChatEntry] = Array(entries.filter { $0.role == .user }.suffix(3))
+        return recent.contains { (e: ChatEntry) -> Bool in mentions(e.text) || PromptBuilder.mentionsOutfit(e.text) }
+    }
+
+    /// Her last reply before the newest message (only if it came after the person's
+    /// previous message, so it's part of the current topic).
+    static func herLastReply(_ entries: [ChatEntry]) -> String? {
+        guard let i = entries.lastIndex(where: { $0.role == .assistant }) else { return nil }
+        let text = entries[i].text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return text.isEmpty ? nil : text
     }
 
     /// Scene words that show the face (dropped when the face isn't the point).
@@ -193,7 +260,7 @@ enum PosePrompt {
     /// The scene's pieces with clashing view / pose words taken out.
     static func clean(rest: [String], pose: PoseState) -> [String] {
         var out: [String] = rest
-        if pose.hidesFace || (pose.view != nil && pose.view != "mirror selfie" && pose.view != "selfie") {
+        if pose.hidesFace || (pose.view != nil && !["mirror selfie", "selfie", "facing viewer"].contains(pose.view ?? "")) {
             // Take the face / selfie words out but keep the rest ("in her bedroom").
             var words: [String] = faceWords
             if pose.framing != "close-up" { words.append(contentsOf: ["close-up", "close up", "closeup"]) }

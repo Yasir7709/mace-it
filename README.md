@@ -688,3 +688,15 @@ leave it out of your repository if you like.
 - **Sizes:** one table everywhere, now with Fast sizes for SDXL (1:1 768×768, 2:3 640×960,
   3:2 960×640, 9:16 576×1024, 16:9 1024×576). The character sheet has a **Size** row with
   the same menu as Imagine. New characters and random Mia girls use 2:3 Fast.
+
+### Follow-up picture requests (update)
+
+- The app reads your last 3 messages for body parts, clothes, pose and view, even ones that
+  didn't ask for a picture ("tits" → then "let me see" shows her chest). Newest words win.
+- A new body part replaces the old view: chest → front, upper body; butt / back → from
+  behind; legs → full body; feet → lower body; face / smile / eyes → close-up portrait.
+  Say "same pose" / "like before" / "نفس الوضعية" to keep the old one.
+- Pose and view reset to a normal selfie after 6 messages without any mention.
+- When your recent messages don't say (e.g. just "let me see"), her last reply fills in
+  ("I'm still in my black bra" → bra; "my chest" → chest, front view). Your words always win.
+- Settings › About › Test chat prompt takes 1–3 messages in a row (yours and hers).

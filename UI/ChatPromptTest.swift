@@ -23,10 +23,22 @@ struct ChatPromptTestRow: View {
     }
 }
 
+/// One test message (yours or hers).
+struct TestChatMessage: Identifiable {
+    let id = UUID()
+    var fromUser: Bool
+    var text: String
+}
+
 struct ChatPromptTestSheet: View {
     @EnvironmentObject private var chat: ChatController
     @Environment(\.dismiss) private var dismiss
-    @State private var message: String = "remove your underwear and shorts and show me"
+    @State private var messages: [TestChatMessage] = [
+        TestChatMessage(fromUser: true, text: "tits"),
+        TestChatMessage(fromUser: false, text: "mmm you like my chest? I'm still in my black bra 😏"),
+        TestChatMessage(fromUser: true, text: "let me see")
+    ]
+    @State private var useOpenChat = true
     @State private var scene: String = "mirror selfie in her bedroom, wearing a black lace bra and denim shorts, soft warm lighting"
     @State private var result: ChatPromptPreview?
 
@@ -34,10 +46,24 @@ struct ChatPromptTestSheet: View {
         ThemedSheet(title: "Test chat prompt", onClose: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: SettingsStyle.cardSpacing) {
-                    SettingsNote(text: "Uses the chat that is open in Chat (its character, earlier messages and outfit) and your Imagine settings, including Safe mode. Nothing is generated.",
+                    SettingsNote(text: "Type 1–3 messages in a row (yours and hers) to test follow-ups. Uses the open chat's character and your Imagine settings, including Safe mode. Nothing is generated.",
                                  color: Theme.textSecondary)
-                    SettingsSectionTitle(text: "Your message")
-                    ThemedTextField(placeholder: "e.g. show me your outfit", text: $message, multiline: true)
+                    CompactGroup {
+                        ThemedToggleRow(title: "After the open chat's messages", subtitle: "Off = these messages only",
+                                        isOn: $useOpenChat)
+                    }
+                    SettingsSectionTitle(text: "Messages")
+                    ForEach($messages) { (m: Binding<TestChatMessage>) in
+                        TestMessageRow(message: m, onDelete: { remove(m.wrappedValue.id) })
+                    }
+                    if messages.count < 3 {
+                        HStack(spacing: 8) {
+                            ThemedPillButton(title: "Add yours", systemImage: "plus", style: .glass, height: 36,
+                                             action: { add(fromUser: true) })
+                            ThemedPillButton(title: "Add hers", systemImage: "plus", style: .glass, height: 36,
+                                             action: { add(fromUser: false) })
+                        }
+                    }
                     SettingsSectionTitle(text: "Scene the chat model wrote (example)")
                     ThemedTextField(placeholder: "mirror selfie, wearing…", text: $scene, multiline: true)
                     ThemedPillButton(title: "Show final prompt", systemImage: "text.magnifyingglass", style: .gradient,
@@ -53,10 +79,46 @@ struct ChatPromptTestSheet: View {
         }
     }
 
+    private func add(fromUser: Bool) {
+        withAnimation(appSpring) { messages.append(TestChatMessage(fromUser: fromUser, text: "")) }
+    }
+
+    private func remove(_ id: UUID) {
+        withAnimation(appSpring) { messages.removeAll { $0.id == id } }
+    }
+
     private func run() {
         Haptics.light()
+        let list: [(role: ChatRole, text: String)] = messages
+            .filter { (m: TestChatMessage) -> Bool in !m.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+            .map { (m: TestChatMessage) -> (role: ChatRole, text: String) in (role: m.fromUser ? .user : .assistant, text: m.text) }
         withAnimation(appSpring) {
-            result = chat.previewPicturePrompt(userText: message, scene: scene)
+            result = chat.previewPicturePrompt(messages: list, scene: scene, useOpenChat: useOpenChat)
+        }
+    }
+}
+
+/// "You" / "Her" switch, the text, and a remove button.
+struct TestMessageRow: View {
+    @Binding var message: TestChatMessage
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ThemedSegmented(options: [(title: "You", value: true), (title: "Her", value: false)],
+                                selection: $message.fromUser)
+                    .frame(width: 150)
+                Spacer()
+                Button(action: onDelete) {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 18))
+                        .foregroundStyle(Theme.textTertiary)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Remove message")
+            }
+            ThemedTextField(placeholder: message.fromUser ? "Your message" : "Her reply", text: $message.text, multiline: true)
         }
     }
 }

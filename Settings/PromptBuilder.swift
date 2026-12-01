@@ -509,7 +509,23 @@ enum PromptBuilder {
                 if let scene = e.scenePrompt { o = adopt(scene: scene, into: o) }
             }
         }
+        // Nothing about clothes in the person's last 3 messages (e.g. "tits", "let me see"):
+        // her last reply fills in ("still in my bra"). Their words always win.
+        let recent: [ChatEntry] = Array(entries.filter { $0.role == .user }.suffix(3))
+        let userSaidClothes: Bool = recent.contains { (e: ChatEntry) -> Bool in mentionsOutfit(e.text) }
+        if !userSaidClothes, let her = PosePrompt.herLastReply(entries) {
+            o = apply(message: her, to: o)
+        }
         return o
+    }
+
+    /// True when the text says anything about clothes or nudity.
+    static func mentionsOutfit(_ text: String) -> Bool {
+        let t = " " + text.lowercased() + " "
+        let all: [String] = nudePhrases + toplessPhrases + bottomlessPhrases
+        if all.contains(where: { containsPhrase(t, $0) }) { return true }
+        if !clothingHits(tokens(text)).isEmpty { return true }
+        return arabicKinds.contains { t.contains($0.word) }
     }
 
     // MARK: Building prompts
