@@ -23,6 +23,8 @@ struct InstalledChatModel: Identifiable, Hashable {
     let sizeBytes: Int64
 
     var name: String { repo.split(separator: "/").last.map(String.init) ?? repo }
+
+    var isLarge: Bool { sizeBytes > chatModelWarningBytes }
 }
 
 /// The built-in chat model the app offers to download.
@@ -31,12 +33,21 @@ struct BuiltInChatModel: Identifiable, Hashable {
     let repo: String
     let title: String
     let detail: String
+    /// Extra pill, e.g. "Smarter · slower".
+    var note: String? = nil
+    /// Approximate download size in GB (for the over-5-GB warning).
+    var approxGB: Double = 0
 
     static let all: [BuiltInChatModel] = [
         BuiltInChatModel(repo: "mlx-community/Qwen2.5-3B-Instruct-4bit",
-                         title: "Qwen2.5 3B Instruct", detail: "4-bit, ~1.8 GB")
+                         title: "Qwen2.5 3B Instruct", detail: "4-bit, ~1.8 GB", note: nil, approxGB: 1.8),
+        BuiltInChatModel(repo: "mlx-community/Qwen2.5-7B-Instruct-4bit",
+                         title: "Qwen2.5 7B Instruct", detail: "4-bit, ~4.3 GB", note: "Smarter · slower", approxGB: 4.3)
     ]
 }
+
+/// Chat models above this size may be closed by iOS for using too much memory.
+let chatModelWarningBytes: Int64 = 5_000_000_000
 
 /// Downloads chat models from Hugging Face (mlx-community) with progress, then they
 /// work offline. Files live in Application Support/ChatModels/models/<org>/<name>.
@@ -148,6 +159,7 @@ final class ChatModelStore: ObservableObject {
             guard files.contains("config.json"), files.contains(where: { $0.hasSuffix(".safetensors") }) else {
                 return "Couldn't find an MLX model at “\(repo)”. Check the name (mlx-community models work best)."
             }
+            await fetchChatTemplate(repo: repo, into: dir)
             fm.createFile(atPath: dir.appendingPathComponent(completeMarker).path, contents: Data())
             return nil
         } catch is CancellationError {
@@ -158,6 +170,22 @@ final class ChatModelStore: ObservableObject {
                 return "No internet connection. Connect and try again."
             }
             return "Download failed: \(error.localizedDescription)"
+        }
+    }
+
+    /// Some models keep their chat template in chat_template.jinja (not a .json file):
+    /// fetch it too when it exists (the tokenizer reads it from the model folder).
+    nonisolated static func fetchChatTemplate(repo: String, into dir: URL) async {
+        let dest = dir.appendingPathComponent("chat_template.jinja")
+        if FileManager.default.fileExists(atPath: dest.path) { return }
+        guard let url = URL(string: "https://huggingface.co/\(repo)/resolve/main/chat_template.jinja") else { return }
+        do {
+            let (data, response) = try await URLSession.shared.data(from: url)
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, !data.isEmpty {
+                try data.write(to: dest, options: .atomic)
+            }
+        } catch {
+            // Optional file: most models have the template in tokenizer_config.json.
         }
     }
 
@@ -187,6 +215,9 @@ final class ChatEngine: ObservableObject {
     @Published private(set) var loadedRepo: String?
     @Published private(set) var loadingRepo: String?
     private var container: ModelContainer?
+    /// The model's chat template rejects a "system" message (e.g. Gemma): it goes into
+    /// the first user message instead.
+    private var systemInUser = false
 
     private init() {}
 
@@ -198,6 +229,7 @@ final class ChatEngine: ObservableObject {
         unload()
         loadingRepo = model.repo
         defer { loadingRepo = nil }
+        systemInUser = ChatEngine.rejectsSystemRole(directory: model.directory)
         let loaded: ModelContainer = try await ChatEngine.loadContainer(directory: model.directory)
         container = loaded
         loadedRepo = model.repo
@@ -222,7 +254,8 @@ final class ChatEngine: ObservableObject {
                 c.finish(throwing: ChatEngineError.notLoaded)
             }
         }
-        return ChatEngine.stream(container: container, turns: turns, maxTokens: maxTokens, temperature: temperature)
+        let ready = ChatEngine.normalized(turns, systemInUser: systemInUser)
+        return ChatEngine.stream(container: container, turns: ready, maxTokens: maxTokens, temperature: temperature)
     }
 
     nonisolated private static func stream(container: ModelContainer, turns: [ChatTurn], maxTokens: Int,
@@ -267,4 +300,43 @@ final class ChatEngine: ObservableObject {
 enum ChatEngineError: LocalizedError {
     case notLoaded
     var errorDescription: String? { "The chat model isn't loaded." }
+}
+
+extension ChatEngine {
+    /// Reads config.json / the chat template to see if a "system" role is allowed.
+    nonisolated static func rejectsSystemRole(directory: URL) -> Bool {
+        var text = ""
+        for name in ["config.json", "tokenizer_config.json", "chat_template.jinja", "chat_template.json"] {
+            if let s = try? String(contentsOf: directory.appendingPathComponent(name), encoding: .utf8) { text += s }
+        }
+        let lower = text.lowercased()
+        if lower.contains("system role not supported") { return true }
+        return lower.contains("\"model_type\": \"gemma\"") || lower.contains("\"model_type\":\"gemma\"")
+            || lower.contains("\"model_type\": \"gemma2\"") || lower.contains("\"model_type\":\"gemma2\"")
+    }
+
+    /// Makes the turns valid for strict chat templates (Mistral, Llama, Gemma…):
+    /// one system message first (or merged into the first user message), then user and
+    /// assistant strictly alternating, starting with the user. Same-role turns are merged.
+    nonisolated static func normalized(_ turns: [ChatTurn], systemInUser: Bool) -> [ChatTurn] {
+        let system = turns.filter { $0.role == .system }.map { $0.content }.joined(separator: "\n\n")
+        var rest: [ChatTurn] = []
+        for t in turns where t.role != .system {
+            let content = t.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if content.isEmpty { continue }
+            if let last = rest.last, last.role == t.role {
+                rest[rest.count - 1] = ChatTurn(role: t.role, content: last.content + "\n\n" + content)
+            } else {
+                rest.append(ChatTurn(role: t.role, content: content))
+            }
+        }
+        while let first = rest.first, first.role == .assistant { rest.removeFirst() }
+        if rest.isEmpty { rest = [ChatTurn(role: .user, content: "Hi")] }
+        if system.isEmpty { return rest }
+        if systemInUser {
+            rest[0] = ChatTurn(role: .user, content: system + "\n\n" + rest[0].content)
+            return rest
+        }
+        return [ChatTurn(role: .system, content: system)] + rest
+    }
 }

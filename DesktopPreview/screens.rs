@@ -1352,8 +1352,23 @@ impl LuminaPreview {
                 let mut done = bar;
                 done.set_width(bar.width() * 0.45);
                 p.rect_filled(done, 2.0, Color32::from_rgb(107, 158, 255));
+                let stop = Pos2::new(r.max.x - 21.0, r.min.y + 21.0);
+                p.circle_filled(stop, 13.0, Color32::from_black_alpha(140));
+                p.line_segment([stop + Vec2::new(-4.0, -4.0), stop + Vec2::new(4.0, 4.0)], Stroke::new(1.8, WHITE));
+                p.line_segment([stop + Vec2::new(-4.0, 4.0), stop + Vec2::new(4.0, -4.0)], Stroke::new(1.8, WHITE));
             });
-            ui.add_space(16.0);
+            ui.horizontal(|ui| {
+                ui.add_space(40.0);
+                for icon in ["Copy", "Share", "Redo", "Delete", "..."] {
+                    ui.label(RichText::new(icon).size(11.0).color(DIM));
+                    ui.add_space(6.0);
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.add_space(40.0);
+                    ui.label(RichText::new("1.04s").size(11.0).color(DIM));
+                });
+            });
+            ui.add_space(10.0);
             Frame::new()
                 .fill(GLASS)
                 .stroke(Stroke::new(1.0, GLASS_STROKE))
@@ -1371,6 +1386,7 @@ impl LuminaPreview {
                             ui.painter().line_segment([r.center() - Vec2::new(0.0, 7.0), r.center() + Vec2::new(-5.0, -2.0)], Stroke::new(2.0, Color32::BLACK));
                             ui.painter().line_segment([r.center() - Vec2::new(0.0, 7.0), r.center() + Vec2::new(5.0, -2.0)], Stroke::new(2.0, Color32::BLACK));
                             pill(ui, "Fast", None);
+                            pill(ui, "Photo", None);
                         });
                     });
                 });

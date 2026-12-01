@@ -13,6 +13,30 @@ enum ChatReplyMode: String, CaseIterable, Identifiable {
     }
 }
 
+/// THE place that decides whether the user's latest message asks to see a picture.
+/// Add more phrases here (lower-case; Arabic works as written).
+enum PictureRequest {
+    static let phrases: [String] = [
+        // English
+        "show me", "send a pic", "send me a pic", "send pic", "send a photo", "send me a photo",
+        "send a picture", "send me a picture", "send a selfie", "send me a selfie", "take a selfie",
+        "selfie", "send another", "another pic", "another photo", "another picture", "one more pic",
+        "take a pic", "take a photo", "take a picture", "pic of you", "photo of you", "picture of you",
+        "create a photo", "create a picture", "create an image", "make a photo", "make a picture",
+        "make an image", "generate a photo", "generate a picture", "generate an image", "draw me",
+        "i wanna see", "i want to see", "let me see", "can i see", "what do you look like",
+        "what are you wearing", "your outfit", "show your", "show yourself",
+        // Arabic
+        "صورة", "صوره", "وريني", "ورني", "ارسلي صورة", "ارسلي صوره", "أرسلي صورة", "سيلفي", "ابي اشوف", "ابغى اشوف"
+    ]
+
+    /// True when the text clearly asks to see something.
+    static func asks(_ text: String) -> Bool {
+        let t = text.lowercased()
+        return phrases.contains { t.contains($0) }
+    }
+}
+
 /// How the scene prompt must be written for the selected image model.
 enum ChatPromptStyle {
     /// Realistic SD 1.5 / SDXL: natural sentences.
@@ -58,22 +82,35 @@ enum ChatPrompts {
     static let openTag = "<image>"
     static let closeTag = "</image>"
 
-    /// System prompt: who the character is, how long to reply, and the picture rule.
-    static func system(for c: ChatCharacter, mode: ChatReplyMode, style: ChatPromptStyle) -> String {
+    /// System prompt: who the character is and how to talk. No picture rules here:
+    /// the app adds them to a message only when the user asked for a picture.
+    static func system(for c: ChatCharacter, mode: ChatReplyMode) -> String {
         var lines: [String] = []
         lines.append("You are \(c.name), a \(c.age)-year-old adult. Stay in character as \(c.name) at all times and talk naturally, like a real person in a private chat. Never say you are an AI or a language model.")
         if !c.personality.isEmpty { lines.append("Personality and how you talk: \(c.personality)") }
         if !c.appearance.isEmpty { lines.append("Your appearance: \(c.appearance)") }
         lines.append(mode.rule)
-        lines.append("Pictures: when the user asks for a photo, selfie or picture (or when sending one clearly fits the story), reply in character AND add one extra line at the very end, exactly in this format:")
-        lines.append("\(openTag)detailed Stable Diffusion prompt here\(closeTag)")
-        lines.append("The image prompt must describe the CURRENT scene from the chat: your outfit, the place, your pose and action, the lighting and the camera angle (for example \"mirror selfie\", \"close-up selfie\", \"photo from the side\"). \(style.instruction) Do not describe your face, hair or body in it (they are added automatically). Everyone shown is an adult. Never talk about the \(openTag) line itself and only add it when a picture is sent.")
+        lines.append("Always answer in normal conversational sentences. Never write lists of tags, keywords or image prompts, and never write \(openTag) unless the message explicitly asks you to.")
+        lines.append("You cannot see photos or images the user attaches. If they send one, say kindly that you can't see it.")
         return lines.joined(separator: "\n\n")
     }
 
-    /// Second try when the model forgot the tag.
+    /// Added to the user's message when the app decided a picture will be sent.
+    static func pictureInstruction(style: ChatPromptStyle) -> String {
+        "\n\n[The user wants a picture now. Reply in character with a short message as you send it, then add ONE last line exactly like this: \(openTag)image prompt\(closeTag) — the image prompt describes the CURRENT scene from the chat: your outfit, the place, your pose and action, the lighting and the camera angle (for example \"mirror selfie\", \"close-up selfie\", \"photo from the side\"). \(style.instruction) Do not describe your face, hair, eyes or body (they are added automatically).]"
+    }
+
+    /// Asked once more when a picture was wanted but the tag was missing.
     static func fallbackRequest(style: ChatPromptStyle) -> String {
         "Now write ONLY the image prompt for the picture you are sending, describing the current scene (outfit, place, pose, action, lighting, camera angle). \(style.instruction) Answer with exactly one line in this format: \(openTag)...\(closeTag)"
+    }
+
+    /// Asked once when the reply was empty or looked like a prompt.
+    static let plainReplyReminder: String = "[Reply again to my last message in character, as a normal chat message in full sentences. No tags, no lists, no image prompts.]"
+
+    /// Short in-character line used when the model gave nothing usable.
+    static func fallbackLine(withPicture: Bool) -> String {
+        withPicture ? "here you go 😊" : "hmm, say that again? 😊"
     }
 
     /// The text to show while streaming: everything before the picture line.
@@ -91,6 +128,8 @@ enum ChatPrompts {
                 }
             }
         }
+        // A stray closing tag (or a tag the model wrote without the opening one).
+        text = text.replacingOccurrences(of: closeTag, with: "")
         return text.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
@@ -103,14 +142,27 @@ enum ChatPrompts {
         return cleaned.count >= 3 ? cleaned : nil
     }
 
-    /// The user clearly asks for a picture ("send a selfie", "show me", "send a pic"…).
-    static func asksForPicture(_ text: String) -> Bool {
+    /// True when a reply is really an image prompt / tag list and must not be shown.
+    static func looksLikePromptText(_ text: String) -> Bool {
         let t = text.lowercased()
-        let phrases = ["selfie", "send a pic", "send me a pic", "send pic", "send a photo", "send me a photo",
-                       "send a picture", "send me a picture", "show me", "take a pic", "take a photo",
-                       "take a picture", "pic of you", "photo of you", "picture of you", "what do you look like",
-                       "let me see you", "send another", "another pic", "another photo"]
-        return phrases.contains { t.contains($0) }
+        if t.contains(openTag) || t.contains(closeTag) { return true }
+        let markers = ["1girl", "1boy", "masterpiece", "best quality", "score_9", "absurdres", "looking at camera",
+                       "looking at viewer", "highly detailed", "8k", "photorealistic", "solo,", "upper body",
+                       "cowboy shot", "depth of field"]
+        let markerCount = markers.filter { t.contains($0) }.count
+        let commas = t.filter { $0 == "," }.count
+        let words = t.split(whereSeparator: { $0 == " " || $0 == "\n" }).count
+        let sentenceEnds = t.filter { $0 == "." || $0 == "!" || $0 == "?" }.count
+        if markerCount >= 2 { return true }
+        if markerCount >= 1 && commas >= 3 { return true }
+        // Mostly short comma-separated pieces and almost no sentences.
+        if commas >= 5 && sentenceEnds <= 1 && words <= commas * 4 { return true }
+        return false
+    }
+
+    /// The user clearly asks for a picture (kept for older callers).
+    static func asksForPicture(_ text: String) -> Bool {
+        PictureRequest.asks(text)
     }
 
     /// True when the text describes someone under 18: then no picture is made.
@@ -120,7 +172,8 @@ enum ChatPrompts {
                      "teen", "teens", "teenager", "teenage", "preteen", "pre-teen", "loli", "lolita", "shota",
                      "toddler", "infant", "schoolgirl", "schoolboy", "little girl", "little boy", "young girl",
                      "young boy", "middle school", "elementary school", "junior high", "high schooler",
-                     "high school student", "aged down", "childlike", "child-like"]
+                     "high school student", "aged down", "childlike", "child-like",
+                     "طفل", "طفلة", "قاصر", "قاصرة"]
         for w in words {
             let pattern = "(?<![a-z])" + NSRegularExpression.escapedPattern(for: w) + "(?![a-z])"
             if t.range(of: pattern, options: .regularExpression) != nil { return true }
@@ -135,26 +188,38 @@ enum ChatPrompts {
         return false
     }
 
-    /// Final picture prompt: appearance + the model's scene + quality tags for the model type.
+    /// Words that would change the character's fixed look (removed from the scene).
+    static let lookWords: [String] = ["hair", "eyes", "eye color", "blonde", "blond", "brunette", "redhead",
+                                      "ginger", "freckle", "face", "skin tone", "pale skin", "tan skin",
+                                      "dark skin", "lips", "makeup", "bangs", "ponytail", "braid"]
+
+    /// Removes the pieces of the scene that describe hair, eyes or face.
+    static func sanitizeScene(_ scene: String) -> String {
+        let pieces = scene.components(separatedBy: CharacterSet(charactersIn: ",.;"))
+        let kept = pieces.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { (piece: String) -> Bool in
+                guard !piece.isEmpty else { return false }
+                let p = piece.lowercased()
+                return !lookWords.contains { p.contains($0) }
+            }
+        let joined = kept.joined(separator: ", ")
+        return joined.isEmpty ? scene : joined
+    }
+
+    /// Final picture prompt: (APPEARANCE:1.2) first, then the scene, then quality words.
     static func finalPrompt(character c: ChatCharacter, scene: String, style: ChatPromptStyle) -> String {
         let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
         let agePart = appearance.lowercased().contains("year") ? "" : "\(c.age)-year-old adult"
+        let look = [agePart, appearance].filter { !$0.isEmpty }.joined(separator: ", ")
         let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanScene = sanitizeScene(scene)
         var parts: [String] = []
-        if style.isTags {
-            parts.append(style.qualityTags)
-            if !trigger.isEmpty { parts.append(trigger) }
-            if !agePart.isEmpty { parts.append("adult") }
-            if !appearance.isEmpty { parts.append(appearance) }
-            parts.append(scene)
-            return parts.joined(separator: ", ")
-        }
-        var lead = [agePart, appearance].filter { !$0.isEmpty }.joined(separator: " ")
-        if !trigger.isEmpty { lead = trigger + ", " + lead }
-        if !lead.isEmpty { parts.append(lead) }
-        parts.append(scene)
+        if !look.isEmpty { parts.append("(\(look):1.2)") }
+        if !trigger.isEmpty { parts.append(trigger) }
+        parts.append(cleanScene)
         parts.append(style.qualityTags)
-        return parts.joined(separator: ". ").replacingOccurrences(of: "..", with: ".")
+        return parts.joined(separator: ", ")
     }
 
     /// Words added to the negative prompt of chat pictures.

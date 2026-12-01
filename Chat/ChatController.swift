@@ -5,6 +5,8 @@ import UIKit
 /// Runs the Chat tab: streams replies from the on-device model, turns <image> lines
 /// into pictures through the normal generation queue, and makes sure the chat model
 /// and an image model are never in memory at the same time.
+///
+/// The APP decides when a picture is made (PictureRequest / the 📷 chip), never the model.
 @MainActor
 final class ChatController: ObservableObject {
     static let shared = ChatController()
@@ -19,6 +21,12 @@ final class ChatController: ObservableObject {
     }
     /// Photo attached in the composer (kept with the message for later use).
     @Published var attachedPhoto: UIImage?
+    /// 📷 chip: the next message always gets a picture.
+    @Published var photoMode = false
+    /// Text in the composer (shared so "Edit" can fill it in).
+    @Published var draft: String = ""
+    /// "Edit message" mode: sending replaces this message and everything after it.
+    @Published private(set) var editingEntry: ChatEntry?
     /// True while the Chat tab is on screen (the model reloads after pictures then).
     var isVisible = false
 
@@ -33,6 +41,10 @@ final class ChatController: ObservableObject {
     private var characters: CharacterStore { CharacterStore.shared }
     private var chatModels: ChatModelStore { ChatModelStore.shared }
     private var engine: ChatEngine { ChatEngine.shared }
+
+    /// The current chat model can't see attached images (no vision model yet).
+    var canSeeImages: Bool { false }
+    static let cantSeeImagesNote: String = "This chat model can't see images yet."
 
     private init() {
         mode = ChatReplyMode(rawValue: UserDefaults.standard.string(forKey: "chat.replyMode") ?? "") ?? .fast
@@ -81,6 +93,12 @@ final class ChatController: ObservableObject {
         engine.unload()
     }
 
+    /// The Chat tab appeared: load the chat model in the background when idle.
+    func appeared() {
+        isVisible = true
+        reloadSoon()
+    }
+
     /// After pictures are done, load the chat model again (only while the chat is open).
     private func reloadSoon() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
@@ -95,7 +113,8 @@ final class ChatController: ObservableObject {
         }
     }
 
-    /// Waits for image work to finish, frees the image model, then loads the chat model.
+    /// Waits for image work to finish, frees the image model (and any other chat
+    /// model), then loads this chat model.
     private func ensureLoaded(_ model: InstalledChatModel) async throws {
         if engine.isLoaded && engine.loadedRepo == model.repo { return }
         while generator?.isGenerating == true {
@@ -103,6 +122,7 @@ final class ChatController: ObservableObject {
             try await Task.sleep(nanoseconds: 400_000_000)
         }
         status = "Loading \(model.name)…"
+        engine.unload()
         _ = await generator?.freeImageModelForChat()
         try await engine.load(model)
     }
@@ -113,17 +133,36 @@ final class ChatController: ObservableObject {
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !isReplying, let character = characters.selected else { return }
         guard !trimmed.isEmpty || attachedPhoto != nil else { return }
+        if let editing = editingEntry {
+            cancelPictures(from: editing.id, in: character.id)
+            characters.truncate(from: editing.id)
+            editingEntry = nil
+        }
+        let hasPhoto = attachedPhoto != nil
+        // The app decides: a picture only when the latest message clearly asks (or 📷 is on),
+        // and never for an attached image the model can't see.
+        let wantsPicture = !(hasPhoto && !canSeeImages) && (photoMode || PictureRequest.asks(trimmed))
+        photoMode = false
         var user = ChatEntry(id: UUID(), role: .user, text: trimmed, createdAt: Date())
-        if let photo = attachedPhoto { user.photoFile = ChatController.savePhoto(photo) }
+        if let photo = attachedPhoto {
+            user.photoFile = ChatController.savePhoto(photo)
+            if !canSeeImages { user.note = ChatController.cantSeeImagesNote }
+        }
         attachedPhoto = nil
+        draft = ""
         characters.append(user, to: character.id)
-        let reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: Date())
+        var reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: Date())
+        reply.wantsPicture = wantsPicture
         characters.append(reply, to: character.id)
-        writingID = reply.id
+        startReply(character: character, userText: trimmed, replyID: reply.id, wantsPicture: wantsPicture)
+    }
+
+    private func startReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) {
+        writingID = replyID
         isReplying = true
         Haptics.light()
         replyTask = Task { [weak self] in
-            await self?.runReply(character: character, userText: trimmed, replyID: reply.id)
+            await self?.runReply(character: character, userText: userText, replyID: replyID, wantsPicture: wantsPicture)
         }
     }
 
@@ -131,20 +170,18 @@ final class ChatController: ObservableObject {
         replyTask?.cancel()
     }
 
-    /// The Chat tab appeared: load the chat model in the background when idle.
-    func appeared() {
-        isVisible = true
-        reloadSoon()
-    }
-
     func newChat() {
         guard let id = characters.selectedID else { return }
         if isReplying { replyTask?.cancel() }
+        cancelEdit()
+        for e in characters.entries(for: id) where e.imageStatus == .queued {
+            generator?.cancelTagged(e.tag)
+        }
         characters.newChat(for: id)
     }
 
-    private func runReply(character: ChatCharacter, userText: String, replyID: UUID) async {
-        defer { finishReply(replyID) }
+    private func runReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
+        defer { finishReply(replyID, wantsPicture: wantsPicture) }
         guard let model = chatModels.activeModel else {
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.text = "To chat, download a chat model first: ☰ › Models › Chat models."
@@ -155,46 +192,79 @@ final class ChatController: ObservableObject {
             try await ensureLoaded(model)
             if Task.isCancelled { return }
             status = ""
+            let started = Date()
             let style = ChatPromptStyle.forModel(models?.selectedModel)
-            var turns: [ChatTurn] = history(for: character, replyID: replyID, style: style)
-            var raw = ""
-            for try await piece in engine.replyStream(turns: turns, maxTokens: mode.maxTokens, temperature: 0.8) {
-                raw += piece
-                let shown = ChatPrompts.visibleText(raw)
-                characters.update(replyID, persist: false) { (e: inout ChatEntry) in e.text = shown }
-                if Task.isCancelled { break }
-            }
-            let visible = ChatPrompts.visibleText(raw)
-            var scene: String? = ChatPrompts.scenePrompt(in: raw)
-            characters.update(replyID) { (e: inout ChatEntry) in e.text = visible }
-            if scene == nil && !Task.isCancelled && ChatPrompts.asksForPicture(userText) {
-                // The model forgot the picture line: ask once more just for the prompt.
-                status = "Writing the picture…"
-                turns.append(ChatTurn(role: .assistant, content: visible))
-                turns.append(ChatTurn(role: .user, content: ChatPrompts.fallbackRequest(style: style)))
-                var extra = ""
-                for try await piece in engine.replyStream(turns: turns, maxTokens: 160, temperature: 0.6) {
-                    extra += piece
-                    if Task.isCancelled { break }
+            let base: [ChatTurn] = history(for: character, before: replyID)
+            let turns: [ChatTurn] = wantsPicture
+                ? ChatController.appending(ChatPrompts.pictureInstruction(style: style), toLastUserIn: base) : base
+            let raw = try await collect(turns: turns, maxTokens: mode.maxTokens, temperature: 0.8, liveID: replyID)
+            var visible = ChatPrompts.visibleText(raw)
+            // Pictures only when the app asked for one: otherwise any <image> line is dropped.
+            var scene: String? = wantsPicture ? ChatPrompts.scenePrompt(in: raw) : nil
+            if visible.isEmpty || ChatPrompts.looksLikePromptText(visible) {
+                // The model wrote a prompt instead of a message: use it as the scene if a
+                // picture was asked for, and ask once more for a normal reply.
+                if wantsPicture && scene == nil && !visible.isEmpty { scene = visible }
+                visible = ""
+                if !Task.isCancelled {
+                    let retryTurns = ChatController.appending("\n\n" + ChatPrompts.plainReplyReminder, toLastUserIn: base)
+                    let again = try await collect(turns: retryTurns, maxTokens: 160, temperature: 0.7, liveID: nil)
+                    let againText = ChatPrompts.visibleText(again)
+                    if !againText.isEmpty && !ChatPrompts.looksLikePromptText(againText) { visible = againText }
                 }
+                if visible.isEmpty { visible = ChatPrompts.fallbackLine(withPicture: wantsPicture) }
+            }
+            let finalText = visible
+            let seconds = Date().timeIntervalSince(started)
+            characters.update(replyID) { (e: inout ChatEntry) in
+                e.text = finalText
+                e.replySeconds = seconds
+            }
+            if wantsPicture && scene == nil && !Task.isCancelled {
+                // A picture was asked for but the line is missing: ask once more just for the prompt.
+                status = "Writing the picture…"
+                var extraTurns = base
+                extraTurns.append(ChatTurn(role: .assistant, content: finalText))
+                extraTurns.append(ChatTurn(role: .user, content: ChatPrompts.fallbackRequest(style: style)))
+                let extra = try await collect(turns: extraTurns, maxTokens: 160, temperature: 0.6, liveID: nil)
                 scene = ChatPrompts.scenePrompt(in: extra) ?? ChatController.firstLine(extra)
             }
-            if let scene = scene, !Task.isCancelled {
-                requestPicture(replyID: replyID, character: character, scene: scene, userText: userText)
+            if wantsPicture, let scene = scene, !Task.isCancelled {
+                requestPicture(replyID: replyID, character: character, scene: scene, userText: userText, newSeed: false)
             }
         } catch is CancellationError {
             // Stopped: keep what was written.
         } catch {
             let message = error.localizedDescription
             characters.update(replyID) { (e: inout ChatEntry) in
-                e.text = e.text.isEmpty ? "⚠️ \(message)" : e.text
+                if e.text.isEmpty { e.text = "⚠️ \(message)" }
             }
         }
     }
 
-    private func finishReply(_ replyID: UUID) {
+    /// Streams a reply. With `liveID` the text appears as it's written (prompt-like text
+    /// is never shown; the typing dots stay instead).
+    private func collect(turns: [ChatTurn], maxTokens: Int, temperature: Float, liveID: UUID?) async throws -> String {
+        var raw = ""
+        for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature) {
+            raw += piece
+            if let id = liveID {
+                let shown = ChatPrompts.visibleText(raw)
+                let safe = ChatPrompts.looksLikePromptText(shown) ? "" : shown
+                characters.update(id, persist: false) { (e: inout ChatEntry) in e.text = safe }
+            }
+            if Task.isCancelled { break }
+        }
+        return raw
+    }
+
+    /// Always ends the typing state, and never leaves an empty reply bubble.
+    private func finishReply(_ replyID: UUID, wantsPicture: Bool) {
         characters.update(replyID) { (e: inout ChatEntry) in
-            if e.text.isEmpty && e.imageStatus == nil { e.text = "…" }
+            let trimmed = e.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || ChatPrompts.looksLikePromptText(trimmed) {
+                e.text = ChatPrompts.fallbackLine(withPicture: wantsPicture || e.imageStatus != nil)
+            }
         }
         isReplying = false
         writingID = nil
@@ -202,25 +272,37 @@ final class ChatController: ObservableObject {
         replyTask = nil
     }
 
-    /// The last messages, with earlier pictures shown in the same <image> format.
-    private func history(for character: ChatCharacter, replyID: UUID, style: ChatPromptStyle) -> [ChatTurn] {
-        var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode, style: style))]
-        let recent = characters.entries(for: character.id).filter { (e: ChatEntry) -> Bool in e.id != replyID }.suffix(20)
-        for e in recent {
+    /// The messages before this reply (last 20). Earlier pictures appear only as
+    /// "[sent a photo]" so the model never learns to write prompts on its own.
+    private func history(for character: ChatCharacter, before replyID: UUID) -> [ChatTurn] {
+        var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode))]
+        let all = characters.entries(for: character.id)
+        let upTo: ArraySlice<ChatEntry>
+        if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
+        for e in upTo.suffix(20) {
             switch e.role {
             case .user:
                 var text = e.text
-                if e.photoFile != nil { text += text.isEmpty ? "[sent you a photo]" : " [attached a photo]" }
+                if e.photoFile != nil { text += text.isEmpty ? "[sent you a photo you can't see]" : " [attached a photo you can't see]" }
                 if !text.isEmpty { turns.append(ChatTurn(role: .user, content: text)) }
             case .assistant:
-                var text = e.text
-                if let scene = e.scenePrompt, e.imageStatus == .done || e.imageStatus == .queued {
-                    text += "\n\(ChatPrompts.openTag)\(scene)\(ChatPrompts.closeTag)"
-                }
+                // Old replies that were really prompts would teach the model to write them again.
+                var text = ChatPrompts.looksLikePromptText(e.text) ? "" : e.text
+                if e.imageStatus == .done { text += text.isEmpty ? "[sent a photo]" : " [sent a photo]" }
                 if !text.isEmpty && text != "…" { turns.append(ChatTurn(role: .assistant, content: text)) }
             }
         }
         return turns
+    }
+
+    nonisolated static func appending(_ extra: String, toLastUserIn turns: [ChatTurn]) -> [ChatTurn] {
+        var copy = turns
+        if let i = copy.lastIndex(where: { $0.role == .user }) {
+            copy[i] = ChatTurn(role: .user, content: copy[i].content + extra)
+        } else {
+            copy.append(ChatTurn(role: .user, content: extra.trimmingCharacters(in: .whitespacesAndNewlines)))
+        }
+        return copy
     }
 
     nonisolated static func firstLine(_ text: String) -> String? {
@@ -243,10 +325,114 @@ final class ChatController: ObservableObject {
         }
     }
 
+    // MARK: Message actions
+
+    /// Writes a new reply in place of this one (with a new picture if it had one).
+    func regenerate(_ entry: ChatEntry) {
+        guard !isReplying, entry.role == .assistant, let character = characterOwning(entry.id) else { return }
+        if entry.imageStatus == .queued { generator?.cancelTagged(entry.tag) }
+        let list = characters.entries(for: character.id)
+        guard let i = list.firstIndex(where: { $0.id == entry.id }) else { return }
+        let userText = list[..<i].last(where: { $0.role == .user })?.text ?? ""
+        let wants = entry.imageStatus != nil || entry.wantsPicture == true
+        clearTag(entry.tag)
+        characters.update(entry.id) { (e: inout ChatEntry) in
+            e.text = ""
+            e.imageStatus = nil
+            e.imageFile = nil
+            e.imageNote = nil
+            e.imagePrompt = nil
+            e.scenePrompt = nil
+            e.replySeconds = nil
+            e.wantsPicture = wants
+        }
+        startReply(character: character, userText: userText, replyID: entry.id, wantsPicture: wants)
+    }
+
+    func delete(_ entry: ChatEntry) {
+        if entry.imageStatus == .queued { generator?.cancelTagged(entry.tag) }
+        if writingID == entry.id { replyTask?.cancel() }
+        if editingEntry?.id == entry.id { cancelEdit() }
+        characters.deleteEntry(entry.id)
+    }
+
+    func copy(_ entry: ChatEntry) {
+        UIPasteboard.general.string = entry.text
+        Haptics.light()
+    }
+
+    /// "Edit message": the composer shows the text; sending continues from there.
+    func startEdit(_ entry: ChatEntry) {
+        guard entry.role == .user, !isReplying else { return }
+        editingEntry = entry
+        draft = entry.text
+    }
+
+    func cancelEdit() {
+        if editingEntry != nil { draft = "" }
+        editingEntry = nil
+    }
+
+    private func cancelPictures(from entryID: UUID, in characterID: UUID) {
+        let list = characters.entries(for: characterID)
+        guard let i = list.firstIndex(where: { $0.id == entryID }) else { return }
+        for e in list[i...] where e.imageStatus == .queued {
+            generator?.cancelTagged(e.tag)
+        }
+    }
+
+    // MARK: Picture actions
+
+    /// Stop button on the Imagine card (running or waiting in the queue).
+    func stopPicture(_ entry: ChatEntry) {
+        generator?.cancelTagged(entry.tag)
+    }
+
+    func retryPicture(_ entry: ChatEntry) {
+        guard let scene = entry.scenePrompt, let character = characterOwning(entry.id) else { return }
+        requestPicture(replyID: entry.id, character: character, scene: scene, userText: "", newSeed: false)
+    }
+
+    /// A new picture of the same scene (a different seed, so it really changes).
+    func regeneratePicture(_ entry: ChatEntry) {
+        guard let scene = entry.scenePrompt, let character = characterOwning(entry.id) else { return }
+        if entry.imageStatus == .queued { generator?.cancelTagged(entry.tag) }
+        requestPicture(replyID: entry.id, character: character, scene: scene, userText: "", newSeed: true)
+    }
+
+    /// Removes the picture from the chat and from the Gallery.
+    func deletePicture(_ entry: ChatEntry) {
+        if entry.imageStatus == .queued { generator?.cancelTagged(entry.tag) }
+        if let file = entry.imageFile, let gallery = gallery, let item = gallery.items.first(where: { $0.id == file }) {
+            gallery.delete(item)
+        }
+        characters.update(entry.id) { (e: inout ChatEntry) in
+            e.imageStatus = nil
+            e.imageFile = nil
+            e.imageNote = nil
+        }
+    }
+
+    func galleryItem(for entry: ChatEntry) -> GalleryItem? {
+        guard let f = entry.imageFile else { return nil }
+        return gallery?.items.first { $0.id == f }
+    }
+
+    private func characterOwning(_ entryID: UUID) -> ChatCharacter? {
+        guard let found = characters.entry(tag: entryID.uuidString) else { return nil }
+        return characters.characters.first { $0.id == found.characterID }
+    }
+
+    private func clearTag(_ tag: String) {
+        handledTags.remove(tag)
+        generator?.taggedResults[tag] = nil
+        generator?.taggedFailures[tag] = nil
+    }
+
     // MARK: Pictures
 
     /// Queues the picture for a reply (the generation queue does the rest).
-    func requestPicture(replyID: UUID, character: ChatCharacter, scene: String, userText: String) {
+    func requestPicture(replyID: UUID, character: ChatCharacter, scene: String, userText: String, newSeed: Bool) {
         guard let generator = generator, let models = models, let settingsStore = settingsStore,
               let gallery = gallery else { return }
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(scene)
@@ -259,7 +445,8 @@ final class ChatController: ObservableObject {
         }
         let style = ChatPromptStyle.forModel(models.selectedModel)
         let prompt = ChatPrompts.finalPrompt(character: character, scene: scene, style: style)
-        let settings = ChatController.pictureSettings(base: settingsStore.settings, character: character)
+        var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character)
+        if newSeed { settings.seed = -1 }
         let loras = ChatController.pictureLoRAs(models: models, character: character)
         characters.update(replyID) { (e: inout ChatEntry) in
             e.imageStatus = .queued
@@ -268,9 +455,7 @@ final class ChatController: ObservableObject {
             e.imageNote = nil
             e.imageFile = nil
         }
-        handledTags.remove(replyID.uuidString)
-        generator.taggedResults[replyID.uuidString] = nil
-        generator.taggedFailures[replyID.uuidString] = nil
+        clearTag(replyID.uuidString)
         engine.unload()
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
                                    model: models.selectedModel, loras: loras, gallery: gallery,
@@ -281,16 +466,6 @@ final class ChatController: ObservableObject {
                 e.imageNote = "The picture queue is full. Try again in a moment."
             }
         }
-    }
-
-    func retryPicture(_ entry: ChatEntry) {
-        guard let scene = entry.scenePrompt, let character = characterOwning(entry.id) else { return }
-        requestPicture(replyID: entry.id, character: character, scene: scene, userText: "")
-    }
-
-    private func characterOwning(_ entryID: UUID) -> ChatCharacter? {
-        guard let found = characters.entry(tag: entryID.uuidString) else { return nil }
-        return characters.characters.first { $0.id == found.characterID }
     }
 
     /// Imagine's current settings, one image, the character's fixed seed, safety words.
@@ -336,9 +511,7 @@ final class ChatController: ObservableObject {
             settings.height = 1024
         }
         let tag = "avatar:" + character.id.uuidString
-        handledTags.remove(tag)
-        generator.taggedResults[tag] = nil
-        generator.taggedFailures[tag] = nil
+        clearTag(tag)
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
                                    model: models.selectedModel,
                                    loras: ChatController.pictureLoRAs(models: models, character: character),
@@ -363,6 +536,9 @@ final class ChatController: ObservableObject {
                 e.imageFile = item.imageURL.lastPathComponent
                 e.imageStatus = .done
                 e.imageNote = nil
+                if e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    e.text = ChatPrompts.fallbackLine(withPicture: true)
+                }
             }
         }
     }
@@ -374,6 +550,9 @@ final class ChatController: ObservableObject {
             characters.update(found.entry.id) { (e: inout ChatEntry) in
                 e.imageStatus = .failed
                 e.imageNote = message
+                if e.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    e.text = ChatPrompts.fallbackLine(withPicture: true)
+                }
             }
         }
     }

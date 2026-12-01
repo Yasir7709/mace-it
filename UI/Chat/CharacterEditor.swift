@@ -44,7 +44,7 @@ struct CharacterEditor: View {
                 CharacterTextSection(title: "Personality & how to talk", text: $draft.personality,
                                      hint: "Goes into the chat model's instructions.")
                 CharacterTextSection(title: "Appearance (used in every picture)", text: $draft.appearance,
-                                     hint: "Hair, eyes, face, body type, age 21+. The scene and outfit come from the chat.")
+                                     hint: "Hair, eyes, face, body type, age 21+. Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
                 CharacterPictureSection(draft: $draft)
                 if let p = problem {
                     Section { Text(p).font(.footnote).foregroundStyle(Theme.danger) }

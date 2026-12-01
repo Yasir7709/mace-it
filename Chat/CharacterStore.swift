@@ -30,7 +30,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
 
     static func blank() -> ChatCharacter {
         ChatCharacter(id: UUID(), name: "", age: 25, avatarFile: nil, personality: "", appearance: "",
-                      useFixedSeed: false, fixedSeed: Int(UInt32.random(in: 0...999_999)), loraID: nil,
+                      useFixedSeed: true, fixedSeed: Int(UInt32.random(in: 0...999_999)), loraID: nil,
                       loraWeight: 0.8, triggerWords: "", createdAt: Date())
     }
 
@@ -40,7 +40,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
             id: UUID(), name: "Mia", age: 25, avatarFile: nil,
             personality: "Warm, playful and curious travel photographer. Talks casually like a close friend, uses short messages, light humour and the odd emoji. Loves coffee, beaches and old film cameras. Asks questions back and remembers what you told her.",
             appearance: "25-year-old woman, shoulder-length wavy auburn hair, green eyes, light freckles, warm smile, slim athletic build",
-            useFixedSeed: false, fixedSeed: 424242, loraID: nil, loraWeight: 0.8, triggerWords: "", createdAt: Date())
+            useFixedSeed: true, fixedSeed: 424242, loraID: nil, loraWeight: 0.8, triggerWords: "", createdAt: Date())
     }
 }
 
@@ -69,6 +69,12 @@ struct ChatEntry: Codable, Identifiable, Hashable {
     var imageFile: String? = nil
     var imageStatus: ChatImageStatus? = nil
     var imageNote: String? = nil
+    /// Small grey note under a message (e.g. "This chat model can't see images yet.").
+    var note: String? = nil
+    /// How long the reply took to write (seconds).
+    var replySeconds: Double? = nil
+    /// The app decided this reply comes with a picture.
+    var wantsPicture: Bool? = nil
 
     var tag: String { id.uuidString }
 }
@@ -230,6 +236,25 @@ final class CharacterStore: ObservableObject {
             if let e = list.first(where: { $0.tag == tag }) { return (cid, e) }
         }
         return nil
+    }
+
+    /// Removes one message.
+    func deleteEntry(_ entryID: UUID) {
+        for (cid, list) in conversations where list.contains(where: { $0.id == entryID }) {
+            conversations[cid] = list.filter { $0.id != entryID }
+            saveConversation(cid)
+            return
+        }
+    }
+
+    /// Removes this message and everything after it (used by Edit).
+    func truncate(from entryID: UUID) {
+        for (cid, list) in conversations {
+            guard let i = list.firstIndex(where: { $0.id == entryID }) else { continue }
+            conversations[cid] = Array(list[..<i])
+            saveConversation(cid)
+            return
+        }
     }
 
     func newChat(for id: UUID) {

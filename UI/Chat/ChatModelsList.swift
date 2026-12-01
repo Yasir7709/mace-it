@@ -47,7 +47,8 @@ struct ChatModelsList: View {
                         }
                 }
                 ForEach(BuiltInChatModel.all.filter { (b: BuiltInChatModel) -> Bool in !store.isInstalled(b.repo) }) { (b: BuiltInChatModel) in
-                    ChatDownloadCard(title: b.title, repo: b.repo, detail: b.detail)
+                    ChatDownloadCard(title: b.title, repo: b.repo, detail: b.detail, note: b.note,
+                                     large: b.approxGB * 1e9 > Double(chatModelWarningBytes))
                         .modifier(CardListRow())
                 }
                 ForEach(otherDownloads, id: \.self) { (repo: String) in
@@ -82,6 +83,7 @@ struct InstalledChatModelCard: View {
         VStack(alignment: .leading, spacing: 7) {
             ModelCardTitleRow(title: model.name, selected: selected)
             ModelBadgeRow(badges: InstalledChatModelCard.badges(for: model))
+            if model.isLarge { ChatSizeWarning() }
             Text(model.repo)
                 .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
@@ -107,9 +109,19 @@ struct ChatDownloadCard: View {
     let title: String
     let repo: String
     let detail: String
+    var note: String? = nil
+    var large: Bool = false
     @EnvironmentObject private var store: ChatModelStore
 
     private var state: ChatModelStore.DownloadState? { store.states[repo] }
+
+    private var badges: [BadgeItem] {
+        var items: [BadgeItem] = [BadgeItem(text: "Chat", color: Theme.accent),
+                                  BadgeItem(text: "MLX", color: nil),
+                                  BadgeItem(text: detail, color: nil)]
+        if let n = note { items.append(BadgeItem(text: n, color: Color(red: 1.0, green: 0.8, blue: 0.3))) }
+        return items
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -121,9 +133,8 @@ struct ChatDownloadCard: View {
                 Spacer(minLength: 6)
                 trailing
             }
-            ModelBadgeRow(badges: [BadgeItem(text: "Chat", color: Theme.accent),
-                                   BadgeItem(text: "MLX", color: nil),
-                                   BadgeItem(text: detail, color: nil)])
+            ModelBadgeRow(badges: badges)
+            if large { ChatSizeWarning() }
             ChatDownloadStatus(state: state, repo: repo) { store.dismissError(repo) }
         }
         .modifier(CardChrome(selected: false))
@@ -200,11 +211,20 @@ struct HuggingFaceImportCard: View {
                 }
                 .disabled(!valid)
             }
-            Text("Paste an MLX chat model name from huggingface.co (mlx-community, 4-bit, about 1–3B parameters fits best). Qwen, Llama, Gemma, Phi and Mistral types work.")
+            Text("Paste an MLX chat model name from huggingface.co (mlx-community, 4-bit, about 1–3B parameters fits best). Qwen, Llama, Mistral, Gemma and Phi types work; the chat template comes from the model's tokenizer config. Models over 5 GB may crash on iPhone.")
                 .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .modifier(CardChrome(selected: false))
+    }
+}
+
+/// Shown for chat models over 5 GB.
+struct ChatSizeWarning: View {
+    var body: some View {
+        Label("Over 5 GB: may crash on iPhone", systemImage: "exclamationmark.triangle.fill")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
     }
 }

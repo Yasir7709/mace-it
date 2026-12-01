@@ -6,35 +6,39 @@ import UniformTypeIdentifiers
 struct ChatComposer: View {
     let characterName: String
     @EnvironmentObject private var chat: ChatController
-    @State private var text: String = ""
     @State private var showPhotos = false
     @State private var showFiles = false
     @State private var pickedItem: PhotosPickerItem?
     @FocusState private var focused: Bool
 
     private var canSend: Bool {
-        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || chat.attachedPhoto != nil
+        !chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || chat.attachedPhoto != nil
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let editing = chat.editingEntry {
+                ChatEditBanner(text: editing.text) { chat.cancelEdit() }
+            }
             if let photo = chat.attachedPhoto {
                 ChatAttachmentThumb(image: photo) { chat.attachedPhoto = nil }
             }
-            HStack(alignment: .bottom, spacing: 8) {
+            TextField(chat.editingEntry == nil ? "Message \(characterName)…" : "Edit message…", text: $chat.draft, axis: .vertical)
+                .lineLimit(1...5)
+                .font(.system(size: 16))
+                .focused($focused)
+                .padding(.horizontal, 6)
+                .padding(.top, 6)
+            HStack(alignment: .center, spacing: 8) {
                 ChatAttachMenu(onPhotos: { showPhotos = true }, onFiles: { showFiles = true })
-                TextField("Message \(characterName)…", text: $text, axis: .vertical)
-                    .lineLimit(1...5)
-                    .font(.system(size: 16))
-                    .focused($focused)
-                    .padding(.vertical, 9)
+                ChatPhotoChip(on: chat.photoMode) { chat.photoMode.toggle() }
                 ChatModePill()
+                Spacer(minLength: 4)
                 ChatSendButton(replying: chat.isReplying, enabled: canSend) {
                     if chat.isReplying {
                         chat.stop()
                     } else {
-                        chat.send(text)
-                        text = ""
+                        chat.send(chat.draft)
                     }
                 }
             }
@@ -163,5 +167,75 @@ struct ChatAttachmentThumb: View {
                 .accessibilityLabel("Remove photo")
             }
             .padding(.top, 4)
+    }
+}
+
+/// 📷 Photo: when on, the next message always gets a picture.
+struct ChatPhotoChip: View {
+    let on: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            HStack(spacing: 3) {
+                Image(systemName: on ? "camera.fill" : "camera")
+                    .font(.system(size: 12, weight: .semibold))
+                Text("Photo")
+                    .font(.system(size: 12, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(on ? Color.white : Theme.textSecondary)
+            .padding(.horizontal, 9)
+            .frame(height: 36)
+            .background {
+                if on {
+                    Capsule().fill(Theme.accentGradient).opacity(0.85)
+                } else {
+                    Capsule().fill(Color.white.opacity(0.1))
+                }
+            }
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(on ? "Photo on: the next message gets a picture" : "Photo off")
+    }
+}
+
+/// "Edit message" panel above the text field, with an X to cancel.
+struct ChatEditBanner: View {
+    let text: String
+    let onCancel: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "pencil")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accent)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Edit message")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Button(action: onCancel) {
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Theme.textPrimary)
+                    .frame(width: 26, height: 26)
+                    .background(Circle().fill(Color.white.opacity(0.12)))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Cancel editing")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
     }
 }

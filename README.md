@@ -444,9 +444,36 @@ Models, which now has two tabs: **Image models** and **Chat models**.
    then shows it. Tap it for the normal viewer (Save, Share, Upscale…). The picture is
    also saved in the Gallery (Info shows the character's name).
 
-How pictures are made: the chat model adds a hidden line `<image>…</image>` describing
-the current scene; the app removes it from the chat and makes the picture from
-*appearance + scene + quality words for your image model* (natural sentences for
+**Pictures only when you ask.** The app (not the chat model) decides: a picture is made
+only when your latest message clearly asks to see something ("show me", "send a
+pic/photo/selfie", "make a picture", "let me see", "what are you wearing", "صورة",
+"وريني"…), or when the **📷 Photo** chip in the composer is on (it switches off after one
+message). The phrase list lives in one place, `Chat/ChatPrompts.swift` › `PictureRequest`,
+so you can add more. Any picture line the model writes on its own is removed. Replies
+that look like a prompt or tag list are written again once; the chat never shows prompt
+text or an empty bubble.
+
+**Attached photos:** the current chat models can't see images, so an attached photo gets
+the note "This chat model can't see images yet." and never starts a picture.
+
+**Actions:** under each reply: Copy, Share, Regenerate, Delete, More, and how long the reply
+took. Long-press your own message: Copy, Edit (continues the chat from the edited
+message), Delete. Long-press a picture: Save, Share, Regenerate picture, Upscale, Delete.
+The small ✕ on a picture that is being made stops it (Retry brings it back); stopping
+from Imagine updates the chat card the same way.
+
+**Same look every time:** the character's appearance is put first in every picture prompt
+with extra weight `(appearance:1.2)`, the fixed seed is on by default, and words about
+hair, eyes or face are removed from the scene the chat writes.
+
+**Bigger model:** "Qwen2.5 7B Instruct (4-bit, ~4.3 GB)" is also offered (smarter, slower).
+Any mlx-community chat model (Qwen, Llama, Mistral, Gemma) can be imported; its chat
+template is read from the model's tokenizer config. Models over 5 GB show a warning
+(they may crash on iPhone).
+
+How pictures are made: when a picture was asked for, the app tells the chat model to add
+a hidden line `<image>…</image>` describing the current scene; the app removes it from
+the chat and makes the picture from *appearance + scene + quality words for your image model* (natural sentences for
 realistic SD 1.5/SDXL, tags for Pony / Illustrious / NoobAI). It uses the image model,
 LoRAs and quality chosen in Imagine (plus the character's LoRA and fixed seed). If the
 model forgets the line when you clearly ask for a picture, the app asks once more just

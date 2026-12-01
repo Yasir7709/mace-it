@@ -147,7 +147,14 @@ final class GenerationController: ObservableObject {
     }
 
     func removeFromQueue(_ id: UUID) {
+        for job in queue where job.id == id { reportStopped(job.tag) }
         withAnimation { queue.removeAll { $0.id == id } }
+    }
+
+    /// A chat picture that was removed before it ran.
+    private func reportStopped(_ tag: String?) {
+        guard let t = tag, taggedResults[t] == nil else { return }
+        taggedFailures[t] = "The picture was stopped."
     }
 
     func moveInQueue(_ id: UUID, by offset: Int) {
@@ -162,6 +169,7 @@ final class GenerationController: ObservableObject {
     }
 
     func clearQueue() {
+        for job in queue { reportStopped(job.tag) }
         withAnimation { queue.removeAll() }
     }
 
@@ -1012,5 +1020,19 @@ extension GenerationController {
     /// True while a picture with this tag is waiting in the queue.
     func isQueued(tag: String) -> Bool {
         queue.contains { $0.tag == tag }
+    }
+}
+
+extension GenerationController {
+    /// Stops one chat picture: the running one, or removes it from the queue.
+    /// The chat card then shows "The picture was stopped." with Retry.
+    func cancelTagged(_ tag: String) {
+        if isGenerating && activeTag == tag {
+            stop()
+            return
+        }
+        if let job = queue.first(where: { $0.tag == tag }) {
+            removeFromQueue(job.id)
+        }
     }
 }
