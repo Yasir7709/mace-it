@@ -65,9 +65,9 @@ struct ImageViewer: View {
                     .appSheetStyle(detents: [.medium, .large])
             }
         }
-        .confirmationDialog("Delete this image?", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete", role: .destructive) { deleteCurrent() }
-            Button("Cancel", role: .cancel) {}
+        .themedConfirm(isPresented: $confirmDelete, title: "Delete this image?",
+                       message: "Copies already saved to Photos stay there.", confirmTitle: "Delete") {
+            deleteCurrent()
         }
         .overlay(alignment: .top) {
             if let toast = app.toast {

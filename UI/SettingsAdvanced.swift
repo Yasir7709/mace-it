@@ -74,16 +74,12 @@ struct SamplerMenu: View {
 
     var body: some View {
         let current: Sampler = settingsStore.settings.sampler
-        Menu {
-            ForEach(models.activeEngine.supportedSamplers) { (sampler: Sampler) in
-                Button {
-                    settingsStore.settings.sampler = sampler
-                } label: {
-                    if sampler == current { Label(sampler.displayName, systemImage: "checkmark") } else { Text(sampler.displayName) }
-                }
-            }
-        } label: {
-            MenuValueLabel(text: current.displayName)
+        let items: [ThemedMenuItem] = models.activeEngine.supportedSamplers.map { (sampler: Sampler) -> ThemedMenuItem in
+            ThemedMenuItem(title: sampler.displayName, selected: sampler == current,
+                           action: { settingsStore.settings.sampler = sampler })
+        }
+        ThemedMenu(items: items, title: "Sampler", width: 240) {
+            ThemedMenuLabel(text: current.displayName)
         }
     }
 }
@@ -334,12 +330,8 @@ struct ImageAdvancedContent: View {
         if models.activeEngine == .coreML {
             SettingsHairline()
             CompactRow(title: "Photos for Core ML", topic: .size) {
-                Picker("Photos for Core ML", selection: $settingsStore.settings.coreMLPhotoPad) {
-                    Text("Fit").tag(true)
-                    Text("Crop").tag(false)
-                }
-                .pickerStyle(.segmented)
-                .frame(width: 120)
+                ThemedSegmented(options: [(title: "Fit", value: true), (title: "Crop", value: false)],
+                                selection: $settingsStore.settings.coreMLPhotoPad, width: 120)
             }
         }
         SettingsHairline()
@@ -357,11 +349,12 @@ struct ImageAdvancedContent: View {
         }
         SettingsHairline()
         CompactRow(title: "Live preview", topic: .livePreview) {
-            Menu {
-                ForEach(PreviewFrequency.choices, id: \.self) { (every: Int) in
-                    Button(PreviewFrequency.label(every)) { settingsStore.settings.previewEvery = every }
-                }
-            } label: { MenuValueLabel(text: PreviewFrequency.label(s.previewEvery)) }
+            ThemedMenu(items: PreviewFrequency.choices.map { (every: Int) -> ThemedMenuItem in
+                ThemedMenuItem(title: PreviewFrequency.label(every), selected: every == s.previewEvery,
+                               action: { settingsStore.settings.previewEvery = every })
+            }, title: "Live preview", width: 230) {
+                ThemedMenuLabel(text: PreviewFrequency.label(s.previewEvery))
+            }
         }
     }
 }
@@ -382,13 +375,10 @@ struct QualityExtrasContent: View {
         let mlx: Bool = models.activeEngine == .mlx
         let xlModel: Bool = models.selectedModel?.isSDXL == true
         CompactRow(title: "CLIP skip", topic: .clipSkip) {
-            Picker("CLIP skip", selection: $settingsStore.settings.clipSkip) {
-                Text("1").tag(1)
-                Text("2").tag(2)
-            }
-            .pickerStyle(.segmented)
-            .frame(width: 96)
-            .disabled(!mlx)
+            ThemedSegmented(options: [(title: "1", value: 1), (title: "2", value: 2)],
+                            selection: $settingsStore.settings.clipSkip, width: 96)
+                .disabled(!mlx)
+                .opacity(mlx ? 1 : 0.5)
         }
         SettingsHairline()
         CompactRow(title: "Hi-res fix", topic: .hiresFix) {
@@ -446,11 +436,12 @@ struct PerformanceContent: View {
         }
         SettingsHairline()
         CompactRow(title: "Core ML runs on", topic: .computeUnits) {
-            Menu {
-                ForEach(CoreMLCompute.allCases) { (choice: CoreMLCompute) in
-                    Button(choice.displayName) { settingsStore.settings.coreMLCompute = choice }
-                }
-            } label: { MenuValueLabel(text: s.coreMLCompute.displayName) }
+            ThemedMenu(items: CoreMLCompute.allCases.map { (choice: CoreMLCompute) -> ThemedMenuItem in
+                ThemedMenuItem(title: choice.displayName, selected: choice == s.coreMLCompute,
+                               action: { settingsStore.settings.coreMLCompute = choice })
+            }, title: "Core ML runs on", width: 260) {
+                ThemedMenuLabel(text: s.coreMLCompute.displayName)
+            }
         }
         SettingsHairline()
         CompactRow(title: "Prefer Core ML", topic: .preferCoreML) {
@@ -496,7 +487,6 @@ struct StorageContent: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var models: ModelStore
     @State private var storageText = "…"
-    @State private var confirmClear = false
 
     var body: some View {
         CompactRow(title: "Models & LoRAs", topic: nil) {
@@ -509,20 +499,19 @@ struct StorageContent: View {
         }
         SettingsHairline()
         CompactRow(title: "Temporary files", topic: nil) {
-            AppTextButton(title: "Clear cache", role: .destructive) { confirmClear = true }
+            AppTextButton(title: "Clear cache", role: .destructive) { askClear() }
         }
         .task { await refreshStorage() }
-        .confirmationDialog("Clear temporary files?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear cache", role: .destructive) {
-                Task {
-                    let freed = await models.clearCache()
-                    app.showToast("Freed \(AppPaths.formatBytes(freed))")
-                    await refreshStorage()
-                }
+    }
+
+    private func askClear() {
+        PopupCenter.shared.confirm("Clear temporary files?", message: "Your models and images stay.",
+                                   confirmTitle: "Clear cache") {
+            Task {
+                let freed = await models.clearCache()
+                app.showToast("Freed \(AppPaths.formatBytes(freed))")
+                await refreshStorage()
             }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("Your models and images stay.")
         }
     }
 

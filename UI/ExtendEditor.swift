@@ -89,10 +89,8 @@ struct ExtendEditor: View {
                         .frame(height: 280)
                         .frame(maxWidth: .infinity)
 
-                    Picker("Mode", selection: $mode) {
-                        ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
+                    ThemedSegmented(options: Mode.allCases.map { (m: Mode) -> (title: String, value: Mode) in (title: m.rawValue, value: m) },
+                                    selection: $mode)
 
                     if mode == .directions {
                         HStack(spacing: 8) {
@@ -104,23 +102,14 @@ struct ExtendEditor: View {
                         AppTextButton(title: "All around", systemImage: "arrow.up.left.and.arrow.down.right") {
                             up = true; down = true; left = true; right = true
                         }
-                        Picker("Amount", selection: $amount) {
-                            Text("25%").tag(0.25)
-                            Text("50%").tag(0.5)
-                            Text("100%").tag(1.0)
-                        }
-                        .pickerStyle(.segmented)
+                        ThemedSegmented(options: [(title: "25%", value: 0.25), (title: "50%", value: 0.5), (title: "100%", value: 1.0)],
+                                        selection: $amount)
                     } else {
-                        Picker("Ratio", selection: $ratio) {
-                            ForEach(AspectRatio.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        Picker("Place original", selection: $place) {
-                            Text(placeLabel(.start)).tag(Place.start)
-                            Text("Middle").tag(Place.middle)
-                            Text(placeLabel(.end)).tag(Place.end)
-                        }
-                        .pickerStyle(.segmented)
+                        ThemedSegmented(options: AspectRatio.allCases.map { (r: AspectRatio) -> (title: String, value: AspectRatio) in (title: r.rawValue, value: r) },
+                                        selection: $ratio)
+                        ThemedSegmented(options: [(title: placeLabel(.start), value: Place.start), (title: "Middle", value: Place.middle),
+                                                  (title: placeLabel(.end), value: Place.end)],
+                                        selection: $place)
                     }
 
                     let g = generationSize

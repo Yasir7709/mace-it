@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 
 /// Create or edit a character: name, age (18+), avatar, personality, appearance,
-/// fixed seed and an optional LoRA with trigger words.
+/// fixed seed and an optional LoRA with trigger words. Themed (no system Form).
 struct CharacterEditor: View {
     let original: ChatCharacter
     @EnvironmentObject private var app: AppState
@@ -35,56 +35,49 @@ struct CharacterEditor: View {
     }
 
     var body: some View {
-        NavigationStack {
-            Form {
-                CharacterBasicsSection(draft: $draft)
-                CharacterAvatarSection(draft: draft, pending: pendingAvatar, note: note,
-                                       onPick: { showGalleryPicker = true },
-                                       onGenerate: { generateAvatar() })
-                CharacterTextSection(title: "Personality & how to talk", text: $draft.personality,
-                                     hint: "Goes into the chat model's instructions.")
-                CharacterTextSection(title: "Appearance (used in every picture)", text: $draft.appearance,
-                                     hint: "Hair, eyes, face, body type, age 21+. Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
-                CharacterPictureSection(draft: $draft)
-                if let p = problem {
-                    Section { Text(p).font(.footnote).foregroundStyle(Theme.danger) }
+        ThemedSheet(title: isNew ? "Create character" : "Edit \(original.name)", onClose: { dismiss() }) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: SettingsStyle.cardSpacing) {
+                    SettingsSectionTitle(text: "Name & age")
+                    CharacterBasicsCard(draft: $draft)
+                    SettingsSectionTitle(text: "Avatar")
+                    CharacterAvatarCard(draft: draft, pending: pendingAvatar, note: note,
+                                        onPick: { showGalleryPicker = true },
+                                        onGenerate: { generateAvatar() })
+                    SettingsSectionTitle(text: "Personality & how to talk")
+                    CharacterTextCard(text: $draft.personality, placeholder: "Warm, playful, talks casually…",
+                                      hint: "Goes into the chat model's instructions.")
+                    SettingsSectionTitle(text: "Appearance (used in every picture)")
+                    CharacterTextCard(text: $draft.appearance, placeholder: "25-year-old woman, wavy auburn hair, green eyes…",
+                                      hint: "Hair, eyes, face, body type, age 21+. Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
+                    SettingsSectionTitle(text: "Pictures")
+                    CharacterPictureCard(draft: $draft)
+                    CharacterEditorFooter(problem: problem, isNew: isNew,
+                                          onSave: { save(); dismiss() },
+                                          onDelete: { confirmDelete = true })
                 }
-                if !isNew {
-                    Section {
-                        Button("Delete character", role: .destructive) { confirmDelete = true }
-                    }
-                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 30)
             }
-            .scrollContentBackground(.hidden)
-            .navigationTitle(isNew ? "Create character" : "Edit \(original.name)")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") { save(); dismiss() }.disabled(problem != nil)
-                }
-            }
-            .sheet(isPresented: $showGalleryPicker) {
-                GalleryImagePicker { (image: UIImage) in pendingAvatar = image }
-                    .environmentObject(gallery)
-                    .appSheetStyle(detents: [.medium, .large])
-            }
-            .confirmationDialog("Delete \(original.name)?", isPresented: $confirmDelete, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) {
-                    characters.delete(original)
-                    dismiss()
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("The conversation is removed too. Pictures stay in the Gallery.")
-            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+        .sheet(isPresented: $showGalleryPicker) {
+            GalleryImagePicker { (image: UIImage) in pendingAvatar = image }
+                .environmentObject(gallery)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
+        .themedConfirm(isPresented: $confirmDelete, title: "Delete \(original.name)?",
+                       message: "Their chats are removed too. Pictures stay in the Gallery.",
+                       confirmTitle: "Delete") {
+            characters.delete(original)
+            dismiss()
         }
     }
 
     private func save() {
         characters.save(draft)
         if let image = pendingAvatar { characters.setAvatar(image, for: draft.id) }
-        if isNew { characters.selectedID = draft.id }
+        if isNew { chat.selectCharacter(draft.id) }
     }
 
     private func generateAvatar() {
@@ -98,24 +91,22 @@ struct CharacterEditor: View {
     }
 }
 
-struct CharacterBasicsSection: View {
+struct CharacterBasicsCard: View {
     @Binding var draft: ChatCharacter
 
     var body: some View {
-        Section("Name & age") {
-            TextField("Name", text: $draft.name)
-            Stepper(value: $draft.age, in: ChatCharacter.minimumAge...99) {
-                HStack {
-                    Text("Age")
-                    Spacer()
-                    Text("\(draft.age)").monospacedDigit().foregroundStyle(Theme.textSecondary)
-                }
+        CompactGroup {
+            ThemedTextField(placeholder: "Name", text: $draft.name)
+                .padding(.vertical, 8)
+            SettingsHairline()
+            CompactRow(title: "Age (18+)", topic: nil) {
+                ThemedStepper(value: draft.age, range: ChatCharacter.minimumAge...99) { (n: Int) in draft.age = n }
             }
         }
     }
 }
 
-struct CharacterAvatarSection: View {
+struct CharacterAvatarCard: View {
     let draft: ChatCharacter
     let pending: UIImage?
     let note: String?
@@ -127,7 +118,7 @@ struct CharacterAvatarSection: View {
     private var saved: ChatCharacter? { characters.characters.first { $0.id == draft.id } }
 
     var body: some View {
-        Section("Avatar") {
+        CompactGroup {
             HStack(spacing: 14) {
                 if let p = pending {
                     Image(uiImage: p).resizable().scaledToFill()
@@ -136,38 +127,38 @@ struct CharacterAvatarSection: View {
                     ChatAvatar(character: saved ?? draft, size: 64)
                 }
                 VStack(alignment: .leading, spacing: 8) {
-                    Button(action: onPick) { Label("Pick from Gallery", systemImage: "photo.on.rectangle") }
-                    Button(action: onGenerate) { Label("Generate from appearance", systemImage: "sparkles") }
+                    ThemedPillButton(title: "Pick from Gallery", systemImage: "photo.on.rectangle", style: .glass,
+                                     height: 36, action: onPick)
+                    ThemedPillButton(title: "Generate", systemImage: "sparkles", style: .gradient,
+                                     height: 36, action: onGenerate)
                 }
-                .font(.system(size: 14, weight: .medium))
-                .buttonStyle(.borderless)
             }
+            .padding(.vertical, 10)
             if let n = note {
-                Text(n).font(.footnote).foregroundStyle(Theme.textSecondary)
+                SettingsNote(text: n, color: Theme.textSecondary)
             }
         }
     }
 }
 
-struct CharacterTextSection: View {
-    let title: String
+struct CharacterTextCard: View {
     @Binding var text: String
+    let placeholder: String
     let hint: String
 
     var body: some View {
-        Section {
-            TextEditor(text: $text)
-                .frame(minHeight: 90)
-                .scrollContentBackground(.hidden)
-        } header: {
-            Text(title)
-        } footer: {
+        VStack(alignment: .leading, spacing: 6) {
+            ThemedTextField(placeholder: placeholder, text: $text, multiline: true)
             Text(hint)
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 6)
         }
     }
 }
 
-struct CharacterPictureSection: View {
+struct CharacterPictureCard: View {
     @Binding var draft: ChatCharacter
     @EnvironmentObject private var models: ModelStore
 
@@ -176,33 +167,77 @@ struct CharacterPictureSection: View {
                 set: { (v: String) in if let n = Int(v.filter { $0.isNumber }) { draft.fixedSeed = min(n, Int(UInt32.max)) } })
     }
 
+    private var loraName: String {
+        guard let id = draft.loraID, let l = models.loras.first(where: { $0.id == id }) else { return "None" }
+        return l.displayName
+    }
+
+    private var loraItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "None", selected: draft.loraID == nil,
+                                                      action: { draft.loraID = nil })]
+        for l in models.loras {
+            items.append(ThemedMenuItem(title: l.displayName, subtitle: l.familyValue.displayName,
+                                        selected: draft.loraID == l.id, action: { draft.loraID = l.id }))
+        }
+        return items
+    }
+
     var body: some View {
-        Section {
-            Toggle("Fixed seed (same look every time)", isOn: $draft.useFixedSeed)
+        CompactGroup {
+            ThemedToggleRow(title: "Fixed seed", subtitle: "Same look every time", isOn: $draft.useFixedSeed)
             if draft.useFixedSeed {
-                TextField("Seed", text: seedText)
+                ThemedTextField(placeholder: "Seed", text: seedText)
                     .keyboardType(.numberPad)
-                    .monospacedDigit()
+                    .padding(.bottom, 8)
             }
-            Picker("LoRA", selection: $draft.loraID) {
-                Text("None").tag(UUID?.none)
-                ForEach(models.loras) { (l: ImportedLoRA) in
-                    Text(l.displayName).tag(UUID?.some(l.id))
+            SettingsHairline()
+            CompactRow(title: "LoRA", topic: nil) {
+                ThemedMenu(items: loraItems, title: "LoRA", width: 260) {
+                    ThemedMenuLabel(text: loraName)
                 }
             }
             if draft.loraID != nil {
-                HStack {
-                    Text("Weight")
-                    Slider(value: $draft.loraWeight, in: -1...2, step: 0.05)
-                    Text(String(format: "%.2f", draft.loraWeight)).monospacedDigit().frame(width: 44, alignment: .trailing)
+                HStack(spacing: 10) {
+                    Text("Weight").font(Theme.body).foregroundStyle(Theme.textPrimary)
+                    Slider(value: $draft.loraWeight, in: -1...2, step: 0.05).tint(Theme.accent)
+                    Text(String(format: "%.2f", draft.loraWeight))
+                        .font(.system(size: 14, weight: .medium).monospacedDigit())
+                        .frame(width: 44, alignment: .trailing)
                 }
-                TextField("Trigger words (optional)", text: $draft.triggerWords)
+                .frame(minHeight: 44)
+                ThemedTextField(placeholder: "Trigger words (optional)", text: $draft.triggerWords)
+                    .padding(.bottom, 8)
             }
-        } header: {
-            Text("Pictures")
-        } footer: {
-            Text("Pictures use the image model, LoRAs and quality chosen in Imagine. The character's LoRA is added on top (MLX models only).")
+            SettingsNote(text: "Pictures use the image model, LoRAs and quality chosen in Imagine. The character's LoRA is added on top (MLX models only).")
         }
+    }
+}
+
+struct CharacterEditorFooter: View {
+    let problem: String?
+    let isNew: Bool
+    let onSave: () -> Void
+    let onDelete: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            if let p = problem {
+                Text(p).font(.footnote).foregroundStyle(Theme.danger)
+            }
+            ThemedPillButton(title: isNew ? "Create character" : "Save", style: .primary, action: onSave)
+                .disabled(problem != nil)
+                .opacity(problem == nil ? 1 : 0.5)
+            if !isNew {
+                Button(action: onDelete) {
+                    Text("Delete character")
+                        .font(.system(size: 14, weight: .medium))
+                        .foregroundStyle(Theme.danger)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.top, 8)
     }
 }
 
@@ -216,8 +251,7 @@ struct GalleryImagePicker: View {
                                        GridItem(.flexible(), spacing: 3)]
 
     var body: some View {
-        VStack(spacing: 0) {
-            SheetHeader(title: "Pick from Gallery") { dismiss() }
+        ThemedSheet(title: "Pick from Gallery", onClose: { dismiss() }) {
             if gallery.items.isEmpty {
                 Text("No images yet.").foregroundStyle(Theme.textSecondary).frame(maxHeight: .infinity)
             } else {

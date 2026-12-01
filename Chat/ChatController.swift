@@ -134,7 +134,7 @@ final class ChatController: ObservableObject {
         guard !isReplying, let character = characters.selected else { return }
         guard !trimmed.isEmpty || attachedPhoto != nil else { return }
         if let editing = editingEntry {
-            cancelPictures(from: editing.id, in: character.id)
+            cancelPictures(from: editing.id)
             characters.truncate(from: editing.id)
             editingEntry = nil
         }
@@ -150,10 +150,12 @@ final class ChatController: ObservableObject {
         }
         attachedPhoto = nil
         draft = ""
-        characters.append(user, to: character.id)
-        var reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: Date())
+        let conversationID = characters.ensureCurrentConversation()
+        characters.append(user, to: conversationID)
+        // A moment later than the user message, so the order is always user → reply.
+        var reply = ChatEntry(id: UUID(), role: .assistant, text: "", createdAt: user.createdAt.addingTimeInterval(0.001))
         reply.wantsPicture = wantsPicture
-        characters.append(reply, to: character.id)
+        characters.append(reply, to: conversationID)
         startReply(character: character, userText: trimmed, replyID: reply.id, wantsPicture: wantsPicture)
     }
 
@@ -170,14 +172,31 @@ final class ChatController: ObservableObject {
         replyTask?.cancel()
     }
 
+    /// "New chat": the old chat is kept in the history (its pictures keep coming).
     func newChat() {
-        guard let id = characters.selectedID else { return }
         if isReplying { replyTask?.cancel() }
         cancelEdit()
-        for e in characters.entries(for: id) where e.imageStatus == .queued {
-            generator?.cancelTagged(e.tag)
-        }
-        characters.newChat(for: id)
+        characters.startNewChat()
+    }
+
+    /// Opens a chat from the history drawer.
+    func openConversation(_ id: UUID) {
+        if isReplying { replyTask?.cancel() }
+        cancelEdit()
+        characters.open(id)
+    }
+
+    /// Character picker: opens that character's most recent chat (or a new one).
+    func selectCharacter(_ id: UUID) {
+        if isReplying { replyTask?.cancel() }
+        cancelEdit()
+        characters.selectCharacter(id)
+    }
+
+    /// All messages of the chat that holds this message.
+    private func conversationEntries(containing entryID: UUID) -> [ChatEntry] {
+        guard let found = characters.entry(tag: entryID.uuidString) else { return [] }
+        return characters.entries(conversation: found.conversationID)
     }
 
     private func runReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
@@ -276,7 +295,7 @@ final class ChatController: ObservableObject {
     /// "[sent a photo]" so the model never learns to write prompts on its own.
     private func history(for character: ChatCharacter, before replyID: UUID) -> [ChatTurn] {
         var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode))]
-        let all = characters.entries(for: character.id)
+        let all = conversationEntries(containing: replyID)
         let upTo: ArraySlice<ChatEntry>
         if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
         for e in upTo.suffix(20) {
@@ -331,7 +350,7 @@ final class ChatController: ObservableObject {
     func regenerate(_ entry: ChatEntry) {
         guard !isReplying, entry.role == .assistant, let character = characterOwning(entry.id) else { return }
         if entry.imageStatus == .queued { generator?.cancelTagged(entry.tag) }
-        let list = characters.entries(for: character.id)
+        let list = conversationEntries(containing: entry.id)
         guard let i = list.firstIndex(where: { $0.id == entry.id }) else { return }
         let userText = list[..<i].last(where: { $0.role == .user })?.text ?? ""
         let wants = entry.imageStatus != nil || entry.wantsPicture == true
@@ -373,8 +392,8 @@ final class ChatController: ObservableObject {
         editingEntry = nil
     }
 
-    private func cancelPictures(from entryID: UUID, in characterID: UUID) {
-        let list = characters.entries(for: characterID)
+    private func cancelPictures(from entryID: UUID) {
+        let list = conversationEntries(containing: entryID)
         guard let i = list.firstIndex(where: { $0.id == entryID }) else { return }
         for e in list[i...] where e.imageStatus == .queued {
             generator?.cancelTagged(e.tag)

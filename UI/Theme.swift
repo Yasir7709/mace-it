@@ -7,8 +7,9 @@ enum Theme {
     static let background = Color.black
     static let cyan = Color(red: 0.20, green: 0.85, blue: 1.00)
     static let violet = Color(red: 0.62, green: 0.38, blue: 1.00)
-    /// The single accent colour (between the icon's cyan and violet glow).
-    static let accent = Color(red: 0.42, green: 0.62, blue: 1.00)
+    /// Small tints only (toggles, sliders, progress). A violet from the gradient, so
+    /// nothing in the app ever looks like default iOS blue. See CLAUDE.md.
+    static let accent = Color(red: 0.58, green: 0.46, blue: 1.00)
     static let accentGradient = LinearGradient(colors: [cyan, violet], startPoint: .leading, endPoint: .trailing)
     static let textPrimary = Color.white
     static let textSecondary = Color.white.opacity(0.62)
@@ -17,11 +18,16 @@ enum Theme {
     static let fillStrong = Color.white.opacity(0.12)    // buttons
     static let stroke = Color.white.opacity(0.10)
     static let danger = Color(red: 1.00, green: 0.42, blue: 0.42)
+    /// Dark glass surfaces (cards, popups) and their 1pt border.
+    static let surface = Color(white: 0.09)
+    static let border = Color.white.opacity(0.12)
+    static let dim = Color.black.opacity(0.55)
 
     // Shape
     static let radiusSmall: CGFloat = 12
     static let radius: CGFloat = 18
     static let radiusLarge: CGFloat = 26
+    static let radiusPopup: CGFloat = 22
 
     // Spacing
     static let gap: CGFloat = 8

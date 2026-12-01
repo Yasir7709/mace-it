@@ -13,11 +13,9 @@ struct RootView: View {
     @Environment(\.scenePhase) private var scenePhase
 
     @State private var pickerItem: PhotosPickerItem?
-    @State private var showError = false
     /// Left over from last time: the app was closed before an SDXL image was saved.
     @State private var pendingInfo: PendingDecodeInfo?
     @State private var pendingNote = ""
-    @State private var showPending = false
 
     // The body is split into small pieces: one long chain of modifiers is too much for
     // the Swift 6.1 type checker (Xcode 16.4) to handle in reasonable time.
@@ -29,11 +27,6 @@ struct RootView: View {
             .onAppear { appeared() }
             .onChange(of: app.tab) { (_: AppTab, tab: AppTab) in
                 tabChanged(tab)
-            }
-            .alert(pendingTitle, isPresented: $showPending, presenting: pendingInfo) { (info: PendingDecodeInfo) in
-                pendingActions(info)
-            } message: { (_: PendingDecodeInfo) in
-                Text(pendingMessage)
             }
     }
 
@@ -51,6 +44,11 @@ struct RootView: View {
             if app.tab == .imagine {
                 ComposerView()
                     .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .overlay {
+            if app.tab == .chat && app.showChatDrawer {
+                ChatHistoryDrawer()
             }
         }
         .overlay(alignment: .top) { toastOverlay }
@@ -128,9 +126,8 @@ struct RootView: View {
                           allowsMultipleSelection: false) { (result: Result<[URL], Error>) in
                 imageFileImported(result)
             }
-            .confirmationDialog("Delete this image?", isPresented: deleteBinding, titleVisibility: .visible) {
-                Button("Delete", role: .destructive) { confirmDelete() }
-                Button("Cancel", role: .cancel) { app.pendingDelete = nil }
+            .onChange(of: app.pendingDelete) { (_: GalleryItem?, item: GalleryItem?) in
+                if item != nil { askDelete() }
             }
     }
 
@@ -153,12 +150,9 @@ struct RootView: View {
                 upscaleSaved(done)
             }
             .onChange(of: generator.errorMessage) { (_: String?, message: String?) in
-                showError = message != nil
-            }
-            .alert("Generation", isPresented: $showError) {
-                Button("OK") { generator.errorMessage = nil }
-            } message: {
-                Text(generator.errorMessage ?? "")
+                if let m = message {
+                    PopupCenter.shared.notice("Generation", message: m) { generator.errorMessage = nil }
+                }
             }
             .modifier(SettingsObservers(onLoRAsChanged: speedLoRAsChanged,
                                         onModelChanged: modelChanged,
@@ -273,7 +267,7 @@ struct RootView: View {
             // Don't load the big model first: "Finish last image" needs the memory.
             pendingInfo = info
             pendingNote = PendingDecode.crashNote(for: info)
-            showPending = true
+            showPendingPopup(info)
         } else {
             preloadSelectedModel()
         }
@@ -290,21 +284,31 @@ struct RootView: View {
         return pendingNote + extra
     }
 
-    @ViewBuilder
-    private func pendingActions(_ info: PendingDecodeInfo) -> some View {
+    /// "Finish last image?" (themed): Finish / Discard, or just OK when nothing was saved.
+    private func showPendingPopup(_ info: PendingDecodeInfo) {
+        let discard: () -> Void = {
+            PendingDecode.clear()
+            preloadSelectedModel()
+        }
         if PendingDecode.hasLatents {
-            Button("Finish last image") {
+            PopupCenter.shared.choice(pendingTitle, message: pendingMessage, confirmTitle: "Finish last image",
+                                      cancelTitle: "Discard", onConfirm: {
                 Task {
                     let message = await generator.finishPending(info, gallery: gallery)
                     app.showToast(message)
                     preloadSelectedModel()
                 }
-            }
+            }, onCancel: discard)
+        } else {
+            PopupCenter.shared.notice(pendingTitle, message: pendingMessage, onDismiss: discard)
         }
-        Button(PendingDecode.hasLatents ? "Discard" : "OK", role: .cancel) {
-            PendingDecode.clear()
-            preloadSelectedModel()
-        }
+    }
+
+    /// Delete confirmation for an image (from a long-press menu).
+    private func askDelete() {
+        PopupCenter.shared.choice("Delete this image?", message: nil, confirmTitle: "Delete", cancelTitle: "Cancel",
+                                  destructive: true, onConfirm: { confirmDelete() },
+                                  onCancel: { app.pendingDelete = nil })
     }
 
     /// On a model switch: its linked preset (if auto-apply is on), otherwise its saved

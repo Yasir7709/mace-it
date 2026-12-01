@@ -30,11 +30,10 @@ struct SettingsSheet: View {
             .scrollDismissesKeyboard(.interactively)
         }
         .background(SettingsBackground().ignoresSafeArea())
-        .alert("Reset all settings?", isPresented: $confirmReset) {
-            Button("Reset", role: .destructive) { resetAll() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("All settings go back to their defaults. Your models, LoRAs and images are not affected.")
+        .themedConfirm(isPresented: $confirmReset, title: "Reset all settings?",
+                       message: "All settings go back to their defaults. Your models, LoRAs and images are not affected.",
+                       confirmTitle: "Reset") {
+            resetAll()
         }
         .onAppear { settingsStore.ensureSamplerSupported(by: models.activeEngine) }
     }

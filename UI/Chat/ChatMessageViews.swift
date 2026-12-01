@@ -32,6 +32,7 @@ struct UserMessageView: View {
                         .disabled(chat.isReplying)
                     Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
                 }
+                .tint(Color.primary)
             if let note = entry.note {
                 Label(note, systemImage: "eye.slash")
                     .font(.system(size: 11))
@@ -45,16 +46,20 @@ struct UserMessageView: View {
 
 struct UserBubble: View {
     let entry: ChatEntry
+    @State private var viewing = false
+
+    private var photoURL: URL? {
+        entry.photoFile.map { CharacterStore.attachmentsFolder.appendingPathComponent($0) }
+    }
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 6) {
-            if let file = entry.photoFile,
-               let image = UIImage(contentsOfFile: CharacterStore.attachmentsFolder.appendingPathComponent(file).path) {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: 150, height: 150)
-                    .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
+            if let url = photoURL, let image = UIImage(contentsOfFile: url.path) {
+                ChatAttachmentImage(image: image)
+                    .onTapGesture { viewing = true }
+                    .fullScreenCover(isPresented: $viewing) {
+                        ChatAttachmentViewer(url: url) { viewing = false }
+                    }
             }
             if !entry.text.isEmpty {
                 Text(entry.text)
@@ -91,6 +96,7 @@ struct AssistantMessageView: View {
                             .disabled(chat.isReplying)
                         Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
                     }
+                    .tint(Color.primary)
             }
             if entry.imageStatus != nil {
                 ChatImagineCard(entry: entry)
@@ -135,6 +141,20 @@ struct ChatReplyActions: View {
     let entry: ChatEntry
     @EnvironmentObject private var chat: ChatController
 
+    private var moreItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Copy text", systemImage: "doc.on.doc", action: { chat.copy(entry) })]
+        if let prompt = entry.imagePrompt {
+            items.append(ThemedMenuItem(title: "Copy picture prompt", systemImage: "text.quote", action: {
+                UIPasteboard.general.string = prompt
+                Haptics.light()
+            }))
+        }
+        items.append(ThemedMenuItem(title: "Regenerate", systemImage: "arrow.clockwise", disabled: chat.isReplying,
+                                    action: { chat.regenerate(entry) }))
+        items.append(ThemedMenuItem(title: "Delete", systemImage: "trash", destructive: true, action: { chat.delete(entry) }))
+        return items
+    }
+
     var body: some View {
         HStack(spacing: 2) {
             ChatActionIcon(systemImage: "doc.on.doc", label: "Copy") { chat.copy(entry) }
@@ -145,18 +165,7 @@ struct ChatReplyActions: View {
             ChatActionIcon(systemImage: "arrow.clockwise", label: "Regenerate") { chat.regenerate(entry) }
                 .disabled(chat.isReplying)
             ChatActionIcon(systemImage: "trash", label: "Delete") { chat.delete(entry) }
-            Menu {
-                Button { chat.copy(entry) } label: { Label("Copy text", systemImage: "doc.on.doc") }
-                if let prompt = entry.imagePrompt {
-                    Button {
-                        UIPasteboard.general.string = prompt
-                        Haptics.light()
-                    } label: { Label("Copy picture prompt", systemImage: "text.quote") }
-                }
-                Button { chat.regenerate(entry) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
-                    .disabled(chat.isReplying)
-                Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
-            } label: {
+            ThemedMenu(items: moreItems, width: 240) {
                 ChatActionIconLabel(systemImage: "ellipsis")
             }
             .accessibilityLabel("More")
@@ -239,6 +248,7 @@ struct ChatImagineCard: View {
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .onTapGesture { open() }
             .contextMenu { ChatPictureMenu(entry: entry, item: galleryItem) }
+            .tint(Color.primary)
     }
 
     @ViewBuilder
@@ -304,11 +314,49 @@ struct ChatPictureMenu: View {
             Button { chat.regeneratePicture(entry) } label: { Label("Regenerate picture", systemImage: "arrow.clockwise") }
         }
         if let item = item {
-            UpscaleMenu(item: item)
+            UpscaleContextButtons(item: item)
         }
         if entry.imageStatus == .queued {
             Button { chat.stopPicture(entry) } label: { Label("Stop", systemImage: "xmark") }
         }
         Button(role: .destructive) { chat.deletePicture(entry) } label: { Label("Delete", systemImage: "trash") }
+    }
+}
+
+/// Attached photo: rounded, the whole picture visible (aspect fit), at most ~60% wide.
+struct ChatAttachmentImage: View {
+    let image: UIImage
+
+    var body: some View {
+        let screen: CGFloat = UIScreen.main.bounds.width
+        let maxW: CGFloat = screen * 0.6
+        let aspect: CGFloat = image.size.height > 0 ? image.size.width / image.size.height : 1
+        let w: CGFloat = min(maxW, aspect >= 1 ? maxW : maxW * max(0.5, aspect))
+        Image(uiImage: image)
+            .resizable()
+            .aspectRatio(aspect, contentMode: .fit)
+            .frame(width: w)
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .accessibilityLabel("Attached photo. Tap to view")
+    }
+}
+
+/// Full-screen view of an attached photo (pinch to zoom).
+struct ChatAttachmentViewer: View {
+    let url: URL
+    let onClose: () -> Void
+
+    var body: some View {
+        ZStack(alignment: .topTrailing) {
+            Color.black.ignoresSafeArea()
+            FullImage(url: url, onSingleTap: {})
+                .ignoresSafeArea()
+            ThemedCloseButton(action: onClose)
+                .padding(.trailing, 12)
+                .padding(.top, 8)
+        }
+        .preferredColorScheme(.dark)
     }
 }

@@ -12,10 +12,7 @@ struct ModelsView: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var showImporter = false
-    @State private var showMessages = false
-    @State private var renaming: ImportedModel?
     @State private var recommendedFor: ImportedModel?
-    @State private var renameText: String = ""
     @State private var showIncompatible = false
 
     /// .safetensors, .zip, .mlmodelc / .mlpackage (folders) and plain files.
@@ -54,12 +51,10 @@ struct ModelsView: View {
             filesPicked(result)
         }
         .onChange(of: models.importMessages) { (_: [String], messages: [String]) in
-            showMessages = !messages.isEmpty
-        }
-        .alert("Import", isPresented: $showMessages) {
-            Button("OK") { models.importMessages = [] }
-        } message: {
-            Text(models.importMessages.joined(separator: "\n\n"))
+            if !messages.isEmpty {
+                PopupCenter.shared.notice("Import", message: messages.joined(separator: "\n\n"))
+                models.importMessages = []
+            }
         }
     }
 
@@ -71,24 +66,6 @@ struct ModelsView: View {
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
-        .alert("Rename model", isPresented: renameBinding) {
-            TextField("Name", text: $renameText)
-            Button("Save") {
-                if let model = renaming { models.rename(model.id, to: renameText) }
-                renaming = nil
-            }
-            Button("Use automatic name") {
-                if let model = renaming { models.rename(model.id, to: "") }
-                renaming = nil
-            }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        } message: {
-            Text("Shown on the model chip and in image info.")
-        }
-    }
-
-    private var renameBinding: Binding<Bool> {
-        Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })
     }
 
     private var modelsSection: some View {
@@ -125,6 +102,7 @@ struct ModelsView: View {
                     Label("Delete", systemImage: "trash")
                 }
             }
+            .tint(Color.primary)
             .onTapGesture {
                 withAnimation(appSpring) { models.select(model) }
                 settingsStore.ensureSamplerSupported(by: model.engine)
@@ -233,8 +211,13 @@ struct ModelsView: View {
     }
 
     private func startRename(_ model: ImportedModel) {
-        renameText = model.customName ?? model.displayName
-        renaming = model
+        let id = model.id
+        PopupCenter.shared.prompt("Rename model", message: "Shown on the model chip and in image info.",
+                                  text: model.customName ?? model.displayName,
+                                  secondaryTitle: "Use automatic name",
+                                  onSecondary: { models.rename(id, to: "") }) { (name: String) in
+            models.rename(id, to: name)
+        }
     }
 
     private var header: some View {

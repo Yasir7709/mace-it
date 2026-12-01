@@ -43,5 +43,7 @@ extension View {
             .environmentObject(ChatModelStore.shared)
             .environmentObject(ChatEngine.shared)
             .environmentObject(ChatController.shared)
+            // Themed popups (PopupCenter) appear on top of this screen / sheet.
+            .themedPopupHost()
     }
 }

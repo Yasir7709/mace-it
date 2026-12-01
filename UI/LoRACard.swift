@@ -62,14 +62,17 @@ struct SDXLImportSizeRow: View {
         .modifier(CardChrome(selected: false))
     }
 
+    private var sizeItems: [ThemedMenuItem] {
+        [ThemedMenuItem(title: "Automatic", subtitle: "\(autoBits == 4 ? "4-bit" : "8-bit") on this phone",
+                        selected: choice == "auto", action: { choice = "auto" }),
+         ThemedMenuItem(title: "Balanced (8-bit)", subtitle: "≈ 4.4 GB, a little better quality",
+                        selected: choice == "8", action: { choice = "8" }),
+         ThemedMenuItem(title: "Small (4-bit)", subtitle: "≈ 3 GB, needs less memory",
+                        selected: choice == "4", action: { choice = "4" })]
+    }
+
     private var sizeMenu: some View {
-        Menu {
-            Picker("SDXL import size", selection: $choice) {
-                Text("Automatic (\(autoBits == 4 ? "4-bit" : "8-bit") on this phone)").tag("auto")
-                Text("Balanced (8-bit)").tag("8")
-                Text("Small (4-bit)").tag("4")
-            }
-        } label: {
+        ThemedMenu(items: sizeItems, title: "SDXL import size", width: 260) {
             Text(label)
                 .font(.system(size: 12, weight: .semibold))
                 .lineLimit(1)
@@ -145,8 +148,6 @@ struct LoRACard: View {
     @EnvironmentObject private var generator: GenerationController
     @EnvironmentObject private var settingsStore: SettingsStore
     @State private var weight: Double = 0.8
-    @State private var renaming = false
-    @State private var newName = ""
 
     private var compat: LoRACompatibility { models.compatibility(lora) }
     private var expanded: Bool { lora.enabled && compat.isUsable }
@@ -166,17 +167,10 @@ struct LoRACard: View {
         }
         .modifier(CardChrome(selected: expanded))
         .opacity(compat.isUsable ? 1 : 0.55)
-        .contextMenu { menuItems }
+        .contextMenu { contextItems }
+        .tint(Color.primary)
         .onAppear { weight = lora.weight }
         .onChange(of: lora.weight) { (_: Double, w: Double) in weight = w }
-        .alert("Rename LoRA", isPresented: $renaming) {
-            TextField("Name", text: $newName)
-            Button("Save") { models.renameLoRA(lora.id, to: newName) }
-            Button("Use file name") { models.renameLoRA(lora.id, to: "") }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("File: \(lora.name)")
-        }
     }
 
     private var enabledBinding: Binding<Bool> {
@@ -192,9 +186,7 @@ struct LoRACard: View {
 
     private var menuButton: AnyView {
         AnyView(
-            Menu {
-                menuItems
-            } label: {
+            ThemedMenu(items: themedItems, title: lora.displayName, width: 270) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(Theme.textSecondary)
@@ -205,44 +197,49 @@ struct LoRACard: View {
         )
     }
 
+    private func rename() {
+        let id = lora.id
+        PopupCenter.shared.prompt("Rename LoRA", message: "File: \(lora.name)", text: lora.displayName,
+                                  secondaryTitle: "Use file name",
+                                  onSecondary: { models.renameLoRA(id, to: "") }) { (name: String) in
+            models.renameLoRA(id, to: name)
+        }
+    }
+
+    private func testLoRA() {
+        generator.testLoRA(lora, model: models.selectedModel, settings: settingsStore.settings, prompt: app.prompt)
+    }
+
+    /// The "..." menu (themed).
+    private var themedItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [
+            ThemedMenuItem(title: "Test LoRA", systemImage: "checkmark.seal",
+                           disabled: !compat.isUsable || generator.isGenerating, action: { testLoRA() }),
+            ThemedMenuItem(title: "Rename", systemImage: "pencil", action: { rename() })
+        ]
+        for word in (lora.triggerWords ?? []).prefix(6) {
+            items.append(ThemedMenuItem(title: "Add “\(word)”", subtitle: "Trigger word", systemImage: "text.badge.plus",
+                                        action: { addToPrompt(word) }))
+        }
+        items.append(ThemedMenuItem.divider())
+        var info: String = layersText
+        if case .incompatible(let reason) = compat { info = reason }
+        items.append(ThemedMenuItem(title: info, systemImage: "info.circle", disabled: true))
+        items.append(ThemedMenuItem(title: "Delete", systemImage: "trash", destructive: true,
+                                    action: { withAnimation { models.deleteLoRA(lora) } }))
+        return items
+    }
+
+    /// Long-press menu (plain buttons only).
     @ViewBuilder
-    private var menuItems: some View {
-        Button {
-            generator.testLoRA(lora, model: models.selectedModel, settings: settingsStore.settings, prompt: app.prompt)
-        } label: {
-            Label("Test LoRA", systemImage: "checkmark.seal")
-        }
-        .disabled(!compat.isUsable || generator.isGenerating)
-        Button {
-            newName = lora.displayName
-            renaming = true
-        } label: {
-            Label("Rename", systemImage: "pencil")
-        }
-        triggerWordsMenu
-        Section {
-            Text(layersText)
-            if case .incompatible(let reason) = compat {
-                Text(reason)
-            }
-        }
+    private var contextItems: some View {
+        Button { testLoRA() } label: { Label("Test LoRA", systemImage: "checkmark.seal") }
+            .disabled(!compat.isUsable || generator.isGenerating)
+        Button { rename() } label: { Label("Rename", systemImage: "pencil") }
         Button(role: .destructive) {
             withAnimation { models.deleteLoRA(lora) }
         } label: {
             Label("Delete", systemImage: "trash")
-        }
-    }
-
-    @ViewBuilder
-    private var triggerWordsMenu: some View {
-        if let words = lora.triggerWords, !words.isEmpty {
-            Menu {
-                ForEach(words, id: \.self) { (word: String) in
-                    Button(word) { addToPrompt(word) }
-                }
-            } label: {
-                Label("Add trigger word", systemImage: "text.badge.plus")
-            }
         }
     }
 

@@ -93,24 +93,23 @@ struct RecommendedSheet: View {
             samplerRow
             if current.engine == .mlx {
                 CompactRow(title: "CLIP skip", topic: .clipSkip) {
-                    Picker("CLIP skip", selection: $clipSkip) {
-                        Text("1").tag(1)
-                        Text("2").tag(2)
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 96)
+                    ThemedSegmented(options: [(title: "1", value: 1), (title: "2", value: 2)], selection: $clipSkip, width: 96)
                 }
             }
         }
     }
 
+    private var samplerItems: [ThemedMenuItem] {
+        current.engine.supportedSamplers.map { (s: Sampler) -> ThemedMenuItem in
+            ThemedMenuItem(title: s.displayName, selected: s == sampler, action: { sampler = s })
+        }
+    }
+
     private var samplerRow: some View {
         CompactRow(title: "Sampler", topic: .sampler) {
-            Menu {
-                ForEach(current.engine.supportedSamplers) { (s: Sampler) in
-                    Button(s.displayName) { sampler = s }
-                }
-            } label: { MenuValueLabel(text: sampler.displayName) }
+            ThemedMenu(items: samplerItems, title: "Sampler", width: 240) {
+                ThemedMenuLabel(text: sampler.displayName)
+            }
         }
     }
 

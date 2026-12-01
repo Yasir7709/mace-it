@@ -444,6 +444,14 @@ Models, which now has two tabs: **Image models** and **Chat models**.
    then shows it. Tap it for the normal viewer (Save, Share, Upscale…). The picture is
    also saved in the Gallery (Info shows the character's name).
 
+**Chat history:** every chat is saved on the iPhone. The pencil button starts a **New chat**
+and keeps the old one. In the Chat tab the ☰ button opens the **Chats** drawer: search
+(titles and messages), New chat, Pinned, Today, Yesterday, Previous 7 days and Older. Each
+row shows the character, an automatic title from your first message, the last message
+and the time. Swipe or long-press a row to Rename, Pin/Unpin or Delete. Deleting a chat
+never deletes its pictures from the Gallery. **Models** is at the bottom of the drawer.
+Picking another character opens that character's latest chat (or a new one).
+
 **Pictures only when you ask.** The app (not the chat model) decides: a picture is made
 only when your latest message clearly asks to see something ("show me", "send a
 pic/photo/selfie", "make a picture", "let me see", "what are you wearing", "صورة",
@@ -517,6 +525,10 @@ MLXSwiftLM, SwiftTransformers, SwiftCollections, SwiftCrypto and SwiftASN1 (use
 - **Storage:** each model is about 2–4 GB.
 
 ## Project layout (for the curious)
+
+Design rules for future changes (dark theme, themed menus and popups only, no default iOS
+blue) are in `CLAUDE.md`; the shared pieces are in `UI/Theme.swift` and
+`UI/ThemedComponents.swift`.
 
 ```
 project.yml                  XcodeGen description (turned into an Xcode project in the cloud)

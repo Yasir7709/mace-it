@@ -61,16 +61,13 @@ struct GalleryView: View {
             }
         }
         .animation(appSpring, value: selecting)
-        .confirmationDialog("Delete \(selected.count) image\(selected.count == 1 ? "" : "s")?",
-                            isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("Delete \(selected.count)", role: .destructive) {
-                for item in selectedItems { gallery.delete(item) }
-                selected.removeAll()
-                selecting = false
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("They are removed from Lumina. Copies already saved to Photos stay there.")
+        .themedConfirm(isPresented: $confirmDelete,
+                       title: "Delete \(selected.count) image\(selected.count == 1 ? "" : "s")?",
+                       message: "They are removed from the app. Copies already saved to Photos stay there.",
+                       confirmTitle: "Delete \(selected.count)") {
+            for item in selectedItems { gallery.delete(item) }
+            selected.removeAll()
+            selecting = false
         }
     }
 

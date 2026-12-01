@@ -47,6 +47,8 @@ final class AppState: ObservableObject {
     @Published var showModelsSheet: Bool = false
     /// Open the Models screen on its "Chat models" tab.
     @Published var modelsShowChat: Bool = false
+    /// Chat tab: the history drawer (opened by the ☰ button).
+    @Published var showChatDrawer: Bool = false
     @Published var showPhotoPicker: Bool = false
     @Published var showCamera: Bool = false
     @Published var showImageFileImporter: Bool = false

@@ -77,56 +77,6 @@ struct ChatComposer: View {
     }
 }
 
-struct ChatAttachMenu: View {
-    let onPhotos: () -> Void
-    let onFiles: () -> Void
-
-    var body: some View {
-        Menu {
-            Button(action: onPhotos) { Label("Photos", systemImage: "photo.on.rectangle") }
-            Button(action: onFiles) { Label("Files", systemImage: "folder") }
-        } label: {
-            Image(systemName: "plus")
-                .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
-                .frame(width: 36, height: 36)
-                .background(Circle().fill(Color.white.opacity(0.1)))
-        }
-        .accessibilityLabel("Attach a photo")
-    }
-}
-
-/// "Fast" (short replies) / "Detailed" (longer replies).
-struct ChatModePill: View {
-    @EnvironmentObject private var chat: ChatController
-
-    var body: some View {
-        Menu {
-            ForEach(ChatReplyMode.allCases) { (m: ChatReplyMode) in
-                Button {
-                    chat.mode = m
-                } label: {
-                    if m == chat.mode { Label(m.title, systemImage: "checkmark") } else { Text(m.title) }
-                }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: chat.mode == .fast ? "bolt.fill" : "text.alignleft")
-                    .font(.system(size: 11, weight: .semibold))
-                Text(chat.mode.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .lineLimit(1)
-                    .fixedSize()
-            }
-            .foregroundStyle(Theme.textPrimary)
-            .padding(.horizontal, 10)
-            .frame(height: 36)
-            .background(Capsule().fill(Color.white.opacity(0.1)))
-        }
-        .accessibilityLabel("Reply length: \(chat.mode.title)")
-    }
-}
-
 struct ChatSendButton: View {
     let replying: Bool
     let enabled: Bool
@@ -237,5 +187,58 @@ struct ChatEditBanner: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.06)))
+    }
+}
+
+/// "+" → themed menu: Photos / Files.
+struct ChatAttachMenu: View {
+    let onPhotos: () -> Void
+    let onFiles: () -> Void
+
+    private var items: [ThemedMenuItem] {
+        [ThemedMenuItem(title: "Photos", systemImage: "photo.on.rectangle", action: onPhotos),
+         ThemedMenuItem(title: "Files", systemImage: "folder", action: onFiles)]
+    }
+
+    var body: some View {
+        ThemedMenu(items: items, title: "Attach", width: 200, arrowEdge: .bottom) {
+            Image(systemName: "plus")
+                .font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .frame(width: 36, height: 36)
+                .background(Circle().fill(Color.white.opacity(0.1)))
+        }
+        .accessibilityLabel("Attach a photo")
+    }
+}
+
+/// "Fast" (short replies) / "Detailed" (longer replies) in a themed menu.
+struct ChatModePill: View {
+    @EnvironmentObject private var chat: ChatController
+
+    private var items: [ThemedMenuItem] {
+        ChatReplyMode.allCases.map { (m: ChatReplyMode) -> ThemedMenuItem in
+            ThemedMenuItem(title: m.title, subtitle: m == .fast ? "Short replies" : "Longer replies",
+                           systemImage: m == .fast ? "bolt.fill" : "text.alignleft",
+                           selected: m == chat.mode, action: { chat.mode = m })
+        }
+    }
+
+    var body: some View {
+        ThemedMenu(items: items, title: "Reply length", width: 220, arrowEdge: .bottom) {
+            HStack(spacing: 4) {
+                Image(systemName: chat.mode == .fast ? "bolt.fill" : "text.alignleft")
+                    .font(.system(size: 11, weight: .semibold))
+                Text(chat.mode.title)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .fixedSize()
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 10)
+            .frame(height: 36)
+            .background(Capsule().fill(Color.white.opacity(0.1)))
+        }
+        .accessibilityLabel("Reply length: \(chat.mode.title)")
     }
 }

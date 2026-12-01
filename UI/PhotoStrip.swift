@@ -89,26 +89,19 @@ struct AttachMenu<Label: View>: View {
     @EnvironmentObject private var app: AppState
     @ViewBuilder let label: () -> Label
 
+    private var items: [ThemedMenuItem] {
+        var list: [ThemedMenuItem] = [ThemedMenuItem(title: "Photo Library", systemImage: "photo.on.rectangle",
+                                                     action: { app.showPhotoPicker = true })]
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            list.append(ThemedMenuItem(title: "Take Photo", systemImage: "camera", action: { app.showCamera = true }))
+        }
+        list.append(ThemedMenuItem(title: "Choose from Files", systemImage: "folder",
+                                   action: { app.showImageFileImporter = true }))
+        return list
+    }
+
     var body: some View {
-        Menu {
-            Button {
-                app.showPhotoPicker = true
-            } label: {
-                SwiftUI.Label("Photo Library", systemImage: "photo.on.rectangle")
-            }
-            if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                Button {
-                    app.showCamera = true
-                } label: {
-                    SwiftUI.Label("Take Photo", systemImage: "camera")
-                }
-            }
-            Button {
-                app.showImageFileImporter = true
-            } label: {
-                SwiftUI.Label("Choose from Files", systemImage: "folder")
-            }
-        } label: {
+        ThemedMenu(items: items, title: "Attach", width: 230, arrowEdge: .bottom) {
             label()
         }
     }

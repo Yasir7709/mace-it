@@ -79,7 +79,46 @@ struct ChatEntry: Codable, Identifiable, Hashable {
     var tag: String { id.uuidString }
 }
 
-/// Characters and one conversation per character, saved as small JSON files.
+/// One saved chat. Kept on the device until the person deletes it; deleting a chat
+/// never deletes its pictures from the Gallery.
+struct ChatConversation: Codable, Identifiable, Hashable {
+    var id: UUID
+    var characterID: UUID
+    var title: String
+    /// The person renamed it (the automatic title no longer changes).
+    var customTitle: Bool
+    var createdAt: Date
+    var updatedAt: Date
+    var pinned: Bool
+    var messages: [ChatEntry]
+
+    static let untitled = "New chat"
+
+    static func empty(for characterID: UUID) -> ChatConversation {
+        ChatConversation(id: UUID(), characterID: characterID, title: untitled, customTitle: false,
+                         createdAt: Date(), updatedAt: Date(), pinned: false, messages: [])
+    }
+
+    /// Last message text for the history list.
+    var preview: String {
+        guard let last = messages.last else { return "" }
+        if !last.text.isEmpty { return last.text }
+        if last.imageStatus == .done { return "📷 Picture" }
+        if last.photoFile != nil { return "📎 Photo" }
+        return ""
+    }
+
+    /// "Beach selfie at sunset please" from the first user message (max ~5 words).
+    static func autoTitle(from text: String, hasPhoto: Bool) -> String {
+        let words = text.split(whereSeparator: { $0 == " " || $0 == "\n" }).prefix(5).map(String.init)
+        if words.isEmpty { return hasPhoto ? "Photo" : untitled }
+        var title = words.joined(separator: " ")
+        if title.count > 40 { title = String(title.prefix(39)) + "…" }
+        return title.prefix(1).uppercased() + title.dropFirst()
+    }
+}
+
+/// Characters and their saved chats (Application Support/Chat), as small JSON files.
 @MainActor
 final class CharacterStore: ObservableObject {
     static let shared = CharacterStore()
@@ -88,7 +127,11 @@ final class CharacterStore: ObservableObject {
     @Published var selectedID: UUID? {
         didSet { if oldValue != selectedID { saveCharacters() } }
     }
-    @Published private(set) var conversations: [UUID: [ChatEntry]] = [:]
+    /// Every chat (newest activity first is computed by `sortedConversations`).
+    @Published private(set) var conversations: [ChatConversation] = []
+    @Published var currentConversationID: UUID? {
+        didSet { if oldValue != currentConversationID { saveCharacters() } }
+    }
 
     nonisolated static var avatarsFolder: URL {
         let url = AppPaths.chatFolder.appendingPathComponent("avatars", isDirectory: true)
@@ -113,28 +156,33 @@ final class CharacterStore: ObservableObject {
     private struct CharactersFile: Codable {
         var characters: [ChatCharacter]
         var selectedID: UUID?
+        var currentConversationID: UUID? = nil
     }
 
     private init() {
-        let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
+        let decoder = CharacterStore.makeDecoder()
+        var savedCurrent: UUID? = nil
         if let data = try? Data(contentsOf: CharacterStore.charactersURL),
            let file = try? decoder.decode(CharactersFile.self, from: data) {
             characters = file.characters
             selectedID = file.selectedID
+            savedCurrent = file.currentConversationID
         }
         if characters.isEmpty {
             let mia = ChatCharacter.example()
             characters = [mia]
             selectedID = mia.id
-            saveCharacters()
         }
         if selectedID == nil || !characters.contains(where: { $0.id == selectedID }) {
             selectedID = characters.first?.id
         }
-        for c in characters {
-            conversations[c.id] = CharacterStore.loadConversation(c.id)
+        conversations = CharacterStore.loadAll(characterIDs: Set(characters.map { $0.id }))
+        if let c = savedCurrent, conversations.contains(where: { $0.id == c }) {
+            currentConversationID = c
+        } else if let sel = selectedID {
+            currentConversationID = latestConversation(for: sel)?.id
         }
+        saveCharacters()
     }
 
     var selected: ChatCharacter? {
@@ -142,9 +190,161 @@ final class CharacterStore: ObservableObject {
         return characters.first { $0.id == id }
     }
 
-    func entries(for id: UUID?) -> [ChatEntry] {
-        guard let id = id else { return [] }
-        return conversations[id] ?? []
+    // MARK: Conversations (reading)
+
+    var currentConversation: ChatConversation? {
+        guard let id = currentConversationID else { return nil }
+        return conversations.first { $0.id == id }
+    }
+
+    /// Messages of the open chat, always in the order they were written.
+    var currentEntries: [ChatEntry] { currentConversation?.messages ?? [] }
+
+    func entries(conversation id: UUID) -> [ChatEntry] {
+        conversations.first { $0.id == id }?.messages ?? []
+    }
+
+    /// Saved chats with messages, newest activity first.
+    var sortedConversations: [ChatConversation] {
+        conversations.filter { !$0.messages.isEmpty }.sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    func latestConversation(for characterID: UUID) -> ChatConversation? {
+        conversations.filter { $0.characterID == characterID && !$0.messages.isEmpty }
+            .max { $0.updatedAt < $1.updatedAt }
+    }
+
+    func character(_ id: UUID) -> ChatCharacter? {
+        characters.first { $0.id == id }
+    }
+
+    // MARK: Conversations (changing)
+
+    /// The open chat for the selected character (a new one when there is none).
+    func ensureCurrentConversation() -> UUID {
+        guard let sel = selectedID ?? characters.first?.id else { return UUID() }
+        if let cur = currentConversation, cur.characterID == sel { return cur.id }
+        let fresh = ChatConversation.empty(for: sel)
+        conversations.append(fresh)
+        currentConversationID = fresh.id
+        return fresh.id
+    }
+
+    /// "New chat": keeps the old one, opens an empty one (reuses an empty open chat).
+    func startNewChat() {
+        guard let sel = selectedID ?? characters.first?.id else { return }
+        if let cur = currentConversation, cur.characterID == sel, cur.messages.isEmpty { return }
+        dropEmptyConversations()
+        let fresh = ChatConversation.empty(for: sel)
+        conversations.append(fresh)
+        currentConversationID = fresh.id
+    }
+
+    /// Opens a saved chat and selects its character.
+    func open(_ id: UUID) {
+        guard let conv = conversations.first(where: { $0.id == id }) else { return }
+        dropEmptyConversations(except: id)
+        if selectedID != conv.characterID { selectedID = conv.characterID }
+        currentConversationID = id
+    }
+
+    /// Switching characters opens that character's most recent chat (or a new one).
+    func selectCharacter(_ id: UUID) {
+        selectedID = id
+        dropEmptyConversations()
+        if let latest = latestConversation(for: id) {
+            currentConversationID = latest.id
+        } else {
+            let fresh = ChatConversation.empty(for: id)
+            conversations.append(fresh)
+            currentConversationID = fresh.id
+        }
+    }
+
+    func rename(_ id: UUID, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        modify(id) { (c: inout ChatConversation) in
+            c.title = trimmed.isEmpty ? ChatConversation.untitled : String(trimmed.prefix(60))
+            c.customTitle = !trimmed.isEmpty
+        }
+    }
+
+    func togglePin(_ id: UUID) {
+        modify(id) { (c: inout ChatConversation) in c.pinned.toggle() }
+    }
+
+    /// Deletes the chat and its attached photos; pictures stay in the Gallery.
+    func deleteConversation(_ id: UUID) {
+        guard let conv = conversations.first(where: { $0.id == id }) else { return }
+        for e in conv.messages {
+            if let f = e.photoFile {
+                try? FileManager.default.removeItem(at: CharacterStore.attachmentsFolder.appendingPathComponent(f))
+            }
+        }
+        conversations.removeAll { $0.id == id }
+        try? FileManager.default.removeItem(at: CharacterStore.conversationURL(id))
+        if currentConversationID == id {
+            currentConversationID = selectedID.flatMap { latestConversation(for: $0)?.id }
+        }
+    }
+
+    private func dropEmptyConversations(except keep: UUID? = nil) {
+        conversations.removeAll { $0.messages.isEmpty && $0.id != keep }
+    }
+
+    private func modify(_ id: UUID, persist: Bool = true, _ change: (inout ChatConversation) -> Void) {
+        guard let i = conversations.firstIndex(where: { $0.id == id }) else { return }
+        change(&conversations[i])
+        if persist { saveConversation(conversations[i]) }
+    }
+
+    // MARK: Messages
+
+    func append(_ entry: ChatEntry, to conversationID: UUID) {
+        modify(conversationID) { (c: inout ChatConversation) in
+            c.messages.append(entry)
+            c.updatedAt = Date()
+            if !c.customTitle && c.title == ChatConversation.untitled && entry.role == .user {
+                c.title = ChatConversation.autoTitle(from: entry.text, hasPhoto: entry.photoFile != nil)
+            }
+        }
+    }
+
+    /// Changes one message (found in any chat). `persist` = also write to disk.
+    func update(_ entryID: UUID, persist: Bool = true, _ change: (inout ChatEntry) -> Void) {
+        for i in conversations.indices {
+            guard let j = conversations[i].messages.firstIndex(where: { $0.id == entryID }) else { continue }
+            change(&conversations[i].messages[j])
+            if persist { saveConversation(conversations[i]) }
+            return
+        }
+    }
+
+    /// Finds a message by its picture tag.
+    func entry(tag: String) -> (conversationID: UUID, characterID: UUID, entry: ChatEntry)? {
+        for c in conversations {
+            if let e = c.messages.first(where: { $0.tag == tag }) { return (c.id, c.characterID, e) }
+        }
+        return nil
+    }
+
+    /// Removes one message.
+    func deleteEntry(_ entryID: UUID) {
+        for i in conversations.indices where conversations[i].messages.contains(where: { $0.id == entryID }) {
+            conversations[i].messages.removeAll { $0.id == entryID }
+            saveConversation(conversations[i])
+            return
+        }
+    }
+
+    /// Removes this message and everything after it (used by Edit).
+    func truncate(from entryID: UUID) {
+        for i in conversations.indices {
+            guard let j = conversations[i].messages.firstIndex(where: { $0.id == entryID }) else { continue }
+            conversations[i].messages = Array(conversations[i].messages[..<j])
+            saveConversation(conversations[i])
+            return
+        }
     }
 
     // MARK: Characters
@@ -156,21 +356,22 @@ final class CharacterStore: ObservableObject {
             characters[i] = c
         } else {
             characters.append(c)
-            conversations[c.id] = []
         }
         saveCharacters()
     }
 
     func delete(_ character: ChatCharacter) {
+        for conv in conversations where conv.characterID == character.id {
+            deleteConversation(conv.id)
+        }
         characters.removeAll { $0.id == character.id }
-        conversations[character.id] = nil
-        try? FileManager.default.removeItem(at: CharacterStore.conversationURL(character.id))
         if let url = character.avatarURL { try? FileManager.default.removeItem(at: url) }
         if characters.isEmpty {
-            let mia = ChatCharacter.example()
-            characters = [mia]
+            characters = [ChatCharacter.example()]
         }
-        if selectedID == character.id { selectedID = characters.first?.id }
+        if selectedID == character.id || selectedID == nil {
+            if let first = characters.first { selectCharacter(first.id) }
+        }
         saveCharacters()
     }
 
@@ -200,98 +401,105 @@ final class CharacterStore: ObservableObject {
         }
     }
 
+    // MARK: Files
+
     private func saveCharacters() {
-        let encoder = JSONEncoder()
+        let encoder = CharacterStore.makeEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(CharactersFile(characters: characters, selectedID: selectedID)) {
+        let file = CharactersFile(characters: characters, selectedID: selectedID, currentConversationID: currentConversationID)
+        if let data = try? encoder.encode(file) {
             try? data.write(to: CharacterStore.charactersURL, options: .atomic)
         }
     }
 
-    // MARK: Conversations
-
-    func append(_ entry: ChatEntry, to id: UUID) {
-        var list = conversations[id] ?? []
-        list.append(entry)
-        conversations[id] = list
-        saveConversation(id)
-    }
-
-    /// Changes one message (found in any conversation). `persist` = also write to disk.
-    func update(_ entryID: UUID, persist: Bool = true, _ change: (inout ChatEntry) -> Void) {
-        for (cid, list) in conversations {
-            guard let i = list.firstIndex(where: { $0.id == entryID }) else { continue }
-            var copy = list
-            change(&copy[i])
-            conversations[cid] = copy
-            if persist { saveConversation(cid) }
-            return
+    private func saveConversation(_ conv: ChatConversation) {
+        guard !conv.messages.isEmpty else { return }
+        if let data = try? CharacterStore.makeEncoder().encode(conv) {
+            try? data.write(to: CharacterStore.conversationURL(conv.id), options: .atomic)
         }
-    }
-
-    /// Finds a message by its picture tag.
-    func entry(tag: String) -> (characterID: UUID, entry: ChatEntry)? {
-        for (cid, list) in conversations {
-            if let e = list.first(where: { $0.tag == tag }) { return (cid, e) }
-        }
-        return nil
-    }
-
-    /// Removes one message.
-    func deleteEntry(_ entryID: UUID) {
-        for (cid, list) in conversations where list.contains(where: { $0.id == entryID }) {
-            conversations[cid] = list.filter { $0.id != entryID }
-            saveConversation(cid)
-            return
-        }
-    }
-
-    /// Removes this message and everything after it (used by Edit).
-    func truncate(from entryID: UUID) {
-        for (cid, list) in conversations {
-            guard let i = list.firstIndex(where: { $0.id == entryID }) else { continue }
-            conversations[cid] = Array(list[..<i])
-            saveConversation(cid)
-            return
-        }
-    }
-
-    func newChat(for id: UUID) {
-        for e in conversations[id] ?? [] {
-            if let f = e.photoFile {
-                try? FileManager.default.removeItem(at: CharacterStore.attachmentsFolder.appendingPathComponent(f))
-            }
-        }
-        conversations[id] = []
-        saveConversation(id)
     }
 
     nonisolated private static func conversationURL(_ id: UUID) -> URL {
         conversationsFolder.appendingPathComponent(id.uuidString + ".json")
     }
 
-    nonisolated private static func loadConversation(_ id: UUID) -> [ChatEntry] {
+    /// Dates are saved with fractional seconds (so messages keep their exact order);
+    /// older files without fractions still load.
+    nonisolated static func makeEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .custom { (date: Date, enc: Encoder) in
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            var c = enc.singleValueContainer()
+            try c.encode(f.string(from: date))
+        }
+        return encoder
+    }
+
+    nonisolated static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
-        decoder.dateDecodingStrategy = .iso8601
-        guard let data = try? Data(contentsOf: conversationURL(id)),
-              let list = try? decoder.decode([ChatEntry].self, from: data) else { return [] }
-        // A picture that was waiting when the app closed won't arrive any more.
-        return list.map { (e: ChatEntry) -> ChatEntry in
+        decoder.dateDecodingStrategy = .custom { (dec: Decoder) -> Date in
+            let c = try dec.singleValueContainer()
+            if let n = try? c.decode(Double.self) { return Date(timeIntervalSinceReferenceDate: n) }
+            let s = try c.decode(String.self)
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let d = f.date(from: s) { return d }
+            f.formatOptions = [.withInternetDateTime]
+            if let d = f.date(from: s) { return d }
+            throw DecodingError.dataCorruptedError(in: c, debugDescription: "Bad date \(s)")
+        }
+        return decoder
+    }
+
+    /// Loads every chat; converts old one-file-per-character conversations.
+    nonisolated private static func loadAll(characterIDs: Set<UUID>) -> [ChatConversation] {
+        let fm = FileManager.default
+        let decoder = makeDecoder()
+        let files = (try? fm.contentsOfDirectory(at: conversationsFolder, includingPropertiesForKeys: nil)) ?? []
+        var result: [ChatConversation] = []
+        for url in files where url.pathExtension == "json" {
+            guard let data = try? Data(contentsOf: url) else { continue }
+            if let conv = try? decoder.decode(ChatConversation.self, from: data) {
+                result.append(normalized(conv))
+                continue
+            }
+            // Old format: [ChatEntry] in "<characterID>.json".
+            let base = url.deletingPathExtension().lastPathComponent
+            guard let list = try? decoder.decode([ChatEntry].self, from: data),
+                  let cid = UUID(uuidString: base), characterIDs.contains(cid), !list.isEmpty else { continue }
+            let firstUser = list.first { $0.role == .user }
+            var conv = ChatConversation.empty(for: cid)
+            conv.messages = list
+            conv.createdAt = list.first?.createdAt ?? Date()
+            conv.updatedAt = list.last?.createdAt ?? Date()
+            conv.title = ChatConversation.autoTitle(from: firstUser?.text ?? "", hasPhoto: firstUser?.photoFile != nil)
+            let fixed = normalized(conv)
+            if let out = try? makeEncoder().encode(fixed) {
+                try? out.write(to: conversationURL(fixed.id), options: .atomic)
+                try? fm.removeItem(at: url)
+            }
+            result.append(fixed)
+        }
+        return result
+    }
+
+    /// Messages in the order they were written (stable for equal times), and pictures that
+    /// were waiting when the app closed marked as failed.
+    nonisolated private static func normalized(_ conv: ChatConversation) -> ChatConversation {
+        var c = conv
+        let ordered = c.messages.enumerated().sorted { (a: (offset: Int, element: ChatEntry), b: (offset: Int, element: ChatEntry)) -> Bool in
+            if a.element.createdAt != b.element.createdAt { return a.element.createdAt < b.element.createdAt }
+            return a.offset < b.offset
+        }.map { $0.element }
+        c.messages = ordered.map { (e: ChatEntry) -> ChatEntry in
             var copy = e
             if copy.imageStatus == .queued {
                 copy.imageStatus = .failed
-                copy.imageNote = "The app was closed before the picture was made."
+                copy.imageNote = "The picture was stopped."
             }
             return copy
         }
-    }
-
-    func saveConversation(_ id: UUID) {
-        let encoder = JSONEncoder()
-        encoder.dateEncodingStrategy = .iso8601
-        if let data = try? encoder.encode(conversations[id] ?? []) {
-            try? data.write(to: CharacterStore.conversationURL(id), options: .atomic)
-        }
+        return c
     }
 }

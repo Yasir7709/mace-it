@@ -12,7 +12,6 @@ struct ComposerView: View {
     @EnvironmentObject private var generator: GenerationController
 
     @FocusState private var focused: Bool
-    @State private var confirmStopAll = false
 
     private var hasText: Bool {
         !app.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -196,26 +195,25 @@ private var tokenCounter: some View {
     }
 }
 
+    private var modeItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = GenerationMode.allCases.map { (mode: GenerationMode) -> ThemedMenuItem in
+            ThemedMenuItem(title: mode.displayName, systemImage: mode.symbol, selected: app.mode == mode,
+                           disabled: mode == .edit && !models.activeCanEdit, action: {
+                withAnimation(appSpring) { app.mode = mode }
+                if mode == .edit && app.attachedImage == nil {
+                    app.showToast("Tap + to attach the photo to edit")
+                }
+            })
+        }
+        if !models.activeCanEdit {
+            items.append(ThemedMenuItem(title: "Edit Picture needs a model with VAEEncoder", systemImage: "info.circle",
+                                        disabled: true))
+        }
+        return items
+    }
+
     private var modeMenu: some View {
-        Menu {
-            ForEach(GenerationMode.allCases) { mode in
-                Button {
-                    Haptics.light()
-                    withAnimation(appSpring) { app.mode = mode }
-                    if mode == .edit && app.attachedImage == nil {
-                        app.showToast("Tap + to attach the photo to edit")
-                    }
-                } label: {
-                    Label(mode.displayName, systemImage: app.mode == mode ? "checkmark" : mode.symbol)
-                }
-                .disabled(mode == .edit && !models.activeCanEdit)
-            }
-            if !models.activeCanEdit {
-                Section {
-                    Text("Edit Picture needs a model with VAEEncoder.mlmodelc. This model doesn't have one.")
-                }
-            }
-        } label: {
+        ThemedMenu(items: modeItems, title: "Mode", width: 250, arrowEdge: .bottom) {
             PillLabel(text: app.mode.displayName, systemImage: app.mode.symbol,
                       highlighted: app.mode == .edit, showsChevron: true)
         }
@@ -243,16 +241,14 @@ private var tokenCounter: some View {
                     }
                     .onLongPressGesture(minimumDuration: 0.5) {
                         Haptics.light()
-                        confirmStopAll = true
+                        PopupCenter.shared.confirm("Stop all?",
+                                                   message: "Stops the current image and removes everything waiting in the queue.",
+                                                   confirmTitle: "Stop all (\(generator.queue.count + 1))") {
+                            generator.stopAll()
+                        }
                     }
                     .accessibilityLabel("Stop")
                     .accessibilityHint("Long-press to stop all")
-                    .confirmationDialog("Stop all?", isPresented: $confirmStopAll, titleVisibility: .visible) {
-                        Button("Stop all (\(generator.queue.count + 1))", role: .destructive) { generator.stopAll() }
-                        Button("Cancel", role: .cancel) {}
-                    } message: {
-                        Text("Stops the current image and removes everything waiting in the queue.")
-                    }
             }
             .transition(.scale.combined(with: .opacity))
         } else if hasText || usesAutoPrompt {
@@ -339,27 +335,7 @@ struct QuickChips: View {
         let s = settingsStore.settings
         let current = AspectRatio.matching(width: s.width, height: s.height)
         let label = current?.rawValue ?? "\(s.width)×\(s.height)"
-        return Menu {
-            if let locked = models.activeLockedSize {
-                Section {
-                    Label("\(locked.width)×\(locked.height)", systemImage: "lock")
-                    Text("This Core ML model only supports \(locked.width)×\(locked.height). Use an MLX model for other shapes.")
-                }
-            } else {
-                ForEach(AspectRatio.allCases) { ratio in
-                    Button {
-                        Haptics.light()
-                        var updated = settingsStore.settings
-                        updated.width = ratio.size.width
-                        updated.height = ratio.size.height
-                        settingsStore.settings = updated
-                    } label: {
-                        Label("\(ratio.rawValue)   \(ratio.size.width)×\(ratio.size.height)",
-                              systemImage: current == ratio ? "checkmark" : (ratio.size.width == ratio.size.height ? "square" : (ratio.size.width > ratio.size.height ? "rectangle" : "rectangle.portrait")))
-                    }
-                }
-            }
-        } label: {
+        return ThemedMenu(items: aspectItems(current: current), title: "Image shape", width: 250, arrowEdge: .bottom) {
             if let locked = models.activeLockedSize {
                 HStack(spacing: 5) {
                     AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 12)
@@ -387,32 +363,63 @@ struct QuickChips: View {
         .accessibilityLabel("Aspect ratio \(label)")
     }
 
+    private func aspectItems(current: AspectRatio?) -> [ThemedMenuItem] {
+        if let locked = models.activeLockedSize {
+            return [ThemedMenuItem(title: "\(locked.width)×\(locked.height)",
+                                   subtitle: "This Core ML model only supports this size. Use an MLX model for other shapes.",
+                                   systemImage: "lock", disabled: true)]
+        }
+        return AspectRatio.allCases.map { (ratio: AspectRatio) -> ThemedMenuItem in
+            let icon: String = ratio.size.width == ratio.size.height ? "square"
+                : (ratio.size.width > ratio.size.height ? "rectangle" : "rectangle.portrait")
+            return ThemedMenuItem(title: ratio.rawValue, subtitle: "\(ratio.size.width)×\(ratio.size.height)",
+                                  systemImage: icon, selected: current == ratio, action: {
+                var updated = settingsStore.settings
+                updated.width = ratio.size.width
+                updated.height = ratio.size.height
+                settingsStore.settings = updated
+            })
+        }
+    }
+
+    private func imageCountItems(maxTogether: Int) -> [ThemedMenuItem] {
+        let s = settingsStore.settings
+        var items: [ThemedMenuItem] = (1...4).map { (n: Int) -> ThemedMenuItem in
+            ThemedMenuItem(title: "\(n) image\(n == 1 ? "" : "s")", selected: s.batchSize == n,
+                           disabled: s.parallelBatch && n > maxTogether,
+                           action: { settingsStore.settings.batchSize = n })
+        }
+        items.append(ThemedMenuItem(title: s.parallelBatch ? "Made at the same time" : "Made one by one",
+                                    systemImage: "info.circle", disabled: true))
+        return items
+    }
+
+    private var modelItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Preview", subtitle: "Test images, no model",
+                                                      systemImage: "sparkles", selected: models.selectedModelID == nil,
+                                                      action: {
+            models.selectPreview()
+            settingsStore.ensureSamplerSupported(by: .preview)
+        })]
+        for model in models.models {
+            items.append(ThemedMenuItem(title: model.displayName, subtitle: models.loraSummary(for: model),
+                                        systemImage: "cube", selected: models.selectedModelID == model.id, action: {
+                models.select(model)
+                settingsStore.ensureSamplerSupported(by: model.engine)
+            }))
+        }
+        items.append(ThemedMenuItem.divider())
+        items.append(ThemedMenuItem(title: "Models & LoRAs…", systemImage: "square.stack.3d.up",
+                                    action: { app.showModelsSheet = true }))
+        return items
+    }
+
     /// "Images · 2": how many images one Send makes (1–4).
     private var imagesChip: some View {
         let s = settingsStore.settings
         let maxTogether = GenerationController.maxParallel(kind: models.activeEngine, width: s.width, height: s.height)
-        return Menu {
-            ForEach(1...4, id: \.self) { n in
-                let locked = s.parallelBatch && n > maxTogether
-                Button {
-                    Haptics.light()
-                    settingsStore.settings.batchSize = n
-                } label: {
-                    if s.batchSize == n {
-                        Label("\(n) image\(n == 1 ? "" : "s")", systemImage: "checkmark")
-                    } else {
-                        Text("\(n) image\(n == 1 ? "" : "s")")
-                    }
-                }
-                .disabled(locked)
-            }
-            Section {
-                if s.parallelBatch && maxTogether < 4 {
-                    Text("Not enough memory for \(maxTogether + 1) at once with this model and size.")
-                }
-                Text(s.parallelBatch ? "Made at the same time (Settings)." : "Made one by one; each appears when it's done.")
-            }
-        } label: {
+        return ThemedMenu(items: imageCountItems(maxTogether: maxTogether), title: "Images per send", width: 240,
+                          arrowEdge: .bottom) {
             PillLabel(text: "Images · \(s.batchSize)", systemImage: "square.grid.2x2",
                       highlighted: s.batchSize > 1)
         }
@@ -471,47 +478,7 @@ struct QuickChips: View {
     }
 
     private var modelMenu: some View {
-        Menu {
-            if models.models.isEmpty {
-                Text("No models imported yet")
-            }
-            Button {
-                models.selectPreview()
-                settingsStore.ensureSamplerSupported(by: .preview)
-            } label: {
-                if models.selectedModelID == nil {
-                    Label("Preview (test images, no model)", systemImage: "checkmark")
-                } else {
-                    Text("Preview (test images, no model)")
-                }
-            }
-            ForEach(models.models) { model in
-                Button {
-                    Haptics.light()
-                    models.select(model)
-                    settingsStore.ensureSamplerSupported(by: model.engine)
-                } label: {
-                    // Second line: how many of my LoRAs work with this model.
-                    if models.selectedModelID == model.id {
-                        Label {
-                            Text(model.displayName)
-                            if let summary = models.loraSummary(for: model) { Text(summary) }
-                        } icon: {
-                            Image(systemName: "checkmark")
-                        }
-                    } else {
-                        Text(model.displayName)
-                        if let summary = models.loraSummary(for: model) { Text(summary) }
-                    }
-                }
-            }
-            Divider()
-            Button {
-                app.showModelsSheet = true
-            } label: {
-                Label("Models & LoRAs…", systemImage: "square.stack.3d.up")
-            }
-        } label: {
+        ThemedMenu(items: modelItems, title: "Model", width: 280, arrowEdge: .bottom) {
             PillLabel(text: models.activeModelName, systemImage: "cube", showsChevron: true, maxCharacters: 14)
         }
         .accessibilityLabel("Model")
@@ -529,10 +496,10 @@ struct QuickChips: View {
     }
 
     private func lockedSizeMenu(width: Int, height: Int) -> some View {
-        Menu {
-            Text("This model only supports \(width)×\(height)")
-            Text("Core ML models are built for one image size. Use an MLX model or Preview for other aspect ratios.")
-        } label: {
+        ThemedMenu(items: [ThemedMenuItem(title: "Only \(width)×\(height)",
+                                           subtitle: "Core ML models are built for one image size. Use an MLX model or Preview for other aspect ratios.",
+                                           systemImage: "lock", disabled: true)],
+                   width: 270, arrowEdge: .bottom) {
             HStack(spacing: 6) {
                 AspectShapeIcon(width: CGFloat(width), height: CGFloat(height))
                 Text("\(width)×\(height)")
@@ -896,9 +863,9 @@ struct QueueSheet: View {
                 .scrollContentBackground(.hidden)
             }
         }
-        .confirmationDialog("Clear the queue?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear \(generator.queue.count)", role: .destructive) { generator.clearQueue() }
-            Button("Cancel", role: .cancel) {}
+        .themedConfirm(isPresented: $confirmClear, title: "Clear the queue?",
+                       message: "Everything waiting is removed.", confirmTitle: "Clear \(generator.queue.count)") {
+            generator.clearQueue()
         }
     }
 

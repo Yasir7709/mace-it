@@ -31,8 +31,6 @@ struct UpscalerCard: View {
 struct UpscalersSection: View {
     @EnvironmentObject private var models: ModelStore
     @ObservedObject private var downloader: UpscalerDownloader = UpscalerDownloader.shared
-    @State private var renaming: ImportedUpscaler?
-    @State private var renameText: String = ""
 
     /// Built-in upscalers that aren't in the app yet (shown with a Download button).
     private var notInstalled: [BuiltInUpscaler] {
@@ -56,18 +54,6 @@ struct UpscalersSection: View {
         } footer: {
             Text("ESRGAN / Real-ESRGAN models. Download once, then they work offline. Or use Import File for your own .pth / .safetensors. Long-press an image and choose Upscale.")
         }
-        .alert("Rename upscaler", isPresented: renameBinding) {
-            TextField("Name", text: $renameText)
-            Button("Save") {
-                if let u = renaming { models.renameUpscaler(u.id, to: renameText) }
-                renaming = nil
-            }
-            Button("Cancel", role: .cancel) { renaming = nil }
-        }
-    }
-
-    private var renameBinding: Binding<Bool> {
-        Binding(get: { renaming != nil }, set: { (on: Bool) in if !on { renaming = nil } })
     }
 
     private func row(_ up: ImportedUpscaler) -> some View {
@@ -78,8 +64,9 @@ struct UpscalersSection: View {
             }
             .contextMenu {
                 Button {
-                    renameText = up.displayName
-                    renaming = up
+                    PopupCenter.shared.prompt("Rename upscaler", text: up.displayName) { (name: String) in
+                        models.renameUpscaler(up.id, to: name)
+                    }
                 } label: {
                     Label("Rename", systemImage: "pencil")
                 }
@@ -89,6 +76,7 @@ struct UpscalersSection: View {
                     Label("Delete", systemImage: "trash")
                 }
             }
+            .tint(Color.primary)
             .swipeActions(edge: .trailing, allowsFullSwipe: true) {
                 Button(role: .destructive) {
                     withAnimation { models.deleteUpscaler(up) }
@@ -117,7 +105,8 @@ enum UpscaleActions {
 }
 
 /// "Upscale ›  2x / 4x" submenu for long-press menus.
-struct UpscaleMenu: View {
+/// Long-press menu items: "Upscale 2x" / "Upscale 4x" (plain buttons; no system submenu).
+struct UpscaleContextButtons: View {
     let item: GalleryItem
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var models: ModelStore
@@ -132,12 +121,8 @@ struct UpscaleMenu: View {
                 Label("Upscale", systemImage: "arrow.up.left.and.arrow.down.right")
             }
         } else {
-            Menu {
-                Button("2x") { run(2) }
-                Button("4x") { run(4) }
-            } label: {
-                Label("Upscale", systemImage: "arrow.up.left.and.arrow.down.right")
-            }
+            Button { run(2) } label: { Label("Upscale 2x", systemImage: "arrow.up.left.and.arrow.down.right") }
+            Button { run(4) } label: { Label("Upscale 4x", systemImage: "arrow.up.left.and.arrow.down.right") }
         }
     }
 

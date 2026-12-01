@@ -8,9 +8,14 @@ struct TopBar: View {
     var body: some View {
         HStack(spacing: 8) {
             CircleIconButton(systemName: "line.3.horizontal") {
-                app.showModelsSheet = true
+                // In Chat: the chat history drawer (it has a Models row). Elsewhere: Models.
+                if app.tab == .chat {
+                    app.showChatDrawer = true
+                } else {
+                    app.showModelsSheet = true
+                }
             }
-            .accessibilityLabel("Models and LoRAs")
+            .accessibilityLabel(app.tab == .chat ? "Chats" : "Models and LoRAs")
 
             Spacer(minLength: 0)
 

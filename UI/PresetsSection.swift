@@ -8,10 +8,6 @@ struct PresetsSection: View {
     @EnvironmentObject private var models: ModelStore
     @ObservedObject private var store = PresetStore.shared
 
-    @State private var naming = false
-    @State private var nameText = ""
-    @State private var renameID: UUID?
-    @State private var deleteID: UUID?
     @State private var linkPreset: SettingsPreset?
 
     var body: some View {
@@ -20,9 +16,7 @@ struct PresetsSection: View {
             Toggle("Auto-apply linked presets", isOn: $settingsStore.settings.autoApplyLinkedPresets).labelsHidden()
         }
         Button {
-            nameText = settingsStore.settings.presetName ?? ""
-            renameID = nil
-            naming = true
+            askName(renameID: nil, current: settingsStore.settings.presetName ?? "")
         } label: {
             Label("Save current settings", systemImage: "square.and.arrow.down.on.square")
                 .font(Theme.bodyMedium)
@@ -42,34 +36,51 @@ struct PresetsSection: View {
             row(preset)
         }
         }
-            .alert(renameID == nil ? "Save preset" : "Rename preset", isPresented: $naming) {
-                TextField("Name, e.g. Anime portrait", text: $nameText)
-                Button("Save") {
-                    if let id = renameID {
-                        store.rename(id, to: nameText)
-                    } else {
-                        let p = store.add(name: nameText, settings: settingsStore.settings, loras: models.loras)
-                        settingsStore.silently { $0.presetName = p.name; $0.qualityLevel = nil }
-                        app.showToast("Saved preset “\(p.name)”")
-                    }
-                    Haptics.success()
-                }
-                Button("Cancel", role: .cancel) {}
-            }
-            .confirmationDialog("Delete this preset?", isPresented: Binding(
-                get: { deleteID != nil }, set: { if !$0 { deleteID = nil } }
-            ), titleVisibility: .visible) {
-                Button("Delete preset", role: .destructive) {
-                    if let id = deleteID { store.delete(id) }
-                    deleteID = nil
-                }
-                Button("Cancel", role: .cancel) { deleteID = nil }
-            }
             .sheet(item: $linkPreset) { preset in
                 PresetLinkSheet(preset: preset)
                     .environmentObject(models)
                     .appSheetStyle(detents: [.medium, .large])
             }
+    }
+
+    /// Themed popup to save a new preset or rename one.
+    private func askName(renameID: UUID?, current: String) {
+        PopupCenter.shared.prompt(renameID == nil ? "Save preset" : "Rename preset", text: current,
+                                  placeholder: "Name, e.g. Anime portrait") { (name: String) in
+            if let id = renameID {
+                store.rename(id, to: name)
+            } else {
+                let p = store.add(name: name, settings: settingsStore.settings, loras: models.loras)
+                settingsStore.silently { $0.presetName = p.name; $0.qualityLevel = nil }
+                app.showToast("Saved preset “\(p.name)”")
+            }
+            Haptics.success()
+        }
+    }
+
+    private func menuItems(_ preset: SettingsPreset) -> [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [
+            ThemedMenuItem(title: "Rename", systemImage: "pencil",
+                           action: { askName(renameID: preset.id, current: preset.name) }),
+            ThemedMenuItem(title: "Update with current settings", systemImage: "arrow.triangle.2.circlepath", action: {
+                store.update(preset.id, settings: settingsStore.settings, loras: models.loras)
+                app.showToast("Updated “\(preset.name)”")
+            }),
+            ThemedMenuItem(title: "Duplicate", systemImage: "plus.square.on.square", action: { store.duplicate(preset.id) }),
+            ThemedMenuItem(title: "Link to models…", systemImage: "link", action: { linkPreset = preset })
+        ]
+        if !preset.linkedModelIDs.isEmpty {
+            items.append(ThemedMenuItem(title: "Unlink all models", systemImage: "link.badge.plus",
+                                        action: { store.setLinks(preset.id, models: []) }))
+        }
+        items.append(ThemedMenuItem.divider())
+        items.append(ThemedMenuItem(title: "Delete", systemImage: "trash", destructive: true, action: {
+            PopupCenter.shared.confirm("Delete this preset?", message: "“\(preset.name)” is removed.",
+                                       confirmTitle: "Delete preset") {
+                store.delete(preset.id)
+            }
+        }))
+        return items
     }
 
     private func row(_ preset: SettingsPreset) -> some View {
@@ -92,20 +103,7 @@ struct PresetsSection: View {
                 Haptics.light()
                 app.showToast("Applied preset: \(preset.name)")
             }
-            Menu {
-                Button { nameText = preset.name; renameID = preset.id; naming = true } label: { Label("Rename", systemImage: "pencil") }
-                Button {
-                    store.update(preset.id, settings: settingsStore.settings, loras: models.loras)
-                    app.showToast("Updated “\(preset.name)”")
-                } label: { Label("Update with current settings", systemImage: "arrow.triangle.2.circlepath") }
-                Button { store.duplicate(preset.id) } label: { Label("Duplicate", systemImage: "plus.square.on.square") }
-                Button { linkPreset = preset } label: { Label("Link to models…", systemImage: "link") }
-                if !preset.linkedModelIDs.isEmpty {
-                    Button { store.setLinks(preset.id, models: []) } label: { Label("Unlink all models", systemImage: "link.badge.plus") }
-                }
-                Divider()
-                Button(role: .destructive) { deleteID = preset.id } label: { Label("Delete", systemImage: "trash") }
-            } label: {
+            ThemedMenu(items: menuItems(preset), title: preset.name, width: 270) {
                 Image(systemName: "ellipsis")
                     .font(.system(size: 15, weight: .medium))
                     .foregroundStyle(Theme.textPrimary)

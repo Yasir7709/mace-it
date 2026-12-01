@@ -127,8 +127,6 @@ struct CompactSlider: View {
     let step: Double
     let valueText: String
 
-    @State private var editing = false
-    @State private var typed = ""
 
     var body: some View {
         HStack(spacing: 0) {
@@ -137,8 +135,7 @@ struct CompactSlider: View {
                 .tint(Theme.accent)
                 .padding(.horizontal, 8)
             Button {
-                typed = valueText.replacingOccurrences(of: "%", with: "")
-                editing = true
+                askValue()
             } label: {
                 Text(valueText)
                     .font(.system(size: 14, weight: .medium).monospacedDigit())
@@ -151,14 +148,6 @@ struct CompactSlider: View {
             .accessibilityLabel("\(title) \(valueText). Tap to type a value")
         }
         .frame(minHeight: SettingsStyle.rowHeight)
-        .alert(title, isPresented: $editing) {
-            TextField("Value", text: $typed)
-                .keyboardType(.decimalPad)
-            Button("Set") { commitTyped() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text(rangeHint)
-        }
     }
 
     private var isPercent: Bool { valueText.hasSuffix("%") }
@@ -170,7 +159,15 @@ struct CompactSlider: View {
         return "\(GenerationController.format(range.lowerBound))–\(GenerationController.format(range.upperBound))"
     }
 
-    private func commitTyped() {
+    /// Themed popup to type an exact value.
+    private func askValue() {
+        PopupCenter.shared.prompt(title, message: rangeHint, text: valueText.replacingOccurrences(of: "%", with: ""),
+                                  placeholder: "Value", confirmTitle: "Set") { (typed: String) in
+            commitTyped(typed)
+        }
+    }
+
+    private func commitTyped(_ typed: String) {
         let cleaned = typed.replacingOccurrences(of: ",", with: ".").trimmingCharacters(in: .whitespaces)
         guard var v = Double(cleaned) else { return }
         if isPercent { v = v / 100 }

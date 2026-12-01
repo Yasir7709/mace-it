@@ -1,7 +1,8 @@
 import SwiftUI
 import UIKit
 
-/// Chat tab: character picker, conversation with pictures, composer.
+/// Chat tab: character picker, the open conversation with pictures, composer.
+/// The ☰ button (top bar) opens the chat history drawer.
 struct ChatView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var settingsStore: SettingsStore
@@ -13,13 +14,12 @@ struct ChatView: View {
     @EnvironmentObject private var chatModels: ChatModelStore
     @EnvironmentObject private var chat: ChatController
     @State private var editing: ChatCharacter?
-    @State private var confirmNewChat = false
 
     var body: some View {
         VStack(spacing: 0) {
             ChatHeader(onCreate: { editing = ChatCharacter.blank() },
                        onEdit: { (c: ChatCharacter) in editing = c },
-                       onNewChat: { confirmNewChat = true })
+                       onNewChat: { withAnimation(appSpring) { chat.newChat() } })
             if chatModels.installed.isEmpty {
                 ChatModelBanner {
                     app.modelsShowChat = true
@@ -28,8 +28,9 @@ struct ChatView: View {
                 .padding(.horizontal, 14)
                 .padding(.top, 6)
             }
-            ChatMessagesList(entries: characters.entries(for: characters.selectedID),
-                             character: characters.selected)
+            ChatMessagesList(entries: characters.currentEntries,
+                             character: characters.selected,
+                             conversationID: characters.currentConversationID)
             ChatComposer(characterName: characters.selected?.name ?? "")
         }
         .background(Color.black)
@@ -37,13 +38,7 @@ struct ChatView: View {
             CharacterEditor(original: c)
                 .withAppStores(app: app, settings: settingsStore, models: models,
                                gallery: gallery, photos: photos, generator: generator)
-                .appSheetStyle(detents: [.large])
-        }
-        .confirmationDialog("Start a new chat?", isPresented: $confirmNewChat, titleVisibility: .visible) {
-            Button("New chat", role: .destructive) { chat.newChat() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The current conversation with \(characters.selected?.name ?? "this character") is cleared. Pictures stay in the Gallery.")
+                .themedSheetStyle(detents: [.large])
         }
         .onAppear { chat.appeared() }
     }
@@ -56,23 +51,26 @@ struct ChatHeader: View {
     let onEdit: (ChatCharacter) -> Void
     let onNewChat: () -> Void
     @EnvironmentObject private var characters: CharacterStore
+    @EnvironmentObject private var chat: ChatController
+
+    /// Every character the same way (avatar + name, the selected one checked), then actions.
+    private var items: [ThemedMenuItem] {
+        var list: [ThemedMenuItem] = characters.characters.map { (c: ChatCharacter) -> ThemedMenuItem in
+            ThemedMenuItem(title: c.name, subtitle: "\(c.age)", selected: c.id == characters.selectedID,
+                           leading: AnyView(ChatAvatar(character: c, size: 26)),
+                           action: { chat.selectCharacter(c.id) })
+        }
+        list.append(ThemedMenuItem.divider())
+        list.append(ThemedMenuItem(title: "Create character", systemImage: "person.badge.plus", action: onCreate))
+        if let c = characters.selected {
+            list.append(ThemedMenuItem(title: "Edit \(c.name)", systemImage: "pencil", action: { onEdit(c) }))
+        }
+        return list
+    }
 
     var body: some View {
         HStack(spacing: 10) {
-            Menu {
-                ForEach(characters.characters) { (c: ChatCharacter) in
-                    Button {
-                        characters.selectedID = c.id
-                    } label: {
-                        if c.id == characters.selectedID { Label(c.name, systemImage: "checkmark") } else { Text(c.name) }
-                    }
-                }
-                Divider()
-                Button(action: onCreate) { Label("Create character", systemImage: "person.badge.plus") }
-                if let c = characters.selected {
-                    Button { onEdit(c) } label: { Label("Edit \(c.name)", systemImage: "pencil") }
-                }
-            } label: {
+            ThemedMenu(items: items, title: "Characters", width: 260) {
                 ChatCharacterLabel(character: characters.selected)
             }
             Spacer(minLength: 6)
@@ -82,7 +80,7 @@ struct ChatHeader: View {
                     .foregroundStyle(Theme.textPrimary)
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(.ultraThinMaterial))
-                    .overlay(Circle().stroke(Theme.stroke, lineWidth: 1))
+                    .overlay(Circle().stroke(Theme.border, lineWidth: 1))
             }
             .buttonStyle(PressableStyle())
             .accessibilityLabel("New chat")
@@ -179,6 +177,8 @@ struct ChatModelBanner: View {
 struct ChatMessagesList: View {
     let entries: [ChatEntry]
     let character: ChatCharacter?
+    /// Opening another chat scrolls to its bottom.
+    let conversationID: UUID?
     @EnvironmentObject private var chat: ChatController
 
     var body: some View {
@@ -203,6 +203,9 @@ struct ChatMessagesList: View {
             .onChange(of: entries.last?.text ?? "") { (_: String, _: String) in scrollDown(proxy, animated: false) }
             .onChange(of: entries.last?.imageStatus) { (_: ChatImageStatus?, _: ChatImageStatus?) in scrollDown(proxy) }
             .onAppear { scrollDown(proxy, animated: false) }
+            .onChange(of: conversationID) { (_: UUID?, _: UUID?) in
+                DispatchQueue.main.async { scrollDown(proxy, animated: false) }
+            }
         }
     }
 
