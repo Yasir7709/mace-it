@@ -474,6 +474,20 @@ from Imagine updates the chat card the same way.
 with extra weight `(appearance:1.2)`, the fixed seed is on by default, and words about
 hair, eyes or face are removed from the scene the chat writes.
 
+**Qwen3.5 4B (vision):** "Qwen3.5 4B (4-bit, vision, ~2.9 GB)" from
+mlx-community/Qwen3.5-4B-MLX-4bit is offered too (smarter, and it can see images). Attach a
+photo and ask "what is written here?" or "describe this" — the photo of your latest message
+is sent to the model (scaled to at most 768 px); the "can't see images" note only appears
+for models without vision. Thinking mode is switched off (`enable_thinking = false`) and any
+`<think>` text is never shown. Before it loads, any image model is unloaded; if there isn't
+enough free memory you get a short message instead of a crash (the model card also warns).
+
+How Qwen3.5 works in this app: the pinned chat library (mlx-swift-lm 2.30.6) doesn't know the
+`qwen3_5` architecture, and the release that does (2.31.3) needs mlx-swift 0.31 plus a new
+download stack (swift-huggingface, swift-xet, async-http-client, swift-nio). To stay safe with
+Xcode 16.4, the Qwen3.5 model, its vision encoder and its processor were ported into
+`Chat/Qwen35/` from mlx-swift-lm 2.31.3 (MIT) and registered with the pinned library.
+
 **Bigger model:** "Qwen2.5 7B Instruct (4-bit, ~4.3 GB)" is also offered (smarter, slower).
 Any mlx-community chat model (Qwen, Llama, Mistral, Gemma) can be imported; its chat
 template is read from the model's tokenizer config. Models over 5 GB show a warning

@@ -84,14 +84,18 @@ enum ChatPrompts {
 
     /// System prompt: who the character is and how to talk. No picture rules here:
     /// the app adds them to a message only when the user asked for a picture.
-    static func system(for c: ChatCharacter, mode: ChatReplyMode) -> String {
+    static func system(for c: ChatCharacter, mode: ChatReplyMode, canSeeImages: Bool = false) -> String {
         var lines: [String] = []
         lines.append("You are \(c.name), a \(c.age)-year-old adult. Stay in character as \(c.name) at all times and talk naturally, like a real person in a private chat. Never say you are an AI or a language model.")
         if !c.personality.isEmpty { lines.append("Personality and how you talk: \(c.personality)") }
         if !c.appearance.isEmpty { lines.append("Your appearance: \(c.appearance)") }
         lines.append(mode.rule)
         lines.append("Always answer in normal conversational sentences. Never write lists of tags, keywords or image prompts, and never write \(openTag) unless the message explicitly asks you to.")
-        lines.append("You cannot see photos or images the user attaches. If they send one, say kindly that you can't see it.")
+        if canSeeImages {
+            lines.append("You can see photos the user attaches: look at them carefully, describe them or read any text in them when asked, and react in character.")
+        } else {
+            lines.append("You cannot see photos or images the user attaches. If they send one, say kindly that you can't see it.")
+        }
         return lines.joined(separator: "\n\n")
     }
 
@@ -114,8 +118,24 @@ enum ChatPrompts {
     }
 
     /// The text to show while streaming: everything before the picture line.
-    static func visibleText(_ raw: String) -> String {
+    /// Removes any "thinking" (<think>…</think>); an unfinished <think> hides the rest.
+    static func stripThinking(_ raw: String) -> String {
         var text = raw
+        while let open = text.range(of: "<think>") {
+            if let close = text.range(of: "</think>", range: open.upperBound..<text.endIndex) {
+                text.removeSubrange(open.lowerBound..<close.upperBound)
+            } else {
+                text = String(text[..<open.lowerBound])
+                break
+            }
+        }
+        // Templates with thinking off may start the reply with a bare "</think>".
+        text = text.replacingOccurrences(of: "</think>", with: "")
+        return text
+    }
+
+    static func visibleText(_ raw: String) -> String {
+        var text = stripThinking(raw)
         if let r = text.range(of: openTag) {
             text = String(text[..<r.lowerBound])
         } else {
@@ -134,7 +154,8 @@ enum ChatPrompts {
     }
 
     /// The scene prompt inside <image>…</image> (tolerates a missing closing tag).
-    static func scenePrompt(in raw: String) -> String? {
+    static func scenePrompt(in rawText: String) -> String? {
+        let raw = stripThinking(rawText)
         guard let start = raw.range(of: openTag) else { return nil }
         var rest = String(raw[start.upperBound...])
         if let end = rest.range(of: closeTag) { rest = String(rest[..<end.lowerBound]) }

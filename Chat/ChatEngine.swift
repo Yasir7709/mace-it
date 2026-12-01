@@ -2,7 +2,10 @@ import Foundation
 import MLX
 import MLXLMCommon
 import MLXLLM
+import MLXVLM
 import Hub
+import CoreImage
+import os
 
 // The only file that talks to mlx-swift-lm (MLXLLM / MLXLMCommon), so its type names
 // (Chat, Message, ModelContainer, …) never clash with the app's own types.
@@ -12,6 +15,8 @@ struct ChatTurn: Sendable {
     enum Role: Sendable { case system, user, assistant }
     let role: Role
     let content: String
+    /// Photos sent with this turn (vision models only).
+    var images: [URL] = []
 }
 
 /// A chat model downloaded into the app.
@@ -21,6 +26,9 @@ struct InstalledChatModel: Identifiable, Hashable {
     let repo: String
     let directory: URL
     let sizeBytes: Int64
+    /// From config.json: "qwen3_5", "qwen2"…, and whether it has a vision tower.
+    var modelType: String = ""
+    var hasVision: Bool = false
 
     var name: String { repo.split(separator: "/").last.map(String.init) ?? repo }
 
@@ -41,6 +49,9 @@ struct BuiltInChatModel: Identifiable, Hashable {
     static let all: [BuiltInChatModel] = [
         BuiltInChatModel(repo: "mlx-community/Qwen2.5-3B-Instruct-4bit",
                          title: "Qwen2.5 3B Instruct", detail: "4-bit, ~1.8 GB", note: nil, approxGB: 1.8),
+        BuiltInChatModel(repo: "mlx-community/Qwen3.5-4B-MLX-4bit",
+                         title: "Qwen3.5 4B", detail: "4-bit, vision, ~2.9 GB", note: "Smarter · can see images",
+                         approxGB: 2.9),
         BuiltInChatModel(repo: "mlx-community/Qwen2.5-7B-Instruct-4bit",
                          title: "Qwen2.5 7B Instruct", detail: "4-bit, ~4.3 GB", note: "Smarter · slower", approxGB: 4.3)
     ]
@@ -112,7 +123,9 @@ final class ChatModelStore: ObservableObject {
             let names = (try? fm.contentsOfDirectory(at: org, includingPropertiesForKeys: nil)) ?? []
             for dir in names where fm.fileExists(atPath: dir.appendingPathComponent(ChatModelStore.completeMarker).path) {
                 let repo = org.lastPathComponent + "/" + dir.lastPathComponent
-                found.append(InstalledChatModel(repo: repo, directory: dir, sizeBytes: AppPaths.sizeOfItem(at: dir)))
+                let traits = ChatModelTraits.read(directory: dir)
+                found.append(InstalledChatModel(repo: repo, directory: dir, sizeBytes: AppPaths.sizeOfItem(at: dir),
+                                                modelType: traits.modelType, hasVision: traits.hasVision))
             }
         }
         installed = found.sorted { $0.repo < $1.repo }
@@ -218,6 +231,8 @@ final class ChatEngine: ObservableObject {
     /// The model's chat template rejects a "system" message (e.g. Gemma): it goes into
     /// the first user message instead.
     private var systemInUser = false
+    /// The loaded model can look at images (loaded through MLXVLM).
+    @Published private(set) var visionLoaded = false
 
     private init() {}
 
@@ -229,21 +244,56 @@ final class ChatEngine: ObservableObject {
         unload()
         loadingRepo = model.repo
         defer { loadingRepo = nil }
+        try ChatEngine.checkMemory(for: model)
         systemInUser = ChatEngine.rejectsSystemRole(directory: model.directory)
-        let loaded: ModelContainer = try await ChatEngine.loadContainer(directory: model.directory)
-        container = loaded
+        let result = try await ChatEngine.loadContainer(directory: model.directory, vision: model.hasVision)
+        container = result.container
+        visionLoaded = result.vision
         loadedRepo = model.repo
     }
 
-    nonisolated private static func loadContainer(directory: URL) async throws -> ModelContainer {
+    /// Vision models (and Qwen3.5) load through MLXVLM; if that fails for a model with a
+    /// vision tower, the text-only loader is tried.
+    nonisolated private static func loadContainer(directory: URL, vision: Bool) async throws -> (container: ModelContainer, vision: Bool) {
+        await Qwen35Support.register()
         let configuration = ModelConfiguration(directory: directory)
-        return try await LLMModelFactory.shared.loadContainer(hub: ChatModelStore.hub, configuration: configuration)
+        let traits = ChatModelTraits.read(directory: directory)
+        if vision || Qwen35Support.modelTypes.contains(traits.modelType) {
+            do {
+                let c = try await VLMModelFactory.shared.loadContainer(hub: ChatModelStore.hub, configuration: configuration)
+                return (c, true)
+            } catch {
+                if Qwen35Support.modelTypes.contains(traits.modelType) { throw error }
+            }
+        }
+        let c = try await LLMModelFactory.shared.loadContainer(hub: ChatModelStore.hub, configuration: configuration)
+        return (c, false)
+    }
+
+    /// Throws a friendly message instead of letting iOS close the app.
+    nonisolated static func checkMemory(for model: InstalledChatModel) throws {
+        let available = Double(os_proc_available_memory())
+        let needed = memoryNeeded(for: model)
+        if available > 0 && available < needed {
+            throw ChatEngineError.lowMemory(
+                "Not enough free memory to load \(model.name): it needs about \(formatGB(needed)) and only \(formatGB(available)) is free right now. Close other apps, or use a smaller chat model.")
+        }
+    }
+
+    /// Weights + working memory (KV cache, vision) + a safety margin.
+    nonisolated static func memoryNeeded(for model: InstalledChatModel) -> Double {
+        Double(model.sizeBytes) * 1.15 + (model.hasVision ? 0.9e9 : 0.6e9)
+    }
+
+    nonisolated static func formatGB(_ bytes: Double) -> String {
+        String(format: "%.1f GB", bytes / 1e9)
     }
 
     /// Frees the chat model and gives the memory back to iOS.
     func unload() {
         container = nil
         loadedRepo = nil
+        visionLoaded = false
         Memory.clearCache()
     }
 
@@ -282,11 +332,20 @@ final class ChatEngine: ObservableObject {
         for turn in turns {
             switch turn.role {
             case .system: messages.append(.system(turn.content))
-            case .user: messages.append(.user(turn.content))
+            case .user:
+                let images: [UserInput.Image] = turn.images.compactMap { (url: URL) -> UserInput.Image? in
+                    guard let ci = CIImage(contentsOf: url) else { return nil }
+                    return .ciImage(ci)
+                }
+                messages.append(.user(turn.content, images: images))
             case .assistant: messages.append(.assistant(turn.content))
             }
         }
-        let input = try await container.prepare(input: UserInput(chat: messages))
+        // Photos are scaled to at most 768 px (fewer image tokens, less memory). Thinking is off.
+        let processing = UserInput.Processing(resize: ChatEngine.resizeTarget(turns))
+        let userInput = UserInput(chat: messages, processing: processing,
+                                  additionalContext: ["enable_thinking": false])
+        let input = try await container.prepare(input: userInput)
         let parameters = GenerateParameters(maxTokens: maxTokens, temperature: temperature, topP: 0.9,
                                             repetitionPenalty: 1.1, repetitionContextSize: 64)
         let stream = try await container.generate(input: input, parameters: parameters)
@@ -299,7 +358,13 @@ final class ChatEngine: ObservableObject {
 
 enum ChatEngineError: LocalizedError {
     case notLoaded
-    var errorDescription: String? { "The chat model isn't loaded." }
+    case lowMemory(String)
+    var errorDescription: String? {
+        switch self {
+        case .notLoaded: return "The chat model isn't loaded."
+        case .lowMemory(let message): return message
+        }
+    }
 }
 
 extension ChatEngine {
@@ -325,18 +390,31 @@ extension ChatEngine {
             let content = t.content.trimmingCharacters(in: .whitespacesAndNewlines)
             if content.isEmpty { continue }
             if let last = rest.last, last.role == t.role {
-                rest[rest.count - 1] = ChatTurn(role: t.role, content: last.content + "\n\n" + content)
+                rest[rest.count - 1] = ChatTurn(role: t.role, content: last.content + "\n\n" + content,
+                                                images: last.images + t.images)
             } else {
-                rest.append(ChatTurn(role: t.role, content: content))
+                rest.append(ChatTurn(role: t.role, content: content, images: t.images))
             }
         }
         while let first = rest.first, first.role == .assistant { rest.removeFirst() }
         if rest.isEmpty { rest = [ChatTurn(role: .user, content: "Hi")] }
         if system.isEmpty { return rest }
         if systemInUser {
-            rest[0] = ChatTurn(role: .user, content: system + "\n\n" + rest[0].content)
+            rest[0] = ChatTurn(role: .user, content: system + "\n\n" + rest[0].content, images: rest[0].images)
             return rest
         }
         return [ChatTurn(role: .system, content: system)] + rest
+    }
+}
+
+extension ChatEngine {
+    /// Size for the photo sent to a vision model: its own shape, at most 768 px.
+    nonisolated static func resizeTarget(_ turns: [ChatTurn]) -> CGSize? {
+        guard let url = turns.last(where: { !$0.images.isEmpty })?.images.last,
+              let ci = CIImage(contentsOf: url) else { return nil }
+        let w = ci.extent.width, h = ci.extent.height
+        guard w > 0, h > 0 else { return nil }
+        let k = min(1, 768 / max(w, h))
+        return CGSize(width: (w * k).rounded(), height: (h * k).rounded())
     }
 }

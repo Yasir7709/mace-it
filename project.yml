@@ -90,6 +90,13 @@ targets:
         product: MLXLLM
       - package: MLXSwiftLM
         product: MLXLMCommon
+      - package: MLXSwiftLM
+        product: MLXVLM
+      # Imported directly by Chat/ (Hub for downloads, Tokenizers for the Qwen3.5 processor).
+      - package: SwiftTransformers
+        product: Hub
+      - package: SwiftTransformers
+        product: Tokenizers
     settings:
       base:
         PRODUCT_NAME: MaceItAI

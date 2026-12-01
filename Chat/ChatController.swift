@@ -43,7 +43,7 @@ final class ChatController: ObservableObject {
     private var engine: ChatEngine { ChatEngine.shared }
 
     /// The current chat model can't see attached images (no vision model yet).
-    var canSeeImages: Bool { false }
+    var canSeeImages: Bool { chatModels.activeModel?.hasVision == true }
     static let cantSeeImagesNote: String = "This chat model can't see images yet."
 
     private init() {
@@ -294,16 +294,32 @@ final class ChatController: ObservableObject {
     /// The messages before this reply (last 20). Earlier pictures appear only as
     /// "[sent a photo]" so the model never learns to write prompts on its own.
     private func history(for character: ChatCharacter, before replyID: UUID) -> [ChatTurn] {
-        var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode))]
+        var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode, canSeeImages: canSeeImages))]
         let all = conversationEntries(containing: replyID)
         let upTo: ArraySlice<ChatEntry>
         if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
-        for e in upTo.suffix(20) {
+        let recent = upTo.suffix(20)
+        // Vision models get the photo of the latest message itself; older photos are a note.
+        let lastUserID: UUID? = recent.last(where: { $0.role == .user })?.id
+        let vision: Bool = canSeeImages
+        for e in recent {
             switch e.role {
             case .user:
                 var text = e.text
-                if e.photoFile != nil { text += text.isEmpty ? "[sent you a photo you can't see]" : " [attached a photo you can't see]" }
-                if !text.isEmpty { turns.append(ChatTurn(role: .user, content: text)) }
+                var images: [URL] = []
+                if let file = e.photoFile {
+                    if vision && e.id == lastUserID {
+                        images = [CharacterStore.attachmentsFolder.appendingPathComponent(file)]
+                        if text.isEmpty { text = "What do you see in this photo?" }
+                    } else if vision {
+                        text += text.isEmpty ? "[sent you an earlier photo]" : " [with an earlier photo]"
+                    } else {
+                        text += text.isEmpty ? "[sent you a photo you can't see]" : " [attached a photo you can't see]"
+                    }
+                }
+                if !text.isEmpty || !images.isEmpty {
+                    turns.append(ChatTurn(role: .user, content: text, images: images))
+                }
             case .assistant:
                 // Old replies that were really prompts would teach the model to write them again.
                 var text = ChatPrompts.looksLikePromptText(e.text) ? "" : e.text

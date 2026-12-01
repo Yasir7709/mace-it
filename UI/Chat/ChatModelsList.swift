@@ -1,4 +1,5 @@
 import SwiftUI
+import os
 
 /// "Image models | Chat models" at the top of the Models screen.
 struct ModelsTabSwitcher: View {
@@ -84,6 +85,7 @@ struct InstalledChatModelCard: View {
             ModelCardTitleRow(title: model.name, selected: selected)
             ModelBadgeRow(badges: InstalledChatModelCard.badges(for: model))
             if model.isLarge { ChatSizeWarning() }
+            ChatMemoryNote(model: model)
             Text(model.repo)
                 .font(.system(size: 11))
                 .foregroundStyle(Color.secondary)
@@ -97,6 +99,7 @@ struct InstalledChatModelCard: View {
         var items: [BadgeItem] = [BadgeItem(text: "Chat", color: Theme.accent),
                                   BadgeItem(text: "MLX", color: nil)]
         let lower = model.repo.lowercased()
+        if model.hasVision { items.append(BadgeItem(text: "Vision", color: Color(red: 0.35, green: 0.85, blue: 0.75))) }
         if lower.contains("4bit") { items.append(BadgeItem(text: "4-bit", color: nil)) }
         if lower.contains("8bit") { items.append(BadgeItem(text: "8-bit", color: nil)) }
         items.append(BadgeItem(text: AppPaths.formatBytes(model.sizeBytes), color: nil))
@@ -226,5 +229,23 @@ struct ChatSizeWarning: View {
         Label("Over 5 GB: may crash on iPhone", systemImage: "exclamationmark.triangle.fill")
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
+    }
+}
+
+/// "Needs about 4.0 GB free · 2.1 GB free now" when there isn't enough memory right now.
+struct ChatMemoryNote: View {
+    let model: InstalledChatModel
+
+    private var needed: Double { ChatEngine.memoryNeeded(for: model) }
+    private var available: Double { Double(os_proc_available_memory()) }
+
+    var body: some View {
+        if available > 0 && available < needed {
+            Label("Needs about \(ChatEngine.formatGB(needed)) free · \(ChatEngine.formatGB(available)) free now. Close other apps first.",
+                  systemImage: "memorychip")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
