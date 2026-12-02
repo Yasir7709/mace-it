@@ -750,3 +750,11 @@ press or double-tap a word, drag the handles, then Copy / Look Up / Translate / 
 The long-press popup on texts is gone (Copy, Regenerate and Delete stay in the icon row under
 each reply). Tap one of your messages to show a small "…" button with Copy, Edit and Delete.
 Pictures keep their long-press menu.
+
+### Free scrolling while a reply streams (update)
+
+The chat follows new text only while you're at the bottom. Scroll up and it stops following,
+even while the reply keeps coming; a round ↓ button appears (with a dot when new text
+arrives) and takes you back down and follows again. Scrolling back to the bottom yourself also
+turns following back on. A message you send is held near the top while the reply grows below
+it, and picture cards or streaming text never make the view jump when you're reading higher up.

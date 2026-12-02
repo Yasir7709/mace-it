@@ -204,12 +204,24 @@ struct ChatModelBanner: View {
 
 // MARK: - Messages
 
+/// The messages. Scrolling is free while a reply streams: the list only follows new text
+/// when you're at the bottom; scroll up and it stops (a "jump to bottom" button appears).
+/// A message you send is pinned near the top while the reply grows below it.
 struct ChatMessagesList: View {
     let entries: [ChatEntry]
     let character: ChatCharacter?
     /// Opening another chat scrolls to its bottom.
     let conversationID: UUID?
     @EnvironmentObject private var chat: ChatController
+    /// Auto-follow new text (only while at the bottom).
+    @State private var following = true
+    @State private var atBottom = true
+    @State private var interacting = false
+    /// New text arrived while not following (dot on the jump button).
+    @State private var newContent = false
+    /// The sent message is held near the top; extra space below lets it stay there.
+    @State private var pinnedID: UUID?
+    @State private var viewHeight: CGFloat = 600
 
     var body: some View {
         ScrollViewReader { (proxy: ScrollViewProxy) in
@@ -224,18 +236,92 @@ struct ChatMessagesList: View {
                             .id(entry.id)
                     }
                     Color.clear.frame(height: 4).id("chat-bottom")
+                    if pinnedID != nil {
+                        Color.clear.frame(height: max(0, viewHeight * 0.6))
+                    }
                 }
                 .padding(.horizontal, 14)
                 .padding(.top, 8)
             }
             .scrollDismissesKeyboard(.interactively)
-            .onChange(of: entries.count) { (_: Int, _: Int) in scrollDown(proxy) }
-            .onChange(of: entries.last?.text ?? "") { (_: String, _: String) in scrollDown(proxy, animated: false) }
-            .onChange(of: entries.last?.imageStatus) { (_: ChatImageStatus?, _: ChatImageStatus?) in scrollDown(proxy) }
+            .onScrollGeometryChange(for: Bool.self, of: { (g: ScrollGeometry) -> Bool in
+                g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 60
+            }, action: { (_: Bool, bottom: Bool) in
+                atBottom = bottom
+                // Scrolled up by hand: stop following. Back at the bottom by yourself: follow again.
+                if !bottom && interacting { following = false }
+                if bottom && interacting {
+                    pinnedID = nil
+                    resumeFollowing()
+                }
+            })
+            .onScrollGeometryChange(for: CGFloat.self, of: { (g: ScrollGeometry) -> CGFloat in g.containerSize.height },
+                                    action: { (_: CGFloat, h: CGFloat) in viewHeight = h })
+            .onScrollPhaseChange { (_: ScrollPhase, phase: ScrollPhase) in
+                let touching: Bool = phase == .interacting || phase == .decelerating || phase == .tracking
+                if touching && !interacting && !atBottom { following = false }
+                if phase == .interacting { following = atBottom && following }
+                interacting = touching
+                if !touching && atBottom && pinnedID == nil { resumeFollowing() }
+            }
+            .onChange(of: entries.count) { (old: Int, new: Int) in
+                entriesChanged(old: old, new: new, proxy: proxy)
+            }
+            .onChange(of: entries.last?.text ?? "") { (_: String, _: String) in contentGrew(proxy) }
+            .onChange(of: entries.last?.imageStatus) { (_: ChatImageStatus?, _: ChatImageStatus?) in contentGrew(proxy) }
             .onAppear { scrollDown(proxy, animated: false) }
             .onChange(of: conversationID) { (_: UUID?, _: UUID?) in
+                pinnedID = nil
+                resumeFollowing()
                 DispatchQueue.main.async { scrollDown(proxy, animated: false) }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if !following && !atBottom {
+                    JumpToBottomButton(hasNew: newContent) {
+                        pinnedID = nil
+                        resumeFollowing()
+                        scrollDown(proxy)
+                    }
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 10)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+            }
+            .animation(appSpring, value: following || atBottom)
+        }
+    }
+
+    private func resumeFollowing() {
+        following = true
+        newContent = false
+    }
+
+    /// You sent a message: pin it near the top (the reply grows below it); otherwise follow
+    /// only when already following.
+    private func entriesChanged(old: Int, new: Int, proxy: ScrollViewProxy) {
+        guard new > old else { return }
+        let lastUser: ChatEntry? = entries.last(where: { $0.role == .user })
+        let justSent: Bool = lastUser.map { (u: ChatEntry) -> Bool in
+            Date().timeIntervalSince(u.createdAt) < 3 && entries.suffix(3).contains { $0.id == u.id }
+        } ?? false
+        if justSent, let u = lastUser {
+            pinnedID = u.id
+            following = false
+            newContent = false
+            DispatchQueue.main.async {
+                withAnimation(.easeOut(duration: 0.3)) { proxy.scrollTo(u.id, anchor: .top) }
+            }
+            return
+        }
+        contentGrew(proxy)
+    }
+
+    /// Streaming text or a picture card: follow only when following (never jump otherwise).
+    private func contentGrew(_ proxy: ScrollViewProxy) {
+        if following && pinnedID == nil && !interacting {
+            scrollDown(proxy, animated: false)
+        } else if !atBottom {
+            newContent = true
         }
     }
 
@@ -245,6 +331,41 @@ struct ChatMessagesList: View {
         } else {
             proxy.scrollTo("chat-bottom", anchor: .bottom)
         }
+    }
+}
+
+/// Round "jump to bottom" button with a dot while new text arrives.
+struct JumpToBottomButton: View {
+    let hasNew: Bool
+    let action: () -> Void
+    @State private var pulse = false
+
+    var body: some View {
+        Button {
+            Haptics.light()
+            action()
+        } label: {
+            Image(systemName: "arrow.down")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .frame(width: 40, height: 40)
+                .background(Circle().fill(.ultraThinMaterial))
+                .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                .shadow(color: Color.black.opacity(0.4), radius: 8, y: 3)
+                .overlay(alignment: .topTrailing) {
+                    if hasNew {
+                        Circle()
+                            .fill(Theme.accentGradient)
+                            .frame(width: 10, height: 10)
+                            .scaleEffect(pulse ? 1.25 : 0.85)
+                            .onAppear {
+                                withAnimation(.easeInOut(duration: 0.8).repeatForever(autoreverses: true)) { pulse = true }
+                            }
+                    }
+                }
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("Jump to the newest message")
     }
 }
 
