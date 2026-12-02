@@ -727,3 +727,18 @@ leave it out of your repository if you like.
 - **Men:** characters have a Gender (Woman / Man). Pictures of men use "man, male", male
   clothes (boxers, trunks, suit…), shirtless instead of topless, chest/abs/arms focus, and
   the same outfit / pose rules.
+
+### Chat fixes: right model, whole sentences, dialect, roleplay (update)
+
+- Assistant chats always load **Settings › Chat › Assistant model**, character chats the
+  **Character model** (default: a 4B abliterated model; 3B models are fast but weaker at
+  roleplay). The quick "Paris" check gives models room to think, so Qwen3.5 is no longer
+  wrongly marked unsupported (old marks are cleared once; picking a model clears its mark).
+- Replies that hit the token limit are cut back to the last full sentence: never a half word.
+- The Assistant answers casual chat like a person texting (no headings, bold or lists, no
+  suggestion chips); Markdown only for real questions, steps, comparisons or code.
+- Same language only: Saudi/Gulf Arabic gets Saudi dialect (ليش، وش، أبي، كذا), no English
+  words mixed into Arabic. Applies to the Assistant and characters.
+- Characters follow your lead: roleplay, stories, "describe", "tell me more" or an intimate
+  turn allow longer replies (~120 words Fast, ~250 Detailed). Their vibe is background only,
+  and a reply that repeats an earlier phrase or emoji pattern is written again once.

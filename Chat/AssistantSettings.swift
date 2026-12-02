@@ -99,6 +99,8 @@ final class AssistantSettings: ObservableObject {
         }
         let facts = memory.trimmingCharacters(in: .whitespacesAndNewlines)
         if !facts.isEmpty { text += "\n\nWhat you know about the user: \(facts)" }
+        text += "\n\nFor casual chat, flirting or roleplay, reply conversationally like a person texting: no headings, no bold, no numbered lists, short paragraphs. Use Markdown structure only for real questions, explanations, steps, comparisons or code."
+        text += "\n\n" + ChatPrompts.languageRule
         if mode == .fast { text += "\n\nAnswer briefly: a few sentences at most." }
         return text
     }

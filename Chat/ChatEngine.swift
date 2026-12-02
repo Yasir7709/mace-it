@@ -89,6 +89,7 @@ final class ChatModelStore: ObservableObject {
 
     private init() {
         selectedRepo = UserDefaults.standard.string(forKey: "chat.selectedRepo")
+        resetUnsupportedOnce()
         refresh()
         DownloadManager.shared.register(kind: "chat") { [weak self] (job: DownloadJob) async -> String? in
             await self?.finishDownload(job)
@@ -101,7 +102,13 @@ final class ChatModelStore: ObservableObject {
     /// The character model (the one selected in Models › Chat models).
     var activeModel: InstalledChatModel? {
         if let r = selectedRepo, let m = installed.first(where: { $0.repo == r }), !isUnsupported(r) { return m }
-        return installed.first { !isUnsupported($0.repo) }
+        // Default: a 4B abliterated model (best for roleplay), then any 4B+, then any.
+        let usable: [InstalledChatModel] = installed.filter { !isUnsupported($0.repo) }
+        let lower: (InstalledChatModel) -> String = { (m: InstalledChatModel) -> String in m.repo.lowercased() }
+        if let m = usable.first(where: { lower($0).contains("abliterated") && lower($0).contains("4b") }) { return m }
+        if let m = usable.first(where: { lower($0).contains("abliterated") }) { return m }
+        if let m = usable.first(where: { !lower($0).contains("3b") && !lower($0).contains("1.5b") }) { return m }
+        return usable.first
     }
 
     /// Settings › Chat › Assistant model (nil = automatic: the official Qwen3.5 4B when

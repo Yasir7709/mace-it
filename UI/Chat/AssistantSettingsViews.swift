@@ -11,7 +11,7 @@ struct ChatModelPickers: View {
         for m in chatModels.installed {
             items.append(ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
                                         selected: chatModels.assistantRepo == m.repo,
-                                        action: { chatModels.assistantRepo = m.repo }))
+                                        action: { chatModels.clearUnsupported(m.repo); chatModels.assistantRepo = m.repo }))
         }
         return items
     }
@@ -20,7 +20,7 @@ struct ChatModelPickers: View {
         chatModels.installed.map { (m: InstalledChatModel) -> ThemedMenuItem in
             ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
                            selected: chatModels.activeModel?.repo == m.repo,
-                           action: { chatModels.selectedRepo = m.repo })
+                           action: { chatModels.clearUnsupported(m.repo); chatModels.selectedRepo = m.repo })
         }
     }
 
@@ -35,6 +35,7 @@ struct ChatModelPickers: View {
                 ThemedMenuLabel(text: chatModels.activeModel?.name ?? "None")
             }
         }
+        SettingsNote(text: "Characters default to a 4B abliterated model. 3B models are fast but weaker at roleplay.")
     }
 }
 

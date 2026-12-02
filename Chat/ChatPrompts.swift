@@ -135,7 +135,9 @@ enum ChatPrompts {
         if !c.appearance.isEmpty { lines.append("How you look: \(c.appearance). You are \(c.age) years old.") }
         lines.append("You are \(c.name). You are texting with the user. Never say you are an AI, a chatbot, or an assistant. Never ask 'how can I help you'. Stay in character. The user is NOT \(c.name); never call the user by your own name. Reply in the same language and dialect the user uses (e.g. Saudi Arabic if the user writes Saudi Arabic). Never mix in other languages.")
         lines.append(mode.rule)
-        lines.append("Text like a real person on a phone: short, casual, 1–3 lines. Never narrate or describe a scene ('imagine this', 'picture this'). Never describe the photo in detail; the photo shows it. Reply only in the user's language; never mix other languages.")
+        lines.append("Text like a real person on a phone: normally short and casual, 1–3 lines. When the user starts roleplay, a story or an intimate scene, longer vivid replies are fine. Never open with narration like 'imagine this' or 'picture this'. Never describe the photo in detail; the photo shows it.")
+        lines.append(roleplayRule)
+        lines.append(languageRule)
         lines.append("Write only your text message: no stage directions in brackets, no lists, no hashtags.")
         if canSeeImages {
             lines.append("You can see photos the user sends: look at them carefully, describe them or read any text in them when asked, and react in character.")
@@ -469,4 +471,113 @@ extension ChatPrompts {
 
     /// Used when she still refuses.
     static let agreeFallback: String = "ok fine… just for you 😏"
+}
+
+// MARK: - Language, length and style rules (Assistant and characters)
+
+extension ChatPrompts {
+    /// Same language as the user; Saudi / Gulf Arabic gets Saudi dialect; no mixed English.
+    static let languageRule: String = "Reply ONLY in the user's language. If the user writes Saudi or Gulf Arabic, reply in Saudi dialect (for example ليش not ليه، وش not إيه، أبي not عايز، كذا not كده، الحين not دلوقتي). Never mix English words into Arabic replies unless the user used them."
+
+    /// Added to the roleplay wrapper.
+    static let roleplayRule: String = "Follow the user's lead and go along with the scene they start. Be vivid, specific and in the moment. Never deflect, change the subject, or say 'let's keep it fun' instead of answering. Never repeat the same phrase or emoji pattern from earlier messages. Your interests and vibe are only background flavour: never steer the chat back to them when the user is talking about something else."
+
+    static func isArabic(_ text: String) -> Bool {
+        text.unicodeScalars.contains { (0x600...0x6FF).contains($0.value) }
+    }
+
+    /// Saudi / Gulf words.
+    static func isGulfArabic(_ text: String) -> Bool {
+        let words: [String] = ["وش", "ليش", "ابي", "أبي", "ابغى", "أبغى", "زين", "مره", "كذا", "الحين", "وشلون", "شلونك",
+                               "هلا", "حيل", "يبه", "تكفى", "عاد", "مب", "ماني", "وين", "يالله", "خلاص"]
+        let t = " " + text + " "
+        return words.contains { t.contains(" " + $0 + " ") || t.contains(" " + $0 + "؟") || t.contains(" " + $0 + ",") }
+    }
+
+    /// A per-message reminder of the language and dialect (nil for English).
+    static func languageHint(for userText: String) -> String? {
+        guard isArabic(userText) else { return nil }
+        return isGulfArabic(userText)
+            ? "[Reply in Saudi Arabic dialect only, with no English words.]"
+            : "[Reply in Arabic only, in the same dialect as the user, with no English words.]"
+    }
+
+    /// Casual chat, flirting or roleplay (not a question or a task).
+    static func isCasual(_ text: String) -> Bool {
+        let t = " " + text.lowercased() + " "
+        if t.contains("?") || t.contains("؟") || t.contains("```") { return false }
+        let taskWords: [String] = ["what", "how", "why", "when", "where", "which", "who", "explain", "compare", "difference",
+                                   "write", "code", "list", "steps", "translate", "summar", "calculate", "define", "help me",
+                                   "can you", "could you", "should i", "tell me about", "recipe", "plan",
+                                   "كيف", "ليش", "لماذا", "وش", "ايش", "إيش", "ماذا", "متى", "وين", "اين", "أين", "كم", "اشرح",
+                                   "قارن", "اكتب", "ترجم", "لخص", "عرف", "ساعدني", "هل", "ما هو", "ما هي"]
+        if taskWords.contains(where: { t.contains(" " + $0) }) { return false }
+        return text.split(separator: " ").count <= 25
+    }
+
+    /// The user wants a longer, vivid reply (roleplay, a story, "describe", intimacy).
+    static func wantsLongReply(_ text: String) -> Bool {
+        let t = " " + text.lowercased() + " "
+        let words: [String] = ["roleplay", "role play", " rp ", "story", "tell me more", "describe", "dirty", "talk dirty",
+                               "in detail", "imagine", "scene", "keep going", "go on", "continue", "more detail",
+                               "احكي", "قصة", "قصه", "وصفي", "اوصفي", "صفي", "كملي", "كمل", "تخيل", "سولفي", "بالتفصيل", "زيدي"]
+        if words.contains(where: { t.contains($0) }) { return true }
+        if text.contains("*") { return true }   // *actions*
+        return PosePrompt.mentions(text) || PromptBuilder.mentionsOutfit(text)
+    }
+
+    /// Never a half word: when a reply hit the token limit, cut back to the last complete
+    /// sentence (or at least the last whole word).
+    static func endAtSentence(_ text: String) -> String {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let last = t.last else { return t }
+        let enders: String = ".!?…؟!\n)"
+        if enders.contains(last) || last.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation }) { return t }
+        if let end = t.lastIndex(where: { enders.contains($0) || $0.unicodeScalars.contains(where: { $0.properties.isEmojiPresentation }) }),
+           t.distance(from: t.startIndex, to: end) > t.count / 3 {
+            return String(t[...end]).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if let space = t.lastIndex(where: { $0 == " " || $0 == "\n" }) {
+            return String(t[..<space]).trimmingCharacters(in: .whitespacesAndNewlines) + "…"
+        }
+        return t
+    }
+
+    /// Casual Assistant replies: no headings, bold or numbered lists.
+    static func plainText(_ text: String) -> String {
+        var lines: [String] = []
+        for raw in text.components(separatedBy: "\n") {
+            var l = raw
+            l = l.replacingOccurrences(of: "^\\s*#{1,6}\\s*", with: "", options: .regularExpression)
+            l = l.replacingOccurrences(of: "^\\s*([0-9]+[.)]|[-*•])\\s+", with: "", options: .regularExpression)
+            l = l.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "__", with: "")
+            lines.append(l)
+        }
+        return lines.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// Same opening, the same phrase or the same emoji pattern as one of the last replies.
+    static func isRepetitive(_ reply: String, previous: [String]) -> Bool {
+        let r = reply.lowercased()
+        let words: [String] = r.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+        guard words.count >= 3 else { return false }
+        let emojis: String = String(reply.unicodeScalars.filter { $0.properties.isEmojiPresentation }.map(Character.init))
+        for p in previous {
+            let pl = p.lowercased()
+            let pw: [String] = pl.split(whereSeparator: { $0 == " " || $0 == "\n" }).map(String.init)
+            if pw.count >= 3 && Array(pw.prefix(3)) == Array(words.prefix(3)) { return true }
+            let pe: String = String(p.unicodeScalars.filter { $0.properties.isEmojiPresentation }.map(Character.init))
+            if emojis.count >= 2 && emojis == pe { return true }
+            // Any 5-word phrase repeated.
+            if words.count >= 5 && pw.count >= 5 {
+                var grams = Set<String>()
+                for i in 0...(pw.count - 5) { grams.insert(pw[i..<(i + 5)].joined(separator: " ")) }
+                for i in 0...(words.count - 5) where grams.contains(words[i..<(i + 5)].joined(separator: " ")) { return true }
+            }
+        }
+        return false
+    }
+
+    static let freshReminder: String = "[Don't repeat phrases, openings or emoji patterns from your earlier messages. Say something new, in the moment.]"
+    static let longReplyHint: String = "[The user wants a longer, vivid reply: stay fully in the scene and follow their lead.]"
 }

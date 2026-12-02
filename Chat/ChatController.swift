@@ -43,6 +43,8 @@ final class ChatController: ObservableObject {
     private var skippedPictures: Set<UUID> = []
     /// Time and free memory of the reply and prompt steps, per picture (for Info).
     private var stageNotes: [UUID: String] = [:]
+    /// The last reply stopped at its token limit.
+    private var lastHitLimit = false
     /// Changes when an avatar is added to a character's last-4 list (the editor refreshes).
      private(set) var avatarHistoryVersion: Int = 0
 
@@ -170,7 +172,7 @@ final class ChatController: ObservableObject {
         status = "Checking \(model.name)…"
         let turns: [ChatTurn] = [ChatTurn(role: .user, content: ChatSelfTest.prompt)]
         var output = ""
-        for try await piece in engine.replyStream(turns: turns, maxTokens: 16, temperature: 0, reuseCache: false) {
+        for try await piece in engine.replyStream(turns: turns, maxTokens: 64, temperature: 0, reuseCache: false) {
             output += piece
             if Task.isCancelled { throw CancellationError() }
         }
@@ -343,10 +345,16 @@ final class ChatController: ObservableObject {
             if Task.isCancelled { return }
             status = ""
             let started = Date()
-            // A photo's text is only a short caption.
+            // A photo's text is only a short caption. Roleplay, a story, "describe" or an
+            // intimate turn may be longer (~120 words Fast, ~250 Detailed).
+            let long: Bool = !wantsPicture && ChatPrompts.wantsLongReply(userText)
             let maxTokens: Int = wantsPicture ? min(40, ChatSettingsStore.shared.settings.maxTokens(for: mode))
-                : ChatSettingsStore.shared.settings.maxTokens(for: mode)
-            let base: [ChatTurn] = history(for: character, before: replyID)
+                : (long ? (mode == .fast ? 170 : 340) : ChatSettingsStore.shared.settings.maxTokens(for: mode))
+            var base: [ChatTurn] = history(for: character, before: replyID)
+            if long { base = ChatController.appending("\n\n" + ChatPrompts.longReplyHint, toLastUserIn: base) }
+            if let hint = ChatPrompts.languageHint(for: userText) {
+                base = ChatController.appending("\n\n" + hint, toLastUserIn: base)
+            }
             // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
             var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: wantsPicture ? nil : replyID)
             if ChatController.needsRetry(text, name: character.name) && !Task.isCancelled {
@@ -366,8 +374,18 @@ final class ChatController: ObservableObject {
                 text = (ChatPrompts.isRefusal(again) || ChatController.needsRetry(again, name: character.name))
                     ? ChatPrompts.agreeFallback : again
             }
+            // Same phrase / opening / emoji pattern as one of the last 3 replies: once more.
+            let previous: [String] = recentReplies(before: replyID)
+            if !wantsPicture && ChatPrompts.isRepetitive(text, previous: previous) && !Task.isCancelled {
+                let fresh = ChatController.appending("\n\n" + ChatPrompts.freshReminder, toLastUserIn: base)
+                let again = try await replyText(turns: fresh, maxTokens: maxTokens, liveID: nil)
+                if !ChatController.needsRetry(again, name: character.name) && !ChatPrompts.isRepetitive(again, previous: previous) {
+                    text = again
+                }
+            }
             // Texting length (a photo caption ~15 words); no "Imagine this…" narration.
-            text = ChatPrompts.shortened(text, maxWords: wantsPicture ? 15 : mode.maxWords)
+            let words: Int = wantsPicture ? 15 : (long ? (mode == .fast ? 120 : 250) : mode.maxWords)
+            text = ChatPrompts.shortened(text, maxWords: words)
             if text.isEmpty { text = ChatPrompts.fallbackLine(withPicture: wantsPicture) }
             let finalText = text
             let seconds = Date().timeIntervalSince(started)
@@ -416,7 +434,9 @@ final class ChatController: ObservableObject {
     /// Streams a reply and returns only what may be shown (no thinking, tags or brackets).
     private func replyText(turns: [ChatTurn], maxTokens: Int, liveID: UUID?) async throws -> String {
         let raw = try await collect(turns: turns, maxTokens: maxTokens, temperature: nil, liveID: liveID)
-        return ChatPrompts.visibleText(raw)
+        let text = ChatPrompts.visibleText(raw)
+        // Stopped by the token limit: never a half word or half sentence.
+        return lastHitLimit ? ChatPrompts.endAtSentence(text) : text
     }
 
     /// Step 2: a separate hidden call with its own system prompt. Never shown in the chat.
@@ -469,6 +489,7 @@ final class ChatController: ObservableObject {
         var raw = ""
         var loopGuard = RepetitionGuard(limit: ChatSettingsStore.shared.settings.repeatStopLimit)
         var pieces = 0
+        lastHitLimit = false
         for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature) {
             raw += piece
             pieces += 1
@@ -489,6 +510,8 @@ final class ChatController: ObservableObject {
             if Task.isCancelled { break }
         }
         if liveID != nil && pieces <= 40 && GarbageDetector.isGarbage(raw) { throw ChatEngineError.garbage }
+        // Stopped by the token limit (not by the model): the end may be a half sentence.
+        lastHitLimit = pieces >= maxTokens - 1
         return raw
     }
 
@@ -561,6 +584,13 @@ final class ChatController: ObservableObject {
             }
         }
         return vision ? ChatController.trimmed(turns, maxCharacters: ChatController.visionContextCharacters) : turns
+    }
+
+    /// Her last 3 replies before this one (to catch repeated phrases).
+    private func recentReplies(before replyID: UUID) -> [String] {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        let before: [ChatEntry] = entries.firstIndex(where: { $0.id == replyID }).map { Array(entries[..<$0]) } ?? entries
+        return before.filter { $0.role == .assistant && !$0.text.isEmpty }.suffix(3).map { $0.text }
     }
 
     /// Vision models read the whole chat in one go: keep it to about this many characters.
@@ -1050,17 +1080,28 @@ extension ChatController {
             }
             let started = Date()
             let mode: AssistantMode = AssistantSettings.shared.mode
-            let turns: [ChatTurn] = history(for: character, before: replyID)
+            var turns: [ChatTurn] = history(for: character, before: replyID)
+            // Casual chat / flirting / roleplay: a texting reply, no Markdown structure.
+            let casual: Bool = ChatPrompts.isCasual(userText)
+            if casual {
+                turns = ChatController.appending("\n\n[This is casual chat: reply like a person texting, with no headings, bold or lists.]",
+                                                 toLastUserIn: turns)
+            }
+            if let hint = ChatPrompts.languageHint(for: userText) {
+                turns = ChatController.appending("\n\n" + hint, toLastUserIn: turns)
+            }
             let result = try await assistantAnswer(turns: turns, mode: mode, replyID: replyID)
             let seconds = Date().timeIntervalSince(started)
+            let answer: String = casual ? ChatPrompts.plainText(result.answer) : result.answer
             characters.update(replyID) { (e: inout ChatEntry) in
-                e.text = result.answer.isEmpty ? "…" : result.answer
+                e.text = answer.isEmpty ? "…" : answer
                 e.thinking = result.thinking
                 e.thinkSeconds = result.thinkSeconds
                 e.replySeconds = seconds
             }
             if Task.isCancelled { return }
-            await assistantSuggestions(question: userText, answer: result.answer, replyID: replyID)
+            // Follow-up chips only after informational answers.
+            if !casual { await assistantSuggestions(question: userText, answer: answer, replyID: replyID) }
             if Task.isCancelled { return }
             await updateAssistantMemoryIfDue(replyID: replyID)
         } catch is CancellationError {
@@ -1116,6 +1157,7 @@ extension ChatController {
         }
         let final = ChatPrompts.splitThinking(raw, thinkingOn: thinkingOn, finished: !capped)
         var answer: String = ChatPrompts.stripThinking(final.answer)
+        if !capped && pieces >= maxTokens - 1 { answer = ChatPrompts.endAtSentence(answer) }
         if capped && !Task.isCancelled {
             // Thought long enough: answer now (without thinking).
             thinkEnd = Date()
@@ -1133,6 +1175,7 @@ extension ChatController {
                 if Task.isCancelled { break }
             }
             answer = ChatPrompts.stripThinking(answer)
+            if count >= mode.answerTokens - 1 { answer = ChatPrompts.endAtSentence(answer) }
         }
         let thought: String? = final.thinking.flatMap { (t: String) -> String? in t.isEmpty ? nil : t }
         let seconds: Double? = thought == nil ? nil : (thinkEnd ?? Date()).timeIntervalSince(thinkStart)

@@ -61,7 +61,8 @@ enum ChatSelfTest {
     static let prompt: String = "Complete this sentence with one word: The capital of France is"
 
     static func passed(_ output: String) -> Bool {
-        let text = ChatPrompts.stripThinking(output).lowercased()
+        // Anywhere in the output, thinking included (Qwen3.5 may start by thinking).
+        let text = output.lowercased()
         return text.contains("paris") || text.contains("باريس")
     }
 }
@@ -77,6 +78,13 @@ extension ChatModelStore {
     var unsupported: Set<String> { Set(UserDefaults.standard.stringArray(forKey: ChatModelStore.unsupportedKey) ?? []) }
 
     func isUnsupported(_ repo: String) -> Bool { unsupported.contains(repo) }
+
+    /// Once: the old quick test could fail models that think first; test them again.
+    func resetUnsupportedOnce() {
+        guard !UserDefaults.standard.bool(forKey: "chat.unsupportedResetV2") else { return }
+        UserDefaults.standard.set(true, forKey: "chat.unsupportedResetV2")
+        UserDefaults.standard.removeObject(forKey: ChatModelStore.unsupportedKey)
+    }
 
     func markVerified(_ repo: String) {
         var v = verified
