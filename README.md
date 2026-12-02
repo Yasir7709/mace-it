@@ -742,3 +742,11 @@ leave it out of your repository if you like.
 - Characters follow your lead: roleplay, stories, "describe", "tell me more" or an intimate
   turn allow longer replies (~120 words Fast, ~250 Detailed). Their vibe is background only,
   and a reply that repeats an earlier phrase or emoji pattern is written again once.
+
+### Selecting text in chat (update)
+
+Bot replies, character bubbles and your own messages use selectable text like Notes: long-
+press or double-tap a word, drag the handles, then Copy / Look Up / Translate / Share.
+The long-press popup on texts is gone (Copy, Regenerate and Delete stay in the icon row under
+each reply). Tap one of your messages to show a small "…" button with Copy, Edit and Delete.
+Pictures keep their long-press menu.

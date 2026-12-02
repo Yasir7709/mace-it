@@ -168,9 +168,9 @@ struct MDBlockView: View {
     var body: some View {
         switch block.kind {
         case .heading(let level, let text):
-            MDText(text: text, font: .system(size: level <= 1 ? 20 : (level == 2 ? 18 : 16), weight: .bold))
+            MDText(text: text, size: level <= 1 ? 20 : (level == 2 ? 18 : 16), weight: .bold)
         case .paragraph(let text):
-            MDText(text: text, font: .system(size: 15))
+            MDText(text: text, size: 15)
         case .bullets(let items):
             MDList(items: items.map { (text: String) -> (marker: String, text: String) in (marker: "•", text: text) })
         case .numbered(let items):
@@ -189,44 +189,27 @@ struct MDBlockView: View {
     }
 }
 
-/// Inline Markdown text, right-to-left for Arabic.
+/// Inline Markdown text, selectable like Notes (part of it can be copied), right-to-left
+/// for Arabic.
 struct MDText: View {
     let text: String
-    let font: Font
+    let size: CGFloat
+    var weight: UIFont.Weight = .regular
     var color: Color = Theme.textPrimary
 
     var body: some View {
-        let rtl: Bool = MarkdownParser.isRTL(text)
-        Text(MarkdownParser.inline(text))
-            .font(font)
-            .foregroundStyle(color)
-            .multilineTextAlignment(.leading)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+        SelectableText(attributed: RichText.inline(text, size: size, weight: weight, color: color))
+            .frame(maxWidth: .infinity, alignment: MarkdownParser.isRTL(text) ? .trailing : .leading)
     }
 }
 
+/// Bullet / numbered list as one selectable text.
 struct MDList: View {
     let items: [(marker: String, text: String)]
 
     var body: some View {
-        let rtl: Bool = MarkdownParser.isRTL(items.first?.text ?? "")
-        VStack(alignment: .leading, spacing: 5) {
-            ForEach(Array(items.enumerated()), id: \.offset) { (pair: (offset: Int, element: (marker: String, text: String))) in
-                HStack(alignment: .firstTextBaseline, spacing: 8) {
-                    Text(pair.element.marker)
-                        .font(.system(size: 15, weight: .semibold).monospacedDigit())
-                        .foregroundStyle(Theme.textSecondary)
-                    Text(MarkdownParser.inline(pair.element.text))
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.textPrimary)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
-        .environment(\.layoutDirection, rtl ? .rightToLeft : .leftToRight)
+        SelectableText(attributed: RichText.list(items, size: 15, color: Theme.textPrimary))
+            .frame(maxWidth: .infinity, alignment: MarkdownParser.isRTL(items.first?.text ?? "") ? .trailing : .leading)
     }
 }
 
@@ -310,7 +293,7 @@ struct MDQuote: View {
     var body: some View {
         HStack(spacing: 10) {
             Capsule().fill(Theme.accentGradient).frame(width: 3)
-            MDText(text: text, font: .system(size: 15), color: Theme.textSecondary)
+            MDText(text: text, size: 15, color: Theme.textSecondary)
         }
         .fixedSize(horizontal: false, vertical: true)
     }

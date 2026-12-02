@@ -22,17 +22,21 @@ struct ChatEntryView: View {
 struct UserMessageView: View {
     let entry: ChatEntry
     @EnvironmentObject private var chat: ChatController
+    /// Tapping the message shows a small "…" button (Copy, Edit, Delete).
+    @State private var showsMore = false
 
     var body: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            UserBubble(entry: entry)
-                .contextMenu {
-                    Button { chat.copy(entry) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                    Button { chat.startEdit(entry) } label: { Label("Edit", systemImage: "pencil") }
-                        .disabled(chat.isReplying)
-                    Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
+            HStack(alignment: .center, spacing: 6) {
+                if showsMore {
+                    UserMessageMoreButton(entry: entry)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
-                .tint(Color.primary)
+                UserBubble(entry: entry)
+                    .simultaneousGesture(TapGesture().onEnded {
+                        withAnimation(appSpring) { showsMore.toggle() }
+                    })
+            }
             if let note = entry.note {
                 Label(note, systemImage: "eye.slash")
                     .font(.system(size: 11))
@@ -41,6 +45,30 @@ struct UserMessageView: View {
         }
         .frame(maxWidth: .infinity, alignment: .trailing)
         .padding(.leading, 50)
+    }
+}
+
+/// The small "…" next to a tapped message: Copy, Edit, Delete.
+struct UserMessageMoreButton: View {
+    let entry: ChatEntry
+    @EnvironmentObject private var chat: ChatController
+
+    private var items: [ThemedMenuItem] {
+        [ThemedMenuItem(title: "Copy", systemImage: "doc.on.doc", action: { chat.copy(entry) }),
+         ThemedMenuItem(title: "Edit", systemImage: "pencil", disabled: chat.isReplying, action: { chat.startEdit(entry) }),
+         ThemedMenuItem(title: "Delete", systemImage: "trash", destructive: true, action: { chat.delete(entry) })]
+    }
+
+    var body: some View {
+        ThemedMenu(items: items, width: 220) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 30, height: 30)
+                .background(Circle().fill(Color.white.opacity(0.08)))
+                .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+        }
+        .accessibilityLabel("Message options")
     }
 }
 
@@ -62,9 +90,7 @@ struct UserBubble: View {
                     }
             }
             if !entry.text.isEmpty {
-                Text(entry.text)
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.white)
+                SelectableText(attributed: RichText.plain(entry.text, size: 15, color: Color.white))
                     .padding(.horizontal, 14)
                     .padding(.vertical, 10)
                     .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Color(white: 0.2)))
@@ -103,13 +129,6 @@ struct AssistantMessageView: View {
         VStack(alignment: .leading, spacing: 8) {
             if showBubble {
                 AssistantBubble(text: entry.text, writing: writing, character: character)
-                    .contextMenu {
-                        Button { chat.copy(entry) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        Button { chat.regenerate(entry) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
-                            .disabled(chat.isReplying)
-                        Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
-                    }
-                    .tint(Color.primary)
             }
             if entry.imageStatus != nil {
                 ChatImagineCard(entry: entry)
@@ -148,13 +167,6 @@ struct AssistantAnswerView: View {
             }
             if hasText {
                 MarkdownView(text: entry.text)
-                    .contextMenu {
-                        Button { chat.copy(entry) } label: { Label("Copy", systemImage: "doc.on.doc") }
-                        Button { chat.regenerate(entry) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
-                            .disabled(chat.isReplying)
-                        Button(role: .destructive) { chat.delete(entry) } label: { Label("Delete", systemImage: "trash") }
-                    }
-                    .tint(Color.primary)
             }
             if entry.imageStatus != nil {
                 ChatImagineCard(entry: entry)
@@ -183,9 +195,7 @@ struct AssistantBubble: View {
                 if text.isEmpty && writing {
                     TypingIndicator()
                 } else {
-                    Text(text)
-                        .font(.system(size: 15))
-                        .foregroundStyle(Theme.textPrimary)
+                    SelectableText(attributed: RichText.plain(text, size: 15, color: Theme.textPrimary))
                 }
             }
             .padding(.horizontal, 14)
