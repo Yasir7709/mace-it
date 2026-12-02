@@ -1,0 +1,36 @@
+import CoreGraphics
+import Foundation
+
+/// Fits a Repaint / Extend canvas to the model's working shape by padding (never by
+/// stretching). The padding is filled with the picture stretched behind it and is marked
+/// white in the mask, so it gets painted too.
+enum EditPadding {
+    static func pad(image: CGImage, mask: CGImage, width: Int, height: Int) -> (image: CGImage, mask: CGImage)? {
+        let iw = CGFloat(image.width), ih = CGFloat(image.height)
+        guard iw > 0, ih > 0, width > 0, height > 0 else { return nil }
+        let target = CGFloat(width) / CGFloat(height)
+        let current = iw / ih
+        guard abs(target - current) / target > 0.02 else { return nil }
+        var cw = iw, ch = ih
+        if target > current { cw = (ih * target).rounded() } else { ch = (iw / target).rounded() }
+        let rect = CGRect(x: ((cw - iw) / 2).rounded(), y: ((ch - ih) / 2).rounded(), width: iw, height: ih)
+        let full = CGRect(x: 0, y: 0, width: cw, height: ch)
+        let rgb = CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(data: nil, width: Int(cw), height: Int(ch), bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: rgb, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: full)          // background: the picture stretched (gets repainted)
+        ctx.draw(image, in: rect)          // the picture itself, unchanged
+        let gray = CGColorSpaceCreateDeviceGray()
+        guard let m = CGContext(data: nil, width: Int(cw), height: Int(ch), bitsPerComponent: 8, bytesPerRow: 0,
+                                space: gray, bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }
+        m.setFillColor(gray: 1, alpha: 1)
+        m.fill(full)
+        m.setFillColor(gray: 0, alpha: 1)
+        m.fill(rect)                       // keep the picture unless the mask says otherwise
+        m.interpolationQuality = .high
+        m.draw(mask, in: rect)
+        guard let outImage = ctx.makeImage(), let outMask = m.makeImage() else { return nil }
+        return (outImage, outMask)
+    }
+}

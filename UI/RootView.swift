@@ -262,6 +262,12 @@ struct RootView: View {
         _ = ChatModelStore.shared
         settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
         settingsStore.ensureSamplerSupported(by: models.activeEngine)
+        generator.onUseSize = { [settingsStore] (w: Int, h: Int) in
+            settingsStore.silently { (s: inout GenerationSettings) in
+                s.width = w
+                s.height = h
+            }
+        }
         if let level = settingsStore.settings.qualityLevel {
             settingsStore.applyQuality(level, model: models.selectedModel)
         }

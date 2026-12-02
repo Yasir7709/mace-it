@@ -89,6 +89,10 @@ final class GenerationController: ObservableObject {
     @Published var taggedFailures: [String: String] = [:]
     private var activeCharacterName: String?
     private var activePromptNotes: String?
+    /// Edit / Extend: "Original W×H → made at X×Y" (Info).
+    private var activeEditNote: String?
+    /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
+    var onUseSize: ((Int, Int) -> Void)?
     private var activeStageNotes: String?
 
     // MARK: Queue
@@ -268,11 +272,32 @@ final class GenerationController: ObservableObject {
                 s.hiresFix = false
                 notice = "Hi-res fix is off for SDXL: it already makes high-resolution images."
             }
-            if mode != .edit && max(s.width, s.height) < 640 {
+            if mode != .edit && (max(s.width, s.height) < 640 || min(s.width, s.height) < 512) {
                 let size = SizePresets.adapt(width: s.width, height: s.height, sdxl: true)
-                s.width = size.0
-                s.height = size.1
-                notice = "SDXL needs bigger sizes, so \(size.0)×\(size.1) was used."
+                let fixed = (min(size.0, size.1) < 512) ? AspectRatio.nearest(width: s.width, height: s.height).size(sdxl: true) : (width: size.0, height: size.1)
+                if tag != nil {
+                    // Chat pictures: just use a size SDXL can make.
+                    s.width = fixed.width
+                    s.height = fixed.height
+                } else {
+                    // Imagine: ask (themed) instead of failing.
+                    var retry = settings
+                    retry.width = fixed.width
+                    retry.height = fixed.height
+                    let w = fixed.width, h = fixed.height
+                    PopupCenter.shared.choice("This size is too small for SDXL",
+                                              message: "\(s.width)×\(s.height) is below what SDXL can make (at least 512 on each side; best around 1024×1024).",
+                                              confirmTitle: "Use \(w)×\(h)", cancelTitle: "Cancel",
+                                              onConfirm: { [weak self] in
+                        self?.onUseSize?(w, h)
+                        self?.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: retry,
+                                    model: model, loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix,
+                                    isExtend: isExtend, tag: tag, characterName: characterName,
+                                    promptNotes: promptNotes, stageNotes: stageNotes)
+                    }, onCancel: {})
+                    activeTag = nil
+                    return
+                }
             }
         }
         if isXL, let model = model {
@@ -296,13 +321,24 @@ final class GenerationController: ObservableObject {
             return
         }
         let baseSeed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
-        let input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
-        // Edit Picture / Extend use the photo's own shape, not the aspect-ratio chip.
+        var input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
+        var paddedMask: CGImage? = nil
+        activeEditNote = nil
+        // Edit Picture / Repaint / Extend: the full-resolution photo, scaled to the model's
+        // working size (its own shape; never below what the model needs).
         if let photo = inputImage, mode == .edit {
             let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
             let size = EditSizing.size(forPhoto: px, model: model, lowMemory: EditSizing.lowMemory)
             s.width = size.0
             s.height = size.1
+            activeEditNote = EditSizing.label(original: px, working: size)
+            // A very long / wide canvas is padded to the working shape (the padding is
+            // painted too when there's a mask), never stretched.
+            if kind == .mlx, let cg = input, let m = mask?.cgImage,
+               let padded = EditPadding.pad(image: cg, mask: m, width: size.0, height: size.1) {
+                input = padded.image
+                paddedMask = padded.mask
+            }
             if kind == .coreML, abs(px.width / max(1, px.height) - 1) > 0.02 {
                 notice = s.coreMLPhotoPad
                     ? "Core ML models work at \(size.0)×\(size.1), so your photo was fitted with padding."
@@ -310,7 +346,7 @@ final class GenerationController: ObservableObject {
             }
         }
         // Painted area and hi-res fix are MLX features.
-        let maskImage: CGImage? = (kind == .mlx && input != nil) ? mask?.cgImage : nil
+        let maskImage: CGImage? = (kind == .mlx && input != nil) ? (paddedMask ?? mask?.cgImage) : nil
         if mask != nil && input != nil && kind == .coreML {
             notice = "Painted areas need an MLX model, so the whole picture was edited."
         }
@@ -656,6 +692,10 @@ final class GenerationController: ObservableObject {
                 )
                 metadata.characterName = activeCharacterName
                 metadata.promptNotes = activePromptNotes
+                if let note = activeEditNote {
+                    metadata.workingSize = note
+                    metadata.editEngine = "Standard"
+                }
                 metadata.stageTimes = stageText
                 metadata.finalPrompt = engineText
                 metadata.finalNegativePrompt = engineNegative

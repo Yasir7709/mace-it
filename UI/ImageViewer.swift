@@ -579,7 +579,8 @@ struct MetadataSheet: View {
         }
         if m.finalPrompt != nil || m.finalNegativePrompt != nil {
             FinalPromptSection(positive: m.finalPrompt ?? "", negative: m.finalNegativePrompt ?? "",
-                               notes: m.promptNotes, times: m.stageTimes)
+                               notes: m.promptNotes, times: m.stageTimes,
+                               edit: m.workingSize.map { (w: String) -> String in "\(m.editEngine ?? "Standard") · \(w)" })
         }
     }
 
@@ -699,9 +700,14 @@ struct FinalPromptSection: View {
     let negative: String
     var notes: String? = nil
     var times: String? = nil
+    /// "Standard · Original 640×1228 → made at 832×1216"
+    var edit: String? = nil
 
     var body: some View {
         Section("Sent to the model") {
+            if let e = edit {
+                FinalPromptRow(title: "Edit engine and working size", text: e)
+            }
             if let t = times {
                 FinalPromptRow(title: "Time and free memory per stage", text: t)
             }

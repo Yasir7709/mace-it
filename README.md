@@ -770,3 +770,18 @@ age, photo style and "portrait, head and shoulders, looking at viewer, detailed 
 focus". It uses the character's model, LoRA and negative rules, square at the model's normal
 size (SDXL 1024, or 768 for Fast sizes), and with Fixed seed on its seed becomes the
 character's seed, so chat pictures start from the same look.
+
+### Edit / Extend working size (update)
+
+- Edit Picture, Repaint and Extend use the full-resolution photo (up to 2048 px; the 448 px
+  rule is only for photos sent to the chat vision model).
+- The whole canvas is scaled to the model's best working size, keeping its shape: SDXL about
+  1024×1024 (shortest side at least 768, longest at most 1536), SD 1.5 about 640×640
+  (shortest at least 512). Very long or wide canvases are padded (the padding is painted
+  too), never stretched. The result stays at that size.
+- The Extend sheet and the size chip show "Original 640×1228 → made at 832×1216"; Info shows
+  the engine and working size.
+- A too-small custom size in Imagine shows a themed popup with "Use 832×1216" (or the right
+  size for the shape) instead of an error; chat pictures just use a valid size.
+- Not done yet: the built-in editing models (Inpaint Pro / Fooocus patch and CosXL Edit).
+  See the release notes for why.

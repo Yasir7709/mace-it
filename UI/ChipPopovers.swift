@@ -144,13 +144,21 @@ struct AspectChipContent: View {
     let photoSize: (Int, Int)?
     let isXL: Bool
     let close: () -> Void
+    @EnvironmentObject private var app: AppState
+
+    /// "Original 640×1228 → made at 832×1216"
+    private func sizeNote(_ p: (Int, Int)) -> String {
+        guard let photo = app.attachedImage else { return "Made at \(p.0)×\(p.1)" }
+        let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+        return EditSizing.label(original: px, working: p)
+    }
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var models: ModelStore
 
     var body: some View {
         if let p = photoSize {
             ChipPopoverPanel(title: "Image shape",
-                             note: "While a photo is attached, its own shape is used (\(p.0)×\(p.1)), so nothing is stretched or cropped. Remove the photo to use your chosen ratio again.") {
+                             note: "\(sizeNote(p)). While a photo is attached its own shape is used at the model's best size, so nothing is stretched or cropped. Remove the photo to use your chosen ratio again.") {
                 PopoverRow(title: "Photo", detail: "\(p.0)×\(p.1)", selected: true, disabled: true,
                            icon: { AspectShapeIcon(width: CGFloat(p.0), height: CGFloat(p.1), maxSide: 16) }) {}
             }

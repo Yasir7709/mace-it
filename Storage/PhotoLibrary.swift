@@ -98,7 +98,8 @@ final class RecentPhotosStore: ObservableObject {
         options.deliveryMode = .highQualityFormat
         options.resizeMode = .exact
         options.isNetworkAccessAllowed = true
-        let size = CGSize(width: 1024, height: 1024)
+        // Full resolution for editing (up to 2048 px; the working size is chosen later).
+        let size = CGSize(width: 2048, height: 2048)
         imageManager.requestImage(for: asset, targetSize: size, contentMode: .aspectFit, options: options) { image, _ in
             DispatchQueue.main.async {
                 completion(image)

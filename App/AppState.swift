@@ -62,7 +62,7 @@ final class AppState: ObservableObject {
 
     /// `data`: the original file (when known), to read the prompt saved inside it.
     func attach(_ image: UIImage, data: Data? = nil) {
-        let normalized = image.normalizedForGeneration(maxSide: 1024)
+        let normalized = image.normalizedForGeneration(maxSide: 2048)  // full resolution (the 448 px rule is only for the chat vision model)
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             attachedImage = normalized
             attachedSourcePrompt = nil

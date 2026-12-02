@@ -237,20 +237,39 @@ enum PreviewFrequency {
     }
 }
 
-/// Size used for Edit Picture / Extend: the photo's own shape instead of the aspect chip.
+/// Size used for Edit Picture / Repaint / Extend: the photo's own shape, scaled to the
+/// model's best working size (never a shrunk copy, never below what the model needs).
 enum EditSizing {
-    /// MLX / Preview: longest side 768 (512 when memory is low), multiples of 64.
-    /// Core ML: the model's fixed size (the photo is padded or cropped to fit).
+    /// Core ML: the model's fixed size. MLX / Preview: `working(for:sdxl:lowMemory:)`.
     static func size(forPhoto photo: CGSize, model: ImportedModel?, lowMemory: Bool) -> (Int, Int) {
         if let locked = model?.lockedSize { return (locked.width, locked.height) }
-        let w = max(1, photo.width), h = max(1, photo.height)
-        // SDXL (MLX) works best around 1024; SD 1.5 around 768.
         let xl = model?.isSDXL == true && model?.engine == .mlx
-        let longest = xl ? (lowMemory ? 768.0 : 1024.0) : (lowMemory ? 512.0 : 768.0)
-        let scale = longest / Double(max(w, h))
-        let sw = max(256, Int((Double(w) * scale / 64).rounded()) * 64)
-        let sh = max(256, Int((Double(h) * scale / 64).rounded()) * 64)
-        return (sw, sh)
+        return working(for: photo, sdxl: xl, lowMemory: lowMemory)
+    }
+
+    /// The whole canvas scaled to the model's best area, keeping its shape:
+    /// SDXL ≈ 1024×1024 (shortest side ≥ 768, longest ≤ 1536); SD 1.5 ≈ 640×640
+    /// (shortest ≥ 512, longest ≤ 1024). Both sides are multiples of 64. A very long or
+    /// wide canvas is limited on its longest side (the photo is padded to fit).
+    static func working(for photo: CGSize, sdxl: Bool, lowMemory: Bool) -> (Int, Int) {
+        let w = Double(max(1, photo.width)), h = Double(max(1, photo.height))
+        let area: Double = sdxl ? (lowMemory ? 896.0 * 896.0 : 1024.0 * 1024.0) : (lowMemory ? 512.0 * 512.0 : 640.0 * 640.0)
+        let minShort: Double = sdxl ? (lowMemory ? 640 : 768) : 512
+        let maxLong: Double = sdxl ? 1536 : 1024
+        var scale = (area / (w * h)).squareRoot()
+        if min(w, h) * scale < minShort { scale = minShort / min(w, h) }
+        var sw = w * scale, sh = h * scale
+        if max(sw, sh) > maxLong {
+            if sw >= sh { sw = maxLong } else { sh = maxLong }
+        }
+        let rw = max(Int(minShort) / 64 * 64, Int((sw / 64).rounded()) * 64)
+        let rh = max(Int(minShort) / 64 * 64, Int((sh / 64).rounded()) * 64)
+        return (min(Int(maxLong), rw), min(Int(maxLong), rh))
+    }
+
+    /// "Original 640×1228 → made at 832×1216"
+    static func label(original: CGSize, working: (Int, Int)) -> String {
+        "Original \(Int(original.width))×\(Int(original.height)) → made at \(working.0)×\(working.1)"
     }
 
     /// True when the app has little memory left (then edits use 512 instead of 768).

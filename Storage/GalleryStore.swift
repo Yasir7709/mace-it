@@ -66,6 +66,9 @@ struct ImageMetadata: Codable, Hashable {
     var promptNotes: String? = nil
     /// Time and free memory of each stage (reply, prompt, model load, sampling, decode).
     var stageTimes: String? = nil
+    /// Edit / Repaint / Extend: the engine used ("Standard") and "Original W×H → made at X×Y".
+    var editEngine: String? = nil
+    var workingSize: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

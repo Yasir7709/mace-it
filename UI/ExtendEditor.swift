@@ -19,6 +19,7 @@ struct ExtendEditor: View {
     /// canvas, mask (white = new area), generation width, height
     let onApply: (UIImage, UIImage, Int, Int) -> Void
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var models: ModelStore
 
     @State private var mode: Mode = .directions
     @State private var up = false
@@ -71,13 +72,19 @@ struct ExtendEditor: View {
         return e.0 + e.1 + e.2 + e.3 > 0.01
     }
 
-    /// Generation size: same shape as the canvas, longest side 768, multiples of 64.
+    /// Generation size: the whole canvas at the model's working size (EditSizing).
     private var generationSize: (Int, Int) {
+        EditSizing.size(forPhoto: canvasPixels, model: models.selectedModel, lowMemory: EditSizing.lowMemory)
+    }
+
+    /// The canvas in pixels (the original's real pixels + the new area).
+    private var canvasPixels: CGSize {
         let c = canvasSize
-        let scale = 768 / max(c.width, c.height)
-        let w = max(256, Int((c.width * scale / 64).rounded()) * 64)
-        let h = max(256, Int((c.height * scale / 64).rounded()) * 64)
-        return (w, h)
+        return CGSize(width: c.width * image.scale, height: c.height * image.scale)
+    }
+
+    private var originalPixels: CGSize {
+        CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
     }
 
     var body: some View {
@@ -113,7 +120,7 @@ struct ExtendEditor: View {
                     }
 
                     let g = generationSize
-                    Text("Made at \(g.0)×\(g.1). Leave the prompt empty for an automatic one, or describe the full scene.")
+                    Text("Original \(Int(originalPixels.width))×\(Int(originalPixels.height)) → made at \(g.0)×\(g.1). Leave the prompt empty for an automatic one, or describe the full scene.")
                         .font(Theme.caption)
                         .foregroundStyle(Theme.textSecondary)
 
