@@ -758,3 +758,15 @@ even while the reply keeps coming; a round ↓ button appears (with a dot when n
 arrives) and takes you back down and follows again. Scrolling back to the bottom yourself also
 turns following back on. A message you send is held near the top while the reply grows below
 it, and picture cards or streaming text never make the view jump when you're reading higher up.
+
+### Character avatars: no stale queue, closer match (update)
+
+Each "Generate random character" or avatar "Generate" tap is a new version: avatars for
+older versions are stopped or taken out of the queue right away, and the new one goes to the
+front of the queue. Avatars that already finished stay in the Gallery ("Avatar · name") and
+in the last-4 row. The avatar prompt puts the distinctive details first (hair, eyes, skin,
+freckles, tattoos, piercings, jewellery) with extra weight, then the full appearance, gender,
+age, photo style and "portrait, head and shoulders, looking at viewer, detailed face, sharp
+focus". It uses the character's model, LoRA and negative rules, square at the model's normal
+size (SDXL 1024, or 768 for Fast sizes), and with Fixed seed on its seed becomes the
+character's seed, so chat pictures start from the same look.

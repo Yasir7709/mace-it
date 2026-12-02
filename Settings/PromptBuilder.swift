@@ -648,6 +648,45 @@ enum PromptBuilder {
         return BuiltPrompt(positive: finalPositive, negative: negative, outfit: o, pose: pose)
     }
 
+    /// Words that mark the most distinctive parts of a look (put first, extra weight).
+    static let distinctiveWords: [String] = ["hair", "eyes", "eye", "skin", "freckle", "beauty mark", "mole", "tattoo",
+                                             "piercing", "necklace", "earring", "glasses", "beard", "stubble", "scar",
+                                             "dimple", "braids", "bangs", "bob", "curls", "highlights"]
+
+    /// Character-sheet avatar: the distinctive details first (1.3), the full appearance word
+    /// for word (1.2), gender and age, then the photo style and portrait words. Same
+    /// negative rules as chat pictures.
+    static func avatarPrompt(character c: ChatCharacter, style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
+        let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
+        let pieces: [String] = appearance.components(separatedBy: ",")
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
+        let distinctive: [String] = pieces.filter { (p: String) -> Bool in
+            let l = p.lowercased()
+            return distinctiveWords.contains { l.contains($0) }
+        }
+        var parts: [String] = distinctive.prefix(6).map { "(\($0):1.3)" }
+        if !appearance.isEmpty { parts.append("(\(appearance):1.2)") }
+        let lower = " " + appearance.lowercased() + " "
+        parts.append(c.isMale ? "man, male" : "woman")
+        if !lower.contains("year-old") && !lower.contains("years old") { parts.append("\(c.age) years old") }
+        let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !trigger.isEmpty { parts.append(trigger) }
+        parts.append(style.isTags ? "solo, portrait, head and shoulders, looking at viewer, detailed face, sharp focus"
+                                  : "portrait, head and shoulders, looking at viewer, detailed face, sharp focus")
+        let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let global = settings.positivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        parts.append(!photoStyle.isEmpty ? photoStyle : (!global.isEmpty ? global : style.qualityTags))
+        let positive = parts.joined(separator: ", ")
+        var extras: [String] = []
+        if let r = ChatPrompts.realismNegative(character: c, globalPositive: settings.positivePrompt) { extras.append(r) }
+        extras.append(ChatPrompts.safetyNegative)
+        if c.isMale { extras.append("woman, female, breasts") }
+        let negative = buildNegative(base: settings.negativePrompt, extras: extras, positive: positive,
+                                     level: .none, safeMode: false, male: c.isMale)
+        return BuiltPrompt(positive: positive, negative: negative)
+    }
+
     /// Assistant pictures: the Assistant's own prompt + the global positive prompt (or
     /// quality words), Imagine's negative + the anti-minor words. No look, outfit or pose.
     static func assistantPicture(scene: String, style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {

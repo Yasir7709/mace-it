@@ -114,7 +114,7 @@ final class GenerationController: ObservableObject {
                  settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
                  gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false,
                  tag: String? = nil, characterName: String? = nil, promptNotes: String? = nil,
-                 stageNotes: String? = nil) -> Bool {
+                 stageNotes: String? = nil, first: Bool = false) -> Bool {
         queueGallery = gallery
         let job = QueuedGeneration(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask,
                                    settings: settings, model: model, loras: loras,
@@ -129,7 +129,10 @@ final class GenerationController: ObservableObject {
             notice = "The queue is full (\(GenerationController.maxQueue) waiting). Wait for one to finish."
             return false
         }
-        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) { queue.append(job) }
+        // Character-sheet avatars go first (they're small and the person is waiting).
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+            if first { queue.insert(job, at: 0) } else { queue.append(job) }
+        }
         Haptics.light()
         return true
     }
@@ -1092,6 +1095,21 @@ extension GenerationController {
 }
 
 extension GenerationController {
+    /// Stops every job whose tag starts with `prefix` except `keep` (running or waiting).
+    func cancelTags(prefix: String, except keep: String? = nil) {
+        for job in queue where (job.tag ?? "").hasPrefix(prefix) && job.tag != keep {
+            removeFromQueue(job.id)
+        }
+        if isGenerating, let t = activeTag, t.hasPrefix(prefix), t != keep {
+            stop()
+        }
+    }
+
+    /// True while a job whose tag starts with `prefix` is waiting.
+    func isQueued(prefix: String) -> Bool {
+        queue.contains { ($0.tag ?? "").hasPrefix(prefix) }
+    }
+
     /// Stops one chat picture: the running one, or removes it from the queue.
     /// The chat card then shows "The picture was stopped." with Retry.
     func cancelTagged(_ tag: String) {

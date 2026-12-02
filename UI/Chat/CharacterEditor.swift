@@ -147,9 +147,12 @@ struct CharacterEditor: View {
         guard problem == nil else { note = problem; return }
         pendingAvatar = nil
         save()
-        if let error = chat.generateAvatar(for: draft) {
+        let result = chat.generateAvatar(for: draft)
+        if let error = result.error {
             note = error
         } else {
+            // The avatar's seed is the character's seed (Fixed seed on): same look in chat.
+            if draft.useFixedSeed { draft.fixedSeed = result.seed }
             note = "Making the avatar… it appears here and in the chat when it's ready."
         }
     }
@@ -251,11 +254,11 @@ struct CharacterAvatarCard: View {
 
     /// 0…1 while this avatar is being made (nil = not running).
     private var progress: Double? {
-        if generator.isGenerating && generator.activeTag == tag {
+        if generator.isGenerating, let active = generator.activeTag, active.hasPrefix(tag) {
             guard let j = generator.jobs.first, j.total > 0 else { return 0.02 }
             return max(0.02, Double(j.step) / Double(j.total))
         }
-        return generator.isQueued(tag: tag) ? 0.02 : nil
+        return generator.isQueued(prefix: tag) ? 0.02 : nil
     }
 
     private var recent: [GalleryItem] {

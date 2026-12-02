@@ -953,38 +953,43 @@ final class ChatController: ObservableObject {
     }
 
     /// Makes a portrait for the character's avatar (from its appearance).
-    func generateAvatar(for character: ChatCharacter) -> String? {
+    /// Makes the character's avatar (portrait, 1:1) and returns an error or the seed used.
+    /// Each call is a new "version": avatars of older versions still waiting or running are
+    /// cancelled first (finished ones stay in the Gallery and the last-4 row). Avatars go to
+    /// the front of the queue. With Fixed seed on, the avatar's seed becomes the character's
+    /// seed, so chat pictures start from the same look.
+    func generateAvatar(for character: ChatCharacter) -> (error: String?, seed: Int) {
         guard let generator = generator, let models = models, let settingsStore = settingsStore,
-              let gallery = gallery else { return "Not ready yet." }
+              let gallery = gallery else { return ("Not ready yet.", character.fixedSeed) }
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(character.appearance) {
-            return "Characters must be adults (18+)."
+            return ("Characters must be adults (18+).", character.fixedSeed)
         }
         let model: ImportedModel? = pictureModel(for: character)
         let style = ChatPromptStyle.forModel(model)
-        // Face and shoulders, 1:1, from the character's own appearance and photo style.
-        let scene = style.isTags
-            ? "solo, portrait, face and shoulders, looking at viewer, smile, simple background, soft lighting"
-            : "face and shoulders portrait photo, looking at the camera, friendly smile, soft window light, simple background"
-        let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene, outfit: OutfitState(),
-                                                           style: style, settings: settingsStore.settings)
-        let prompt = built.positive
+        let built: BuiltPrompt = PromptBuilder.avatarPrompt(character: character, style: style, settings: settingsStore.settings)
         var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character, model: model)
         settings.negativePrompt = built.negative
-        // Every tap makes a new avatar (the last 4 can be picked again in the editor).
-        settings.seed = -1
-        settings.width = 512
-        settings.height = 512
-        if model?.isSDXL == true {
-            settings.width = 1024
-            settings.height = 1024
-        }
-        let tag = "avatar:" + character.id.uuidString
+        let seed: Int = Int(UInt32.random(in: 0...999_999_999))
+        settings.seed = seed
+        // 1:1 at the model's normal size (SDXL 1024, or 768 for a Fast size; SD 1.5 512).
+        let fast: Bool = character.sizeID.hasSuffix("Fast")
+        let side: Int = model?.isSDXL == true ? (fast ? 768 : 1024) : 512
+        settings.width = side
+        settings.height = side
+        let prefix = "avatar:" + character.id.uuidString
+        let tag = prefix + ":" + UUID().uuidString
+        generator.cancelTags(prefix: prefix, except: nil)
         clearTag(tag)
-        let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
+        let ok = generator.enqueue(prompt: built.positive, mode: .generate, inputImage: nil, mask: nil, settings: settings,
                                    model: model,
                                    loras: ChatController.pictureLoRAs(models: models, character: character),
-                                   gallery: gallery, tag: tag, characterName: character.name)
-        return ok ? nil : "The picture queue is full."
+                                   gallery: gallery, tag: tag, characterName: "Avatar · \(character.name)", first: true)
+        guard ok else { return ("The picture queue is full.", character.fixedSeed) }
+        if character.useFixedSeed, var saved = characters.character(character.id) {
+            saved.fixedSeed = seed
+            characters.save(saved)
+        }
+        return (nil, seed)
     }
 
     // MARK: Avatars
@@ -1012,7 +1017,8 @@ final class ChatController: ObservableObject {
             handledTags.insert(tag)
             JobBreadcrumb.finish(tag: tag)
             if tag.hasPrefix("avatar:") {
-                let idText = String(tag.dropFirst("avatar:".count))
+                // "avatar:<character id>:<version>"
+                let idText = String(String(tag.dropFirst("avatar:".count)).prefix(36))
                 if let id = UUID(uuidString: idText), let image = UIImage(contentsOfFile: item.imageURL.path) {
                     characters.setAvatar(image, for: id)
                     rememberAvatar(item.id, for: id)
