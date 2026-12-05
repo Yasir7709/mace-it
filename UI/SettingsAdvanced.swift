@@ -69,6 +69,7 @@ struct GenerationSettingsContent: View {
         SeedRow()
         SettingsHairline()
         PositivePromptRow()
+        AutoImproveRow()
         SettingsHairline()
         NegativePromptRow()
     }
@@ -644,6 +645,8 @@ struct ChatSettingsContent: View {
         AssistantTextRow(kind: .instructions)
         SettingsHairline()
         AssistantTextRow(kind: .memory)
+        SettingsHairline()
+        AssistantTextRow(kind: .helper)
         SettingsHairline()
         SettingsNote(text: "The settings below are for character chats. Assistant chats use temperature 0.6, top-p 0.9 and repetition 1.05.")
         CompactSlider(title: "Temperature", topic: .chatTemperature, value: temperature, range: 0.1...1.5, step: 0.05,

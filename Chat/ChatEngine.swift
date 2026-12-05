@@ -358,6 +358,8 @@ final class ChatEngine: ObservableObject {
     @Published private(set) var visionLoaded = false
     /// Cached prompt prefix of the last reply (see PromptCacheBox).
     private let promptCache = PromptCacheBox()
+    /// Whether the last reply's photo really reached the model (Info).
+    let lastImageInfo = ChatImageInfo()
 
     private init() {}
 
@@ -439,8 +441,10 @@ final class ChatEngine: ObservableObject {
         var settings = override ?? ChatSettingsStore.shared.settings
         if let t = temperature { settings.temperature = Double(t) }
         // Reuse the prompt cache for text models (their caches can be trimmed).
+        lastImageInfo.reset(expected: ready.contains { !$0.images.isEmpty })
         let job = ChatGenerationJob(turns: ready, maxTokens: maxTokens, settings: settings,
-                                    box: promptCache, reuse: reuseCache && !visionLoaded, thinking: thinking)
+                                    box: promptCache, reuse: reuseCache && !visionLoaded, thinking: thinking,
+                                    imageInfo: lastImageInfo)
         return ChatEngine.stream(container: container, job: job)
     }
 
@@ -472,6 +476,13 @@ final class ChatEngine: ObservableObject {
     nonisolated private static func run(context: ModelContext, job: ChatGenerationJob, sink: ChatTextSink) async throws {
         let userInput = ChatEngine.makeUserInput(job.turns, thinking: job.thinking)
         let input = try await context.processor.prepare(input: userInput)
+        // Did the photo really become image tokens for the model?
+        if let image = input.image {
+            let frames: [THW] = image.frames ?? []
+            let patches: Int = frames.reduce(0) { (sum: Int, f: THW) -> Int in sum + f.t * f.h * f.w }
+            let size: CGSize = ChatEngine.resizeTarget(job.turns) ?? .zero
+            job.imageInfo?.record(width: Int(size.width), height: Int(size.height), tokens: patches / 4)
+        }
         let s = job.settings
         let parameters = GenerateParameters(maxTokens: job.maxTokens, temperature: Float(s.temperature),
                                             topP: Float(s.topP), repetitionPenalty: Float(s.repetitionPenalty),
@@ -527,6 +538,34 @@ struct ChatGenerationJob: Sendable {
     let box: PromptCacheBox
     let reuse: Bool
     var thinking: Bool = false
+    var imageInfo: ChatImageInfo? = nil
+}
+
+/// What happened to the photo of the last reply: sent to the model or not, its size and
+/// how many image tokens it became (shown in the reply's … › Info).
+final class ChatImageInfo: @unchecked Sendable {
+    private let lock = NSLock()
+    private var expected = false
+    private var sent = false
+    private var width = 0, height = 0, tokens = 0
+
+    func reset(expected e: Bool) {
+        lock.lock(); defer { lock.unlock() }
+        expected = e; sent = false; width = 0; height = 0; tokens = 0
+    }
+
+    func record(width w: Int, height h: Int, tokens t: Int) {
+        lock.lock(); defer { lock.unlock() }
+        sent = true; width = w; height = h; tokens = t
+    }
+
+    /// "Image sent to model: yes · 448×336 · 192 image tokens" (nil when there was no photo).
+    var text: String? {
+        lock.lock(); defer { lock.unlock() }
+        guard expected else { return nil }
+        if sent { return "Image sent to model: yes · \(width)×\(height) · \(tokens) image tokens" }
+        return "Image sent to model: no (the model didn't take the photo as image input)"
+    }
 }
 
 struct ChatGenerationValues: Sendable {

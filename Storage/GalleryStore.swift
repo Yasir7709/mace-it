@@ -71,6 +71,9 @@ struct ImageMetadata: Codable, Hashable {
     var workingSize: String? = nil
     /// Inpaint Pro: layers patched / unmatched, time, or why it fell back to Standard.
     var editReport: String? = nil
+    /// Prompt helper ("Auto-improve my prompts"): what was typed and what the helper wrote.
+    var originalPrompt: String? = nil
+    var helperPrompt: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

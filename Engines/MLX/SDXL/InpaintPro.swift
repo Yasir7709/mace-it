@@ -1,6 +1,7 @@
 import Foundation
 import MLX
 import MLXNN
+import CoreGraphics
 
 // Inpaint Pro (Fooocus inpaint v2.6, lllyasviel/fooocus_inpaint) — EXPERIMENTAL.
 //
@@ -23,11 +24,11 @@ struct InpaintProReport {
 
     var ok: Bool { total > 0 && unmatched.isEmpty && mismatched.isEmpty }
 
+    /// "patched 2583 / unmatched 0 layers · patch time 41.2 s"
     var summary: String {
-        var text = "\(mapped) of \(total) layers patched"
-        if !unmatched.isEmpty { text += " · \(unmatched.count) unmatched" }
-        if !mismatched.isEmpty { text += " · \(mismatched.count) wrong shape" }
-        text += String(format: " · %.1f s", seconds)
+        var text = "patched \(mapped) / unmatched \(unmatched.count + mismatched.count) layers"
+        if !mismatched.isEmpty { text += " (\(mismatched.count) wrong shape)" }
+        text += String(format: " · patch time %.1f s", seconds)
         return text
     }
 
@@ -95,7 +96,7 @@ enum InpaintPro {
     /// counted and the caller falls back to Standard.
     static func apply(folder: URL, to unet: SDXLUNet, isCancelled: () -> Bool) throws -> InpaintProReport {
         let started = Date()
-        let file = try LazyTorchFile(url: folder.appendingPathComponent(patchFile))
+        let file = try TorchFiles.open(folder.appendingPathComponent(patchFile))
         guard let dict = file.root as? PDict else {
             throw PyTorchReaderError.message("The Inpaint Pro patch has an unexpected layout.")
         }
@@ -141,7 +142,7 @@ enum InpaintPro {
     }
 
     /// w1 / 255 · (max − min) + min, with min / max as one number or one per output channel.
-    static func decode(_ raw: RawTensor, min minAny: Any, max maxAny: Any, file: LazyTorchFile,
+    static func decode(_ raw: RawTensor, min minAny: Any, max maxAny: Any, file: TorchTensorSource,
                        name: String) throws -> MLXArray {
         let w = MLXArray(raw.values, raw.shape) / Float(255)
         let lo = try range(minAny, like: raw.shape, file: file, name: name)
@@ -149,7 +150,7 @@ enum InpaintPro {
         return w * (hi - lo) + lo
     }
 
-    private static func range(_ v: Any, like shape: [Int], file: LazyTorchFile, name: String) throws -> MLXArray {
+    private static func range(_ v: Any, like shape: [Int], file: TorchTensorSource, name: String) throws -> MLXArray {
         if let t = v as? PTensor {
             let r = try file.tensor(t, name: name)
             if r.values.count == 1 { return MLXArray(r.values[0]) }
@@ -189,5 +190,28 @@ enum InpaintPro {
         try module.update(parameters: ModuleParameters.unflattened([param: updated]), verify: .all)
         eval(updated)
         return true
+    }
+}
+
+extension MLXEngine {
+    /// Identifies an edit picture + working size cheaply (sampled bytes), so the same
+    /// picture isn't VAE-encoded again for the next try.
+    static func imageKey(_ image: CGImage, width: Int, height: Int) -> String {
+        var hasher = Hasher()
+        hasher.combine(image.width)
+        hasher.combine(image.height)
+        hasher.combine(width)
+        hasher.combine(height)
+        if let data = image.dataProvider?.data, let ptr = CFDataGetBytePtr(data) {
+            let count = CFDataGetLength(data)
+            hasher.combine(count)
+            let step = max(1, count / 65_536)
+            var i = 0
+            while i < count {
+                hasher.combine(ptr[i])
+                i += step
+            }
+        }
+        return String(hasher.finalize())
     }
 }

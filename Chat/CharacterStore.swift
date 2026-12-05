@@ -116,6 +116,12 @@ struct ChatEntry: Codable, Identifiable, Hashable {
     var thinkSeconds: Double? = nil
     /// Assistant: two short follow-up questions shown as chips.
     var suggestions: [String]? = nil
+    /// Reply … › Info (e.g. "Image sent to model: yes · 448×336 · 192 image tokens").
+    var replyInfo: String? = nil
+    /// Photo → prompt answers: the prompt, negative and size id ("Use in Imagine").
+    var helperPositive: String? = nil
+    var helperNegative: String? = nil
+    var helperSize: String? = nil
 
     var tag: String { id.uuidString }
 }

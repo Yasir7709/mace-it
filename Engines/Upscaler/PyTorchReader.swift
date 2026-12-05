@@ -33,7 +33,18 @@ enum PyTorchReader {
         do {
             archive = try Archive(url: url, accessMode: .read, pathEncoding: nil)
         } catch {
-            throw PyTorchReaderError.message("This .pth file uses the old PyTorch format, which isn't supported. Look for a .safetensors version or a newer .pth.")
+            // The old (pre-1.6) format: read it with the legacy reader.
+            let legacy = try LegacyTorchFile(url: url)
+            guard let dict = stateDict(in: legacy.root) else {
+                throw PyTorchReaderError.message("This .pth file doesn't contain a list of weights.")
+            }
+            var result: [String: RawTensor] = [:]
+            for (index, keyAny) in dict.keys.enumerated() {
+                guard let key = keyAny as? String, let tensor = dict.values[index] as? PTensor else { continue }
+                result[key] = try legacy.tensor(tensor, name: key)
+            }
+            if result.isEmpty { throw PyTorchReaderError.message("No weights were found in this .pth file.") }
+            return result
         }
         var pklEntry: Entry? = nil
         for entry in archive where entry.path.hasSuffix("data.pkl") {
@@ -84,23 +95,30 @@ enum PyTorchReader {
 
     /// The weights dictionary: the root itself, or inside "params_ema" / "params" /
     /// "state_dict" / "model" (Real-ESRGAN and BasicSR save it that way).
-    private static func stateDict(in root: Any) -> PDict? {
+    static func stateDict(in root: Any) -> PDict? {
         guard let dict = root as? PDict else { return nil }
-        for wrapper in ["params_ema", "params", "state_dict", "model", "net_g"] {
-            if let inner = dict.value(for: wrapper) as? PDict { return inner }
+        for wrapper in ["params_ema", "params", "state_dict", "model", "net_g", "_parameters"] {
+            if let inner = dict.value(for: wrapper) as? PDict {
+                // A pickled module inside a wrapper: its _parameters.
+                if let params = inner.value(for: "_parameters") as? PDict { return params }
+                return inner
+            }
         }
         return dict
     }
 
     static func makeTensor(_ t: PTensor, data: Data, name: String) throws -> RawTensor {
         let count = t.shape.reduce(1, *)
-        // Only contiguous (row-major) tensors, which is how weights are always saved.
+        // Contiguous (row-major) tensors are read straight; views (other strides, e.g.
+        // channels-last or a slice of a bigger storage) are gathered element by element.
+        var contiguous = true
         var expected = 1
         for axis in stride(from: t.shape.count - 1, through: 0, by: -1) {
-            if t.shape[axis] > 1 && t.stride[axis] != expected {
-                throw PyTorchReaderError.message("“\(name)” is stored in an unusual layout that isn't supported.")
-            }
+            if t.shape[axis] > 1 && (axis >= t.stride.count || t.stride[axis] != expected) { contiguous = false }
             expected *= t.shape[axis]
+        }
+        if !contiguous {
+            return try gatherStrided(t, data: data, name: name)
         }
         let elementSize: Int
         switch t.storage.dtype {
@@ -147,6 +165,127 @@ enum PyTorchReader {
     }
 }
 
+extension PyTorchReader {
+    /// A tensor view with any strides: each element is read from offset + Σ index·stride.
+    static func gatherStrided(_ t: PTensor, data: Data, name: String) throws -> RawTensor {
+        let size: Int
+        switch t.storage.dtype {
+        case .float32: size = 4
+        case .float16, .bfloat16: size = 2
+        case .float64: size = 8
+        case .uint8: size = 1
+        }
+        let dims = t.shape
+        let strides = t.stride.count == dims.count ? t.stride : dims.indices.map { (i: Int) -> Int in
+            dims[(i + 1)...].reduce(1, *)
+        }
+        let count = dims.reduce(1, *)
+        var values = [Float](repeating: 0, count: count)
+        var index = [Int](repeating: 0, count: dims.count)
+        try data.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+            guard let base = raw.baseAddress else { throw PyTorchReaderError.message("“\(name)” has no data.") }
+            for n in 0..<count {
+                var element = t.offset
+                for (i, v) in index.enumerated() { element += v * strides[i] }
+                let byteOffset = element * size
+                guard byteOffset >= 0, byteOffset + size <= raw.count else {
+                    throw PyTorchReaderError.message("The data for “\(name)” is cut short.")
+                }
+                switch t.storage.dtype {
+                case .float32:
+                    values[n] = Float(bitPattern: UInt32(littleEndian: base.loadUnaligned(fromByteOffset: byteOffset, as: UInt32.self)))
+                case .float16:
+                    values[n] = Float(Float16(bitPattern: UInt16(littleEndian: base.loadUnaligned(fromByteOffset: byteOffset, as: UInt16.self))))
+                case .bfloat16:
+                    values[n] = Float(bitPattern: UInt32(UInt16(littleEndian: base.loadUnaligned(fromByteOffset: byteOffset, as: UInt16.self))) << 16)
+                case .float64:
+                    values[n] = Float(Double(bitPattern: UInt64(littleEndian: base.loadUnaligned(fromByteOffset: byteOffset, as: UInt64.self))))
+                case .uint8:
+                    values[n] = Float(base.load(fromByteOffset: byteOffset, as: UInt8.self))
+                }
+                // Next index (row-major).
+                var axis = dims.count - 1
+                while axis >= 0 {
+                    index[axis] += 1
+                    if index[axis] < dims[axis] { break }
+                    index[axis] = 0
+                    axis -= 1
+                }
+            }
+        }
+        return RawTensor(shape: dims, values: values)
+    }
+
+    /// Element size of a storage type.
+    static func elementSize(_ type: PStorageType) -> Int {
+        switch type {
+        case .float32: return 4
+        case .float16, .bfloat16: return 2
+        case .float64: return 8
+        case .uint8: return 1
+        }
+    }
+}
+
+/// The old (before PyTorch 1.6) torch.save format: several pickles in a row (magic number,
+/// protocol, system info, the object, the storage keys), then each storage as an 8-byte
+/// element count + its raw bytes. The file is memory-mapped; tensors are read on demand.
+final class LegacyTorchFile: TorchTensorSource {
+    let root: Any
+    private let data: Data
+    /// Storage key → byte range of its raw data.
+    private var ranges: [String: Range<Int>] = [:]
+
+    init(url: URL) throws {
+        let d = try Data(contentsOf: url, options: .alwaysMapped)
+        data = d
+        var offset = 0
+        // magic number, protocol version, system info
+        for _ in 0..<3 {
+            var p = SafeUnpickler(data: d, start: offset)
+            _ = try p.load()
+            offset = p.position
+        }
+        var main = SafeUnpickler(data: d, start: offset)
+        let object = try main.load()
+        offset = main.position
+        var keysPickle = SafeUnpickler(data: d, start: offset)
+        let keysAny = try keysPickle.load()
+        offset = keysPickle.position
+        let keys: [String] = ((keysAny as? PList)?.items ?? (keysAny as? PTuple)?.items ?? []).compactMap { (k: Any) -> String? in
+            if let s = k as? String { return s }
+            if let i = SafeUnpickler.int(k) { return String(i) }
+            return nil
+        }
+        // Element sizes come from the tensors that use each storage.
+        var sizes: [String: Int] = [:]
+        LegacyTorchFile.collectStorages(object, into: &sizes)
+        for key in keys {
+            guard offset + 8 <= d.count else { throw PyTorchReaderError.message("The legacy .pth file is cut short.") }
+            var count: UInt64 = 0
+            for i in 0..<8 { count |= UInt64(d[d.startIndex + offset + i]) << (8 * UInt64(i)) }
+            offset += 8
+            let bytes = Int(count) * (sizes[key] ?? 4)
+            ranges[key] = offset..<(offset + bytes)
+            offset += bytes
+        }
+        root = object
+    }
+
+    private static func collectStorages(_ v: Any, into sizes: inout [String: Int]) {
+        if let t = v as? PTensor { sizes[t.storage.key] = PyTorchReader.elementSize(t.storage.dtype); return }
+        if let d = v as? PDict { for x in d.values { collectStorages(x, into: &sizes) }; return }
+        if let l = v as? PList { for x in l.items { collectStorages(x, into: &sizes) }; return }
+        if let t = v as? PTuple { for x in t.items { collectStorages(x, into: &sizes) } }
+    }
+
+    func tensor(_ t: PTensor, name: String) throws -> RawTensor {
+        guard let r = ranges[t.storage.key] else { throw PyTorchReaderError.message("Weight data for “\(name)” is missing.") }
+        let slice = data.subdata(in: (data.startIndex + r.lowerBound)..<(data.startIndex + r.upperBound))
+        return try PyTorchReader.makeTensor(t, data: slice, name: name)
+    }
+}
+
 // MARK: - Minimal, safe pickle reader
 
 enum PStorageType {
@@ -187,29 +326,33 @@ struct PMark {}
 struct POpaque {}
 
 struct SafeUnpickler {
-    private let bytes: [UInt8]
+    private let bytes: Data
     private var pos = 0
     private var stack: [Any] = []
     private var memo: [Int: Any] = [:]
 
-    init(data: Data) {
-        bytes = [UInt8](data)
+    init(data: Data, start: Int = 0) {
+        bytes = data
+        pos = data.startIndex + start
     }
+
+    /// Where the next pickle starts (legacy files hold several in a row).
+    var position: Int { pos - bytes.startIndex }
 
     private func fail(_ text: String) -> PyTorchReaderError {
         PyTorchReaderError.message("The .pth file couldn't be read (\(text)).")
     }
 
     private mutating func byte() throws -> UInt8 {
-        guard pos < bytes.count else { throw fail("unexpected end") }
+        guard pos < bytes.endIndex else { throw fail("unexpected end") }
         let b = bytes[pos]
         pos += 1
         return b
     }
 
     private mutating func take(_ n: Int) throws -> [UInt8] {
-        guard n >= 0, pos + n <= bytes.count else { throw fail("unexpected end") }
-        let out = Array(bytes[pos..<(pos + n)])
+        guard n >= 0, pos + n <= bytes.endIndex else { throw fail("unexpected end") }
+        let out = [UInt8](bytes[pos..<(pos + n)])
         pos += n
         return out
     }
@@ -403,8 +546,16 @@ struct SafeUnpickler {
             case 0x65, 0x90:                                           // APPENDS, ADDITEMS
                 let items = try popToMark()
                 if let l = stack.last as? PList { l.items.append(contentsOf: items) }
-            case 0x62:                                                 // BUILD: state is ignored
-                _ = try pop()
+            case 0x62:                                                 // BUILD
+                // A pickled nn.Module / object becomes its state (__dict__); nothing runs.
+                let state = try pop()
+                if stack.last is POpaque {
+                    if let d = state as? PDict {
+                        stack[stack.count - 1] = d
+                    } else if let t = state as? PTuple, let d = t.items.first(where: { $0 is PDict }) {
+                        stack[stack.count - 1] = d
+                    }
+                }
             case 0x30: _ = try pop()                                   // POP
             case 0x31: _ = try popToMark()                             // POP_MARK
             case 0x32: if let top = stack.last { stack.append(top) }   // DUP
@@ -417,9 +568,36 @@ struct SafeUnpickler {
 
 // MARK: - Lazy reading (big files: tensors are read one at a time, on demand)
 
+/// A PyTorch file (zip or legacy) whose tensors are read one at a time, on demand.
+protocol TorchTensorSource: AnyObject {
+    var root: Any { get }
+    func tensor(_ t: PTensor, name: String) throws -> RawTensor
+}
+
+extension TorchTensorSource {
+    /// A number stored as a tensor (one value) or as a plain float / int.
+    func scalar(_ v: Any, name: String) throws -> Float? {
+        if let d = v as? Double { return Float(d) }
+        if let i = SafeUnpickler.int(v) { return Float(i) }
+        if let t = v as? PTensor {
+            let raw = try tensor(t, name: name)
+            return raw.values.first
+        }
+        return nil
+    }
+}
+
+enum TorchFiles {
+    /// Zip format first, then the legacy format.
+    static func open(_ url: URL) throws -> TorchTensorSource {
+        if let zip = try? LazyTorchFile(url: url) { return zip }
+        return try LegacyTorchFile(url: url)
+    }
+}
+
 /// A PyTorch zip file whose pickle has been read, but whose tensors are only read when
 /// asked for (one at a time), so a 1.3 GB file never sits in memory whole.
-final class LazyTorchFile {
+final class LazyTorchFile: TorchTensorSource {
     let archive: Archive
     let prefix: String
     /// The pickle's top-level object (usually a PDict).
@@ -454,16 +632,5 @@ final class LazyTorchFile {
         var data = Data()
         _ = try archive.extract(entry, skipCRC32: true) { (chunk: Data) in data.append(chunk) }
         return try PyTorchReader.makeTensor(t, data: data, name: name)
-    }
-
-    /// A number stored as a tensor (one value) or as a plain float / int.
-    func scalar(_ v: Any, name: String) throws -> Float? {
-        if let d = v as? Double { return Float(d) }
-        if let i = SafeUnpickler.int(v) { return Float(i) }
-        if let t = v as? PTensor {
-            let raw = try tensor(t, name: name)
-            return raw.values.first
-        }
-        return nil
     }
 }

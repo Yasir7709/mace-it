@@ -125,6 +125,8 @@ enum GenerationEvent {
     case imagePreview(index: Int, image: CGImage)
     /// Edit engine used and how it went (Inpaint Pro / Standard), for Info.
     case editReport(String)
+    /// How long one preparation step took (Info › time per stage).
+    case timing(name: String, seconds: Double)
     /// The model's own safety checker hid an image (Safe mode).
     case blocked
     /// Peak memory MLX used for this image (bytes).

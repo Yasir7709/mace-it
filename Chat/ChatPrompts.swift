@@ -277,7 +277,7 @@ enum ChatPrompts {
 
     /// System prompt of the separate, hidden call that writes the scene.
     static func sceneSystem(style: ChatPromptStyle, safeMode: Bool) -> String {
-        var text = "Write one Stable Diffusion prompt describing the photo the character is sending now, based on the last messages. Describe the scene: outfit (or nudity), place, pose, action, lighting and camera angle (for example mirror selfie, close-up selfie, photo from the side). Do not describe hair, eyes or face: they are added automatically. Everyone shown is an adult."
+        var text = "Write one Stable Diffusion prompt describing the photo the character is sending now, based on the last messages. Describe the scene: outfit (or nudity), place, pose, action, lighting and camera angle (for example mirror selfie, close-up selfie, photo from the side). Do not describe hair, eyes or face: they are added automatically. Everyone shown is an adult. Write it in English even if the chat is in another language."
         if !safeMode {
             text += " Describe exactly what the user asked for, including nudity. Never add clothing the user asked to remove. Never soften the request."
         }
@@ -371,6 +371,9 @@ enum ChatPrompts {
             if cleaned.lowercased().hasPrefix(label) { cleaned = String(cleaned.dropFirst(label.count)) }
         }
         cleaned = cleaned.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Image prompts are always English: drop any piece written in Arabic.
+        let pieces = cleaned.components(separatedBy: ",").filter { ChatLanguage.detect($0) != .arabic }
+        cleaned = pieces.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }.joined(separator: ", ")
         return cleaned.count >= 6 ? cleaned : nil
     }
 

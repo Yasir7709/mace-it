@@ -36,6 +36,8 @@ struct QueuedGeneration: Identifiable {
     var promptNotes: String? = nil
     /// Chat: time and free memory of the reply and prompt steps (shown in Info).
     var stageNotes: String? = nil
+    /// Prompt helper (auto-improve): what was typed before the helper rewrote it.
+    var originalPrompt: String? = nil
     let queuedAt = Date()
 
     var modelName: String { model?.displayName ?? "Preview" }
@@ -98,6 +100,7 @@ final class GenerationController: ObservableObject {
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
     private var activeStageNotes: String?
+    private var activeOriginalPrompt: String?
 
     // MARK: Queue
 
@@ -122,13 +125,13 @@ final class GenerationController: ObservableObject {
                  settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
                  gallery: GalleryStore, hiddenSuffix: String? = nil, isExtend: Bool = false,
                  tag: String? = nil, characterName: String? = nil, promptNotes: String? = nil,
-                 stageNotes: String? = nil, first: Bool = false) -> Bool {
+                 stageNotes: String? = nil, first: Bool = false, originalPrompt: String? = nil) -> Bool {
         queueGallery = gallery
         let job = QueuedGeneration(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask,
                                    settings: settings, model: model, loras: loras,
                                    hiddenSuffix: hiddenSuffix, isExtend: isExtend,
                                    tag: tag, characterName: characterName, promptNotes: promptNotes,
-                                   stageNotes: stageNotes)
+                                   stageNotes: stageNotes, originalPrompt: originalPrompt)
         if !isGenerating && queue.isEmpty && !queuePaused {
             run(job)
             return true
@@ -151,7 +154,7 @@ final class GenerationController: ObservableObject {
               settings: job.settings, model: job.model, loras: job.loras, gallery: gallery,
               hiddenSuffix: job.hiddenSuffix, isExtend: job.isExtend,
               tag: job.tag, characterName: job.characterName, promptNotes: job.promptNotes,
-              stageNotes: job.stageNotes)
+              stageNotes: job.stageNotes, originalPrompt: job.originalPrompt)
     }
 
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
@@ -225,12 +228,14 @@ final class GenerationController: ObservableObject {
                tag: String? = nil,
                characterName: String? = nil,
                promptNotes: String? = nil,
-               stageNotes: String? = nil) {
+               stageNotes: String? = nil,
+               originalPrompt: String? = nil) {
         guard !isGenerating else { return }
         activeTag = tag
         activeCharacterName = characterName
         activePromptNotes = promptNotes
         activeStageNotes = stageNotes
+        activeOriginalPrompt = originalPrompt
         // A chat picture that can't start is reported back to the chat.
         var started = false
         defer {
@@ -254,6 +259,18 @@ final class GenerationController: ObservableObject {
         var s = settings
         s.clamp()
         let kind = model?.engine ?? .preview
+        // Speed-LoRA settings (few steps, CFG 1) without that LoRA really applied here (not
+        // an MLX model, or the LoRA doesn't fit it): use normal settings instead of blurry ones.
+        if let speedID = FastSettings.activeLoRAID, s.steps < 15,
+           !(kind == .mlx && loras.contains(where: { $0.id == speedID })) {
+            s.steps = 20
+            s.cfgScale = max(s.cfgScale, 6)
+            if s.sampler.isFastSampler,
+               let normal = kind.supportedSamplers.first(where: { (x: Sampler) -> Bool in !x.isFastSampler }) {
+                s.sampler = normal
+            }
+            notice = "The speed LoRA can't be used here, so normal settings (20 steps) were used."
+        }
         if !kind.supportedSamplers.contains(s.sampler), let first = kind.supportedSamplers.first {
             s.sampler = first
         }
@@ -263,11 +280,11 @@ final class GenerationController: ObservableObject {
             s.height = locked.height
         }
         // Extend: the new area starts from its edge-continued fill at strength 93 % (so
-        // colours and light carry on) with at least 25 steps (speed-LoRA samplers keep their
-        // few steps). The Strength slider only affects Repaint / painted areas.
+        // colours and light carry on). Steps: the speed LoRA's own count when one is on,
+        // otherwise at least 20 (ExtendTuning.steps; the panel text uses the same rule). The Strength slider only affects Repaint / painted areas.
         if isExtend && mode == .edit && mask != nil {
             s.strength = ExtendTuning.strength
-            if !s.sampler.isFastSampler { s.steps = max(25, s.steps) }
+            s.steps = ExtendTuning.steps(s.steps, speedLoRA: kind == .mlx && loras.contains { $0.speed != nil })
         }
         // SDXL (MLX): no hi-res fix (already high resolution) and SDXL-sized images.
         let isXL = model?.isSDXL == true
@@ -297,7 +314,7 @@ final class GenerationController: ObservableObject {
                         self?.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: retry,
                                     model: model, loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix,
                                     isExtend: isExtend, tag: tag, characterName: characterName,
-                                    promptNotes: promptNotes, stageNotes: stageNotes)
+                                    promptNotes: promptNotes, stageNotes: stageNotes, originalPrompt: originalPrompt)
                     }, onCancel: {})
                     activeTag = nil
                     return
@@ -517,6 +534,8 @@ final class GenerationController: ObservableObject {
             var lastStep = 0
             var stepsTotal = s.steps
             var loraReports: [String: (Int, Int)] = [:]
+            /// Preparation steps reported by the engine (Info: what takes the time before step 1).
+            var prepLines: [String] = []
 
             let request = GenerationRequest(
                 prompt: engineText,
@@ -592,6 +611,8 @@ final class GenerationController: ObservableObject {
                     peakMemory = bytes
                 case .editReport(let text):
                     activeEditReport = text
+                case .timing(let name, let seconds):
+                    prepLines.append(GenerationController.stageLine("  · " + name, seconds, ModelMemoryManager.freeBytes()))
                 case .imagePreview(let k, let image):
                     // Batch: each card gets its own image's preview.
                     if k < group.count, group[k] < jobs.count {
@@ -653,6 +674,8 @@ final class GenerationController: ObservableObject {
             var stageLines: [String] = []
             if let chat = activeStageNotes { stageLines.append(chat) }
             stageLines.append(GenerationController.stageLine("Model load", loadSeconds, freeAfterLoad))
+            if let first = firstStepSeconds { stageLines.append(String(format: "Before first step: %.1f s", first)) }
+            stageLines.append(contentsOf: prepLines)
             if let a = firstStepAt, let b = lastStepAt {
                 stageLines.append(GenerationController.stageLine("Sampling (\(stepsTotal) steps)", b.timeIntervalSince(a) + (firstStepSeconds ?? 0),
                                                                  freeAtSampling ?? freeAfterLoad))
@@ -710,6 +733,10 @@ final class GenerationController: ObservableObject {
                     metadata.editReport = activeEditReport
                 }
                 metadata.stageTimes = stageText
+                if let o = activeOriginalPrompt {
+                    metadata.originalPrompt = o
+                    metadata.helperPrompt = text
+                }
                 metadata.finalPrompt = engineText
                 metadata.finalNegativePrompt = engineNegative
                 loadSeconds = 0 // later images reuse the loaded model

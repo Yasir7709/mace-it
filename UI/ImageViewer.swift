@@ -577,6 +577,12 @@ struct MetadataSheet: View {
                 LabeledContent("Negative", value: m.negativePrompt)
             }
         }
+        if let original = m.originalPrompt {
+            Section("Prompt helper") {
+                FinalPromptRow(title: "Original prompt", text: original)
+                FinalPromptRow(title: "Helper prompt", text: m.helperPrompt ?? m.prompt)
+            }
+        }
         if m.finalPrompt != nil || m.finalNegativePrompt != nil {
             FinalPromptSection(positive: m.finalPrompt ?? "", negative: m.finalNegativePrompt ?? "",
                                notes: m.promptNotes, times: m.stageTimes,

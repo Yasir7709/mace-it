@@ -45,6 +45,9 @@ final class ChatController: ObservableObject {
     private var stageNotes: [UUID: String] = [:]
     /// The last reply stopped at its token limit.
     private var lastHitLimit = false
+    /// Prompt helper (Imagine) running.
+    @Published private(set) var helperBusy = false
+    fileprivate var helperTask: Task<Void, Never>?
     /// Changes when an avatar is added to a character's last-4 list (the editor refreshes).
      private(set) var avatarHistoryVersion: Int = 0
 
@@ -340,6 +343,10 @@ final class ChatController: ObservableObject {
             }
             return
         }
+        if photoBefore(replyID) != nil && !model.hasVision {
+            refuseBlindPhoto(replyID: replyID)
+            return
+        }
         do {
             try await ensureLoaded(model)
             if Task.isCancelled { return }
@@ -352,11 +359,13 @@ final class ChatController: ObservableObject {
                 : (long ? (mode == .fast ? 170 : 340) : ChatSettingsStore.shared.settings.maxTokens(for: mode))
             var base: [ChatTurn] = history(for: character, before: replyID)
             if long { base = ChatController.appending("\n\n" + ChatPrompts.longReplyHint, toLastUserIn: base) }
-            if let hint = ChatPrompts.languageHint(for: userText) {
-                base = ChatController.appending("\n\n" + hint, toLastUserIn: base)
-            }
+            // Reply language: decided by the app from the latest message (or an explicit request).
+            base = ChatController.appending("\n\n" + replyLanguage(before: replyID).reminder, toLastUserIn: base)
             // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
             var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: wantsPicture ? nil : replyID)
+            if let info = engine.lastImageInfo.text {
+                characters.update(replyID) { (e: inout ChatEntry) in e.replyInfo = info }
+            }
             if ChatController.needsRetry(text, name: character.name) && !Task.isCancelled {
                 // Empty, a prompt instead of a message, or out of character: write it once more.
                 let retryTurns = ChatController.appending("\n\n" + ChatPrompts.plainReplyReminder, toLastUserIn: base)
@@ -583,7 +592,17 @@ final class ChatController: ObservableObject {
                 if !text.isEmpty && text != "…" { turns.append(ChatTurn(role: .assistant, content: text)) }
             }
         }
+        // The reply language is always the LAST line of the system prompt.
+        turns[0] = ChatTurn(role: .system, content: turns[0].content + "\n\n" + replyLanguage(before: replyID).instruction)
         return vision ? ChatController.trimmed(turns, maxCharacters: ChatController.visionContextCharacters) : turns
+    }
+
+    /// The reply language: the latest user message decides (or an explicit request);
+    /// older messages, memory and the character card never do.
+    func replyLanguage(before replyID: UUID) -> ChatLanguage {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        let before: [ChatEntry] = entries.firstIndex(where: { $0.id == replyID }).map { Array(entries[..<$0]) } ?? entries
+        return ChatLanguage.forReply(userMessages: before.filter { $0.role == .user }.map { $0.text })
     }
 
     /// Her last 3 replies before this one (to catch repeated phrases).
@@ -1076,7 +1095,17 @@ extension ChatController {
             }
             return
         }
+        let photo: URL? = photoBefore(replyID)
+        if photo != nil && !model.hasVision {
+            refuseBlindPhoto(replyID: replyID)
+            return
+        }
         do {
+            // "Turn this into a prompt" with a photo: the Prompt helper's format, no thinking.
+            if let p = photo, PromptHelper.asksForPrompt(userText) {
+                try await assistantPhotoPrompt(userText: userText, photo: p, replyID: replyID)
+                return
+            }
             try await ensureLoaded(model)
             if Task.isCancelled { return }
             status = ""
@@ -1085,7 +1114,9 @@ extension ChatController {
                 return
             }
             let started = Date()
-            let mode: AssistantMode = AssistantSettings.shared.mode
+            // A photo is looked at without thinking (thinking about pixels is slow and useless).
+            let chosen: AssistantMode = AssistantSettings.shared.mode
+            let mode: AssistantMode = (photo != nil && chosen == .think) ? .smart : chosen
             var turns: [ChatTurn] = history(for: character, before: replyID)
             // Casual chat / flirting / roleplay: a texting reply, no Markdown structure.
             let casual: Bool = ChatPrompts.isCasual(userText)
@@ -1093,14 +1124,14 @@ extension ChatController {
                 turns = ChatController.appending("\n\n[This is casual chat: reply like a person texting, with no headings, bold or lists.]",
                                                  toLastUserIn: turns)
             }
-            if let hint = ChatPrompts.languageHint(for: userText) {
-                turns = ChatController.appending("\n\n" + hint, toLastUserIn: turns)
-            }
+            turns = ChatController.appending("\n\n" + replyLanguage(before: replyID).reminder, toLastUserIn: turns)
             let result = try await assistantAnswer(turns: turns, mode: mode, replyID: replyID)
+            let imageInfo: String? = engine.lastImageInfo.text
             let seconds = Date().timeIntervalSince(started)
             let answer: String = casual ? ChatPrompts.plainText(result.answer) : result.answer
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.text = answer.isEmpty ? "…" : answer
+                e.replyInfo = imageInfo
                 e.thinking = result.thinking
                 e.thinkSeconds = result.thinkSeconds
                 e.replySeconds = seconds
@@ -1296,6 +1327,7 @@ extension ChatController {
         // Qwen3.5 reads long chats in chunks; other vision models read them in one go.
         let budget: Int = (vision && model?.modelType != "qwen3_5")
             ? ChatController.visionContextCharacters : AssistantSettings.contextCharacters
+        turns[0] = ChatTurn(role: .system, content: turns[0].content + "\n\n" + replyLanguage(before: replyID).instruction)
         return ChatController.trimmed(turns, maxCharacters: budget)
     }
 
@@ -1303,5 +1335,114 @@ extension ChatController {
     func sendSuggestion(_ text: String) {
         guard !isReplying else { return }
         send(text)
+    }
+}
+
+// MARK: - Prompt helper (Imagine) and photo → prompt (Assistant)
+
+enum PromptHelperError: LocalizedError {
+    case noModel, noVision
+    var errorDescription: String? {
+        switch self {
+        case .noModel: return "Download a chat model first (☰ › Models › Chat models)."
+        case .noVision: return "No installed chat model can see images. Download a vision model (e.g. Qwen3.5 4B) to turn photos into prompts."
+        }
+    }
+}
+
+extension ChatController {
+    /// The user message right before this reply had a photo (its file URL).
+    func photoBefore(_ replyID: UUID) -> URL? {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        let before: [ChatEntry] = entries.firstIndex(where: { $0.id == replyID }).map { Array(entries[..<$0]) } ?? entries
+        guard let user = before.last(where: { $0.role == .user }), let file = user.photoFile else { return nil }
+        return CharacterStore.attachmentsFolder.appendingPathComponent(file)
+    }
+
+    /// A chat model that can see images: the Assistant model, the Character model, then any.
+    var visionModel: InstalledChatModel? {
+        let candidates: [InstalledChatModel?] = [chatModels.assistantModel, chatModels.activeModel]
+        if let m = candidates.compactMap({ $0 }).first(where: { $0.hasVision }) { return m }
+        return chatModels.installed.first { $0.hasVision && !chatModels.isUnsupported($0.repo) }
+    }
+
+    /// The photo can't be seen by this model: say so instead of answering blindly.
+    fileprivate func refuseBlindPhoto(replyID: UUID) {
+        characters.update(replyID) { (e: inout ChatEntry) in
+            e.text = "This chat model can't see images — switch to a vision model (Settings › Chat)."
+            e.replyInfo = "Image sent to model: no (this chat model has no vision part)"
+        }
+    }
+
+    /// Runs the Prompt helper with the chat model (the Character model; a vision model for
+    /// photos): no thinking, temperature 0.3, ~200 tokens. The chat model is loaded through
+    /// the memory manager and must be unloaded by the caller before images are made.
+    fileprivate func helperRun(text: String, photo: URL?, choice: HelperStyle) async throws -> HelperResult {
+        let model: InstalledChatModel?
+        if photo != nil {
+            guard let v = visionModel else { throw PromptHelperError.noVision }
+            model = v
+        } else {
+            model = chatModels.activeModel ?? chatModels.assistantModel
+        }
+        guard let m = model else { throw PromptHelperError.noModel }
+        try await ensureLoaded(m)
+        let imageModel: ImportedModel? = models?.selectedModel
+        let style = PromptHelper.style(model: imageModel, choice: choice, text: text)
+        let system = PromptHelper.systemPrompt(instructions: AssistantSettings.shared.helperInstructions, style: style)
+        var request = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if request.isEmpty { request = "Turn this photo into a prompt." }
+        if choice == .improve { request = "Improve and clean up this prompt: " + request }
+        request += "\n\n[Answer only in the POSITIVE / NEGATIVE / SIZE format, in English.]"
+        let turns: [ChatTurn] = [
+            ChatTurn(role: .system, content: system),
+            ChatTurn(role: .user, content: request, images: photo.map { [$0] } ?? [])
+        ]
+        let raw = try await collect(turns: turns, maxTokens: 220, temperature: 0.3, liveID: nil)
+        return PromptHelper.parse(raw, original: text, style: style, sdxl: imageModel?.isSDXL == true)
+    }
+
+    /// Imagine's Prompt helper button. Calls back on the main actor; the chat model is
+    /// unloaded right after (before any picture is made).
+    func improvePrompt(text: String, photo: UIImage?, choice: HelperStyle,
+                       completion: @escaping (Result<HelperResult, Error>) -> Void) {
+        guard !isReplying, !helperBusy else { return }
+        helperBusy = true
+        helperTask = Task { [weak self] in
+            guard let self = self else { return }
+            let url: URL? = photo.flatMap { ChatController.savePhoto($0) }
+                .map { CharacterStore.attachmentsFolder.appendingPathComponent($0) }
+            do {
+                let result = try await self.helperRun(text: text, photo: url, choice: choice)
+                self.engine.unload()
+                self.helperBusy = false
+                self.status = ""
+                if !Task.isCancelled { completion(.success(result)) }
+            } catch {
+                self.engine.unload()
+                self.helperBusy = false
+                self.status = ""
+                if !(error is CancellationError) && !Task.isCancelled { completion(.failure(error)) }
+            }
+        }
+    }
+
+    func stopPromptHelper() {
+        helperTask?.cancel()
+        helperBusy = false
+    }
+
+    /// Assistant chat: "turn this photo into a prompt" → two code blocks + size, no thinking.
+    fileprivate func assistantPhotoPrompt(userText: String, photo: URL, replyID: UUID) async throws {
+        let result = try await helperRun(text: userText, photo: photo, choice: .auto)
+        let info: String? = engine.lastImageInfo.text
+        let sdxl: Bool = models?.selectedModel?.isSDXL == true
+        characters.update(replyID) { (e: inout ChatEntry) in
+            e.text = PromptHelper.chatReply(result, sdxl: sdxl)
+            e.helperPositive = result.positive
+            e.helperNegative = result.negative
+            e.helperSize = result.sizeID
+            e.replyInfo = info
+        }
     }
 }

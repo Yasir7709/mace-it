@@ -59,6 +59,10 @@ final class AssistantSettings: ObservableObject {
     @Published var memory: String {
         didSet { UserDefaults.standard.set(memory, forKey: "assistant.memory") }
     }
+    /// Prompt helper instructions (Settings › Chat › Prompt helper instructions).
+    @Published var helperInstructions: String {
+        didSet { UserDefaults.standard.set(helperInstructions, forKey: "helper.instructions") }
+    }
     @Published var mode: AssistantMode {
         didSet { UserDefaults.standard.set(mode.rawValue, forKey: "assistant.mode") }
     }
@@ -71,6 +75,7 @@ final class AssistantSettings: ObservableObject {
     private init() {
         instructions = UserDefaults.standard.string(forKey: "assistant.instructions") ?? AssistantSettings.defaultInstructions
         memory = UserDefaults.standard.string(forKey: "assistant.memory") ?? ""
+        helperInstructions = UserDefaults.standard.string(forKey: "helper.instructions") ?? PromptHelper.defaultInstructions
         mode = AssistantMode(rawValue: UserDefaults.standard.string(forKey: "assistant.mode") ?? "") ?? .smart
     }
 

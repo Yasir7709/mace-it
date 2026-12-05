@@ -172,6 +172,9 @@ struct AssistantAnswerView: View {
                 ChatImagineCard(entry: entry)
             }
             if !writing {
+                if entry.helperPositive != nil {
+                    UseInImagineButton(entry: entry)
+                }
                 ChatReplyActions(entry: entry)
                 if isLast, let list = entry.suggestions, !list.isEmpty, !chat.isReplying {
                     SuggestionChips(suggestions: list) { (s: String) in chat.sendSuggestion(s) }
@@ -222,6 +225,11 @@ struct ChatReplyActions: View {
         }
         items.append(ThemedMenuItem(title: "Regenerate", systemImage: "arrow.clockwise", disabled: chat.isReplying,
                                     action: { chat.regenerate(entry) }))
+        if let info = entry.replyInfo {
+            items.append(ThemedMenuItem(title: "Info", subtitle: info, systemImage: "info.circle", action: {
+                PopupCenter.shared.notice("Reply info", message: info)
+            }))
+        }
         items.append(ThemedMenuItem(title: "Delete", systemImage: "trash", destructive: true, action: { chat.delete(entry) }))
         return items
     }

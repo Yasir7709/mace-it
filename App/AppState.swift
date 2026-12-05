@@ -18,6 +18,8 @@ enum AppTab: String, CaseIterable, Identifiable {
 final class AppState: ObservableObject {
     @Published var tab: AppTab = .imagine
     @Published var prompt: String = ""
+    /// Prompt helper: the negative prompt for the NEXT picture only (then cleared).
+    @Published var oneShotNegative: String?
     @Published var mode: GenerationMode = .generate
     /// Photo used as the img2img input (already upright and ≤ 1024 px).
     @Published var attachedImage: UIImage?

@@ -808,3 +808,45 @@ character's seed, so chat pictures start from the same look.
   download icon and inline progress when not installed). Your choice is remembered.
 - Info › Sent to the model shows the engine, layers patched / unmatched, the patch time, the
   working size and the time per stage.
+
+### Edit fixes from the iPhone test (update)
+
+- **Inpaint Pro head:** the .pth reader now reads tensors stored as views (any strides /
+  offsets), pickled modules (their `_parameters`) and the old pre-1.6 (non-zip) format, for
+  the head and the patch. Info shows "Inpaint Pro · head OK · patched N / unmatched M layers
+  · patch time".
+- **LoRA layer count:** Info's "0 of 0 layers" was a reporting bug in every SDXL path (the
+  count was sent before the LoRA was attached to the UNet). Generate, Edit, Repaint and chat
+  pictures did apply it. Extend's short seam pass did NOT (its LoRA files were freed before it
+  ran) — fixed. The count is now sent after attaching, the same in every path.
+- **Speed settings without the speed LoRA** (e.g. a Core ML model, or a LoRA that doesn't fit
+  the model) are replaced by normal settings (20 steps) with a note.
+- **Extend steps:** with a speed LoRA on, Extend runs its step count (e.g. 8) and the panel
+  says so; otherwise at least 20. Info's "Steps run" also counts the short seam pass.
+- **Preparation time:** Info lists each step before sampling (LoRA files, text encoding,
+  picture + mask prep, picture encoding, UNet load, Inpaint Pro patch). The text encoding is
+  reused when the prompt, negative, CLIP skip and LoRAs are unchanged, and the same picture
+  isn't VAE-encoded twice.
+
+### Reply language, photos in chat, Prompt helper (update)
+
+- **Reply language** is decided by the app from your LATEST message (English → English,
+  Arabic → Saudi Arabic; unclear → English), unless you ask for one ("reply in Arabic",
+  "تكلم انجليزي"), which holds until you ask otherwise. It's the last line of the system prompt
+  for the Assistant and characters (and their thinking).
+- **Photos:** a reply's … › Info shows "Image sent to model: yes · 448×336 · 192 image tokens"
+  (or no). If the chat model has no vision part, it says so instead of answering blindly.
+  Photos are looked at without thinking.
+- **Prompt helper** (wand next to Imagine's text field; long-press: Improve prompt / Realistic
+  / Anime): turns any text (any language, long descriptions, casual requests, old tag prompts)
+  or the attached photo into an English tag prompt for the selected model (Illustrious/NoobAI
+  realistic or anime endings, Pony score tags, shorter for SD 1.5 / Core ML), a matching
+  negative and a size. It uses the Character model (a vision model for photos), no thinking,
+  temperature 0.3, ~200 tokens, then unloads it. The result sheet lets you edit Positive /
+  Negative, pick the size, then Use (the negative is for the next picture only).
+  Instructions are editable in Settings › Chat › Prompt helper instructions.
+- **Auto-improve my prompts** (Settings › Generation): every Imagine prompt goes through the
+  helper first; Info shows the original and the helper prompt.
+- **Photo → prompt in Assistant chats:** attach a photo and ask for a prompt; the reply has
+  Positive / Negative code blocks and the size, with a "Use in Imagine" button.
+- Every image prompt the app writes is English (chat-picture scenes drop Arabic pieces).

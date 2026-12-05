@@ -41,15 +41,27 @@ struct ChatModelPickers: View {
 
 /// "Assistant instructions" / "Memory": 2-line preview + an editor sheet.
 struct AssistantTextRow: View {
-    enum Kind { case instructions, memory }
+    enum Kind { case instructions, memory, helper }
     let kind: Kind
     @ObservedObject private var settings: AssistantSettings = AssistantSettings.shared
     @State private var editing = false
 
-    private var title: String { kind == .instructions ? "Assistant instructions" : "Memory" }
-    private var text: String { kind == .instructions ? settings.instructions : settings.memory }
+    private var title: String {
+        switch kind {
+        case .instructions: return "Assistant instructions"
+        case .memory: return "Memory"
+        case .helper: return "Prompt helper instructions"
+        }
+    }
+    private var text: String {
+        switch kind {
+        case .instructions: return settings.instructions
+        case .memory: return settings.memory
+        case .helper: return settings.helperInstructions
+        }
+    }
     private var placeholder: String {
-        kind == .instructions ? "Default instructions" : "Nothing yet · facts you share in Assistant chats appear here"
+        kind == .memory ? "Nothing yet · facts you share in Assistant chats appear here" : "Default instructions"
     }
 
     var body: some View {
@@ -81,17 +93,33 @@ struct AssistantTextEditor: View {
     @Environment(\.dismiss) private var dismiss
 
     private var binding: Binding<String> {
-        kind == .instructions
-            ? Binding(get: { settings.instructions }, set: { (v: String) in settings.instructions = v })
-            : Binding(get: { settings.memory }, set: { (v: String) in settings.memory = v })
+        switch kind {
+        case .instructions: return Binding(get: { settings.instructions }, set: { (v: String) in settings.instructions = v })
+        case .memory: return Binding(get: { settings.memory }, set: { (v: String) in settings.memory = v })
+        case .helper: return Binding(get: { settings.helperInstructions }, set: { (v: String) in settings.helperInstructions = v })
+        }
+    }
+
+    private var sheetTitle: String {
+        switch kind {
+        case .instructions: return "Assistant instructions"
+        case .memory: return "Memory"
+        case .helper: return "Prompt helper instructions"
+        }
+    }
+
+    private var hint: String {
+        switch kind {
+        case .instructions: return "The Assistant's system prompt. {date} becomes today's date. Characters don't use it."
+        case .memory: return "Short facts the Assistant remembers about you (name, preferences). Added to its instructions; updated every few messages."
+        case .helper: return "How the Prompt helper (the wand in Imagine) writes prompts. The app still keeps them in English, moves negations to the negative and adds the model's quality tags."
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SheetHeader(title: kind == .instructions ? "Assistant instructions" : "Memory") { dismiss() }
-            Text(kind == .instructions
-                 ? "The Assistant's system prompt. {date} becomes today's date. Characters don't use it."
-                 : "Short facts the Assistant remembers about you (name, preferences). Added to its instructions; updated every few messages.")
+            SheetHeader(title: sheetTitle) { dismiss() }
+            Text(hint)
                 .font(Theme.caption)
                 .foregroundStyle(Theme.textTertiary)
                 .padding(.horizontal, 16)
@@ -102,10 +130,10 @@ struct AssistantTextEditor: View {
                 .modifier(SettingsCardChrome())
                 .padding(.horizontal, 16)
             HStack(spacing: 8) {
-                if kind == .instructions {
-                    NegativeChip(title: "Default") { settings.resetInstructions() }
-                } else {
-                    NegativeChip(title: "Clear") { settings.memory = "" }
+                switch kind {
+                case .instructions: NegativeChip(title: "Default") { settings.resetInstructions() }
+                case .memory: NegativeChip(title: "Clear") { settings.memory = "" }
+                case .helper: NegativeChip(title: "Default") { settings.helperInstructions = PromptHelper.defaultInstructions }
                 }
             }
             .padding(.horizontal, 16)

@@ -40,3 +40,13 @@ enum ExtendTuning {
     /// The new area keeps a little of its edge-continued fill (colours, light).
     static let strength: Double = 0.93
 }
+
+extension ExtendTuning {
+    /// Without a speed LoRA, Extend needs at least this many steps.
+    static let minimumSteps: Int = 20
+
+    /// With a speed LoRA: its own step count; otherwise at least `minimumSteps`.
+    static func steps(_ steps: Int, speedLoRA: Bool) -> Int {
+        speedLoRA ? steps : max(minimumSteps, steps)
+    }
+}

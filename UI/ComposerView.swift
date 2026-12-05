@@ -12,6 +12,10 @@ struct ComposerView: View {
     @EnvironmentObject private var generator: GenerationController
 
     @FocusState private var focused: Bool
+    @ObservedObject private var chat: ChatController = ChatController.shared
+    @State private var helperSheet: HelperSheetItem?
+    /// Settings › Generation › Auto-improve my prompts.
+    @AppStorage("helper.autoImprove") private var autoImprove = false
 
     private var hasText: Bool {
         !app.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -92,7 +96,13 @@ private var composerBox: some View {
             AttachmentRow(image: image)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
         }
-        promptField
+        HStack(alignment: .top, spacing: 6) {
+            promptField
+            PromptHelperButton { (choice: HelperStyle) in runHelper(choice) }
+        }
+        if chat.helperBusy {
+            PromptHelperBusyLine()
+        }
         if usesAutoPrompt {
             autoPromptButton
         }
@@ -105,6 +115,33 @@ private var composerBox: some View {
             .stroke(Color.white.opacity(0.12), lineWidth: 1)
     )
     .shadow(color: .black.opacity(0.35), radius: 24, y: 10)
+    .modifier(FieldShimmer(active: chat.helperBusy))
+    .sheet(item: $helperSheet) { (item: HelperSheetItem) in
+        PromptHelperSheet(item: item, onUse: { (r: HelperResult) in
+            PromptHelperApply.use(positive: r.positive, negative: r.negative, sizeID: r.sizeID,
+                                  app: app, settings: settingsStore, models: models)
+        }, onRetry: { (c: HelperStyle) in runHelper(c) })
+        .environmentObject(settingsStore)
+        .environmentObject(models)
+        .themedSheetStyle(detents: [.medium, .large])
+    }
+}
+
+/// Prompt helper: the typed text and/or the attached photo → a clean English prompt.
+private func runHelper(_ choice: HelperStyle) {
+    let text = app.prompt
+    let photo: UIImage? = app.attachedImage
+    guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || photo != nil else {
+        app.showToast("Type an idea or attach a photo first")
+        return
+    }
+    focused = false
+    chat.improvePrompt(text: text, photo: photo, choice: choice) { (result: Result<HelperResult, Error>) in
+        switch result {
+        case .success(let r): helperSheet = HelperSheetItem(result: r, choice: choice)
+        case .failure(let e): app.showToast(e.localizedDescription)
+        }
+    }
 }
 
 private var promptPlaceholder: String {
@@ -276,18 +313,38 @@ private var tokenCounter: some View {
         }
         focused = false
         let auto = usesAutoPrompt
+        // "Auto-improve my prompts": the helper writes the prompt first, then it's made.
+        if autoImprove && !auto && hasText && app.mode == .generate && !chat.helperBusy {
+            let original = app.prompt
+            chat.improvePrompt(text: original, photo: nil, choice: .auto) { (result: Result<HelperResult, Error>) in
+                switch result {
+                case .success(let r): enqueue(prompt: r.positive, negative: r.negative, original: original, auto: false)
+                case .failure: enqueue(prompt: original, negative: nil, original: nil, auto: false)
+                }
+            }
+            return
+        }
+        enqueue(prompt: auto ? app.autoPromptText : app.prompt, negative: app.oneShotNegative, original: nil, auto: auto)
+        app.oneShotNegative = nil
+    }
+
+    /// Queues one picture (everything is copied now, so later changes don't affect it).
+    private func enqueue(prompt: String, negative: String?, original: String?, auto: Bool) {
         let wasBusy = generator.isGenerating
+        var settings = settingsStore.settings
+        if let n = negative { settings.negativePrompt = n }
         // Everything is copied now, so later changes don't affect this job.
-        let added = generator.enqueue(prompt: auto ? app.autoPromptText : app.prompt,
+        let added = generator.enqueue(prompt: prompt,
                                       mode: app.mode,
                                       inputImage: app.mode == .edit ? app.attachedImage : nil,
                                       mask: app.maskImage,
-                                      settings: settingsStore.settings,
+                                      settings: settings,
                                       model: models.selectedModel,
                                       loras: models.enabledLoRAs,
                                       gallery: gallery,
                                       hiddenSuffix: auto ? AutoPrompt.continuation : nil,
-                                      isExtend: app.extendOriginal != nil)
+                                      isExtend: app.extendOriginal != nil,
+                                      originalPrompt: original)
         if added && wasBusy {
             app.showToast("Queued · #\(generator.queue.count + 1)")
         }
@@ -609,9 +666,14 @@ struct AttachmentRow: View {
         }
     }
 
+    /// The steps Extend really runs (same rule as GenerationController).
     private var extendSteps: Int {
-        let s = settingsStore.settings
-        return s.sampler.isFastSampler ? s.steps : max(25, s.steps)
+        ExtendTuning.steps(settingsStore.settings.steps, speedLoRA: speedLoRAName != nil)
+    }
+
+    /// The speed LoRA that sets the steps (MLX only), if one is on.
+    private var speedLoRAName: String? {
+        models.activeEngine == .mlx ? models.activeSpeedLoRA?.displayName : nil
     }
 
     /// Extend ignores Strength: the new area is always made from fresh noise.
@@ -620,11 +682,18 @@ struct AttachmentRow: View {
             Label("New area is always fully generated", systemImage: "sparkles")
                 .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.white)
-            Text("Strength only affects Repaint. Extend uses at least \(extendSteps) steps.")
+            Text(extendStepsText)
                 .font(.system(size: 10))
                 .foregroundStyle(Color.white.opacity(0.7))
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    private var extendStepsText: String {
+        if let name = speedLoRAName {
+            return "Strength only affects Repaint. Extend runs \(extendSteps) steps (speed LoRA “\(name)”), plus a short seam pass."
+        }
+        return "Strength only affects Repaint. Extend runs \(extendSteps) steps (at least \(ExtendTuning.minimumSteps)), plus a short seam pass."
     }
 
     private var strengthPercent: Int { Int((settingsStore.settings.strength * 100).rounded()) }
