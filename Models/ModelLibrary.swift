@@ -428,6 +428,7 @@ final class ModelStore: ObservableObject {
 
     func deleteModel(_ model: ImportedModel) {
         try? FileManager.default.removeItem(at: model.url)
+        InpaintProBuilder.deletePrepared(model.url)          // its Inpaint Pro copy goes too
         models.removeAll { $0.id == model.id }
         if selectedModelID == model.id {
             selectedModelID = models.first?.id

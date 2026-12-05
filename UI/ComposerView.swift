@@ -120,7 +120,14 @@ private var composerBox: some View {
         PromptHelperSheet(item: item, onUse: { (r: HelperResult) in
             PromptHelperApply.use(positive: r.positive, negative: r.negative, sizeID: r.sizeID,
                                   app: app, settings: settingsStore, models: models)
-        }, onRetry: { (c: HelperStyle) in runHelper(c) })
+        }, onRetry: { (c: HelperStyle) in runHelper(c) }, onRestyle: { (c: HelperStyle, done:  (HelperResult?) -> Void) in
+            chat.improvePrompt(text: item.result.original, photo: app.attachedImage, choice: c) { (r: Result<HelperResult, Error>) in
+                switch r {
+                case .success(let v): done(v)
+                case .failure(let e): app.showToast(e.localizedDescription); done(nil)
+                }
+            }
+        })
         .environmentObject(settingsStore)
         .environmentObject(models)
         .themedSheetStyle(detents: [.medium, .large])
@@ -160,6 +167,8 @@ private var promptField: some View {
         .padding(.top, 4)
         .onChange(of: app.prompt) { (oldValue: String, newValue: String) in
             promptChanged(from: oldValue, to: newValue)
+            // Typing: get the Prompt helper model ready in the background.
+            if oldValue.isEmpty && !newValue.isEmpty { chat.preloadPromptHelper() }
         }
 }
 

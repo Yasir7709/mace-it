@@ -47,6 +47,9 @@ final class ChatController: ObservableObject {
     private var lastHitLimit = false
     /// Prompt helper (Imagine) running.
     @Published private(set) var helperBusy = false
+    /// "Loading helper…" / "Writing prompt…" (shown on the composer).
+    @Published private(set) var helperStage: String = ""
+    fileprivate var preloadingHelper = false
     fileprivate var helperTask: Task<Void, Never>?
     /// Changes when an avatar is added to a character's last-4 list (the editor refreshes).
      private(set) var avatarHistoryVersion: Int = 0
@@ -1383,22 +1386,30 @@ extension ChatController {
             guard let v = visionModel else { throw PromptHelperError.noVision }
             model = v
         } else {
-            model = chatModels.activeModel ?? chatModels.assistantModel
+            model = chatModels.helperModel ?? chatModels.activeModel
         }
         guard let m = model else { throw PromptHelperError.noModel }
+        helperStage = engine.loadedRepo == m.repo ? "Writing prompt…" : "Loading helper…"
         try await ensureLoaded(m)
+        helperStage = "Writing prompt…"
         let imageModel: ImportedModel? = models?.selectedModel
         let style = PromptHelper.style(model: imageModel, choice: choice, text: text)
         let system = PromptHelper.systemPrompt(instructions: AssistantSettings.shared.helperInstructions, style: style)
         var request = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if request.isEmpty { request = "Turn this photo into a prompt." }
         if choice == .improve { request = "Improve and clean up this prompt: " + request }
-        request += "\n\n[Answer only in the POSITIVE / NEGATIVE / SIZE format, in English.]"
+        request += "\n\n[Answer with only the two lines POSITIVE: and NEGATIVE:, in English.]"
         let turns: [ChatTurn] = [
             ChatTurn(role: .system, content: system),
             ChatTurn(role: .user, content: request, images: photo.map { [$0] } ?? [])
         ]
-        let raw = try await collect(turns: turns, maxTokens: 220, temperature: 0.3, liveID: nil)
+        // Only the two lists, no thinking, ≤ 120 tokens; stop as soon as NEGATIVE is written.
+        var raw = ""
+        for try await piece in engine.replyStream(turns: turns, maxTokens: 120, temperature: 0.3, reuseCache: false) {
+            raw += piece
+            if let r = raw.range(of: "NEGATIVE:", options: .caseInsensitive), raw[r.upperBound...].contains("\n") { break }
+            if Task.isCancelled { break }
+        }
         return PromptHelper.parse(raw, original: text, style: style, sdxl: imageModel?.isSDXL == true)
     }
 
@@ -1414,13 +1425,15 @@ extension ChatController {
                 .map { CharacterStore.attachmentsFolder.appendingPathComponent($0) }
             do {
                 let result = try await self.helperRun(text: text, photo: url, choice: choice)
-                self.engine.unload()
+                // Kept loaded for "Try again" / a style switch; unloaded before any picture.
                 self.helperBusy = false
+                self.helperStage = ""
                 self.status = ""
                 if !Task.isCancelled { completion(.success(result)) }
             } catch {
                 self.engine.unload()
                 self.helperBusy = false
+                self.helperStage = ""
                 self.status = ""
                 if !(error is CancellationError) && !Task.isCancelled { completion(.failure(error)) }
             }
@@ -1430,6 +1443,24 @@ extension ChatController {
     func stopPromptHelper() {
         helperTask?.cancel()
         helperBusy = false
+        helperStage = ""
+    }
+
+    /// While the person types in Imagine: load the Prompt helper model in the background, so
+    /// the wand answers faster. Only when nothing else runs and memory allows; it's unloaded
+    /// automatically before any picture is made.
+    func preloadPromptHelper() {
+        guard !isReplying, !helperBusy, !preloadingHelper, let generator = generator, !generator.isGenerating,
+              generator.queue.isEmpty, let m = chatModels.helperModel, engine.loadedRepo != m.repo,
+              chatModels.verified.contains(m.repo) else { return }
+        let free = ModelMemoryManager.freeBytes()
+        guard free <= 0 || free > Double(m.sizeBytes) * 1.2 + 1.5e9 else { return }
+        preloadingHelper = true
+        Task { [weak self] in
+            guard let self = self else { return }
+            try? await self.engine.load(m)
+            self.preloadingHelper = false
+        }
     }
 
     /// Assistant chat: "turn this photo into a prompt" → two code blocks + size, no thinking.

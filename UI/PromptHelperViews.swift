@@ -32,7 +32,7 @@ struct PromptHelperButton: View {
             } else {
                 Button {
                     Haptics.light()
-                    onRun(.auto)
+                    onRun(PromptHelper.rememberedStyle)
                 } label: {
                     Image(systemName: "wand.and.stars")
                         .font(.system(size: 16, weight: .semibold))
@@ -41,12 +41,6 @@ struct PromptHelperButton: View {
                         .background(Circle().fill(Color.white.opacity(0.08)))
                 }
                 .buttonStyle(PressableStyle())
-                .contextMenu {
-                    Button { onRun(.improve) } label: { Label("Improve prompt", systemImage: "sparkles") }
-                    Button { onRun(.realistic) } label: { Label("Realistic", systemImage: "camera") }
-                    Button { onRun(.anime) } label: { Label("Anime", systemImage: "paintpalette") }
-                }
-                .tint(Color.primary)
                 .accessibilityLabel("Prompt helper")
             }
         }
@@ -55,10 +49,12 @@ struct PromptHelperButton: View {
 
 /// "Writing prompt…" line shown in the composer while the helper works.
 struct PromptHelperBusyLine: View {
+    @ObservedObject private var chat: ChatController = ChatController.shared
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: "wand.and.stars").font(.system(size: 11, weight: .semibold))
-            Text("Writing prompt…").font(.system(size: 12, weight: .semibold))
+            Text(chat.helperStage.isEmpty ? "Writing prompt…" : chat.helperStage).font(.system(size: 12, weight: .semibold))
         }
         .foregroundStyle(Theme.textSecondary)
         .padding(.horizontal, 6)
@@ -71,6 +67,10 @@ struct PromptHelperSheet: View {
     let item: HelperSheetItem
     let onUse: (HelperResult) -> Void
     let onRetry: (HelperStyle) -> Void
+    /// Re-writes the prompt in another style (the result comes back here; nil = failed).
+    let onRestyle: (HelperStyle, @escaping (HelperResult?) -> Void) -> Void
+    @State private var style: HelperStyle = PromptHelper.rememberedStyle
+    @State private var working = false
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var models: ModelStore
@@ -85,13 +85,18 @@ struct PromptHelperSheet: View {
         ThemedSheet(title: "Prompt helper", onClose: { dismiss() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    ThemedSegmented(options: [(title: "Auto", value: HelperStyle.auto), (title: "Realistic", value: HelperStyle.realistic),
+                                              (title: "Anime", value: HelperStyle.anime)],
+                                    selection: styleBinding)
                     if !item.result.original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                         HelperOriginalRow(text: item.result.original, open: $showOriginal)
                     }
-                    SettingsSectionTitle(text: "Positive")
+                    SettingsSectionTitle(text: working ? "Positive · writing…" : "Positive")
                     ThemedTextField(placeholder: "Positive prompt", text: $positive, multiline: true)
+                        .modifier(FieldShimmer(active: working))
                     SettingsSectionTitle(text: "Negative")
                     ThemedTextField(placeholder: "Negative prompt", text: $negative, multiline: true)
+                        .modifier(FieldShimmer(active: working))
                     if settingsStore.settings.cfgScale <= 1.01 {
                         SettingsNote(text: "Negative prompt has little effect at CFG 1 (speed LoRA on).")
                     }
@@ -100,7 +105,7 @@ struct PromptHelperSheet: View {
                         HelperSizeMenu(sizeID: $sizeID, sdxl: sdxl)
                         Spacer(minLength: 0)
                     }
-                    HelperButtonsRow(onUse: { use() }, onRetry: { dismiss(); onRetry(item.choice) }, onCancel: { dismiss() })
+                    HelperButtonsRow(onUse: { use() }, onRetry: { restyle(style) }, onCancel: { dismiss() })
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 24)
@@ -110,6 +115,28 @@ struct PromptHelperSheet: View {
             positive = item.result.positive
             negative = item.result.negative
             sizeID = item.result.sizeID
+        }
+    }
+
+    /// The switch: remembered, and the prompt is re-written in the new style right away.
+    private var styleBinding: Binding<HelperStyle> {
+        Binding(get: { style }, set: { (s: HelperStyle) in
+            guard s != style else { return }
+            style = s
+            PromptHelper.rememberedStyle = s
+            restyle(s)
+        })
+    }
+
+    private func restyle(_ s: HelperStyle) {
+        guard !working else { return }
+        withAnimation(appSpring) { working = true }
+        onRestyle(s) { (r: HelperResult?) in
+            withAnimation(appSpring) { working = false }
+            guard let r = r else { return }
+            positive = r.positive
+            negative = r.negative
+            sizeID = r.sizeID
         }
     }
 

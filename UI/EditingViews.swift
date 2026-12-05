@@ -21,6 +21,10 @@ struct EditingSection: View {
                         }
                     }
                 }
+            if editing.installed {
+                InpaintPrepRow()
+                    .modifier(CardListRow())
+            }
         } header: {
             Text("Editing")
         } footer: {
@@ -143,6 +147,116 @@ struct EditEngineChip: View {
         } else if progress == nil {
             Haptics.light()
             editing.download(selectAfter: true)
+        }
+    }
+}
+
+/// Inpaint Pro for the selected SDXL model: "Prepare" (one time, ~2 min), the progress
+/// with Cancel while it builds, or "Prepared · 2.6 GB" when it's ready.
+struct InpaintPrepRow: View {
+    @EnvironmentObject private var models: ModelStore
+    @EnvironmentObject private var generator: GenerationController
+    @State private var refresh = 0
+
+    private var model: ImportedModel? {
+        guard let m = models.selectedModel, m.isSDXL, m.engine == .mlx else { return nil }
+        return m
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let m = model {
+                if let p = generator.inpaintPrep {
+                    InpaintPrepProgress(name: generator.inpaintPrepModel ?? m.displayName, fraction: p,
+                                        onCancel: { generator.stop() })
+                } else if InpaintProBuilder.isPrepared(m.url) {
+                    InpaintPrepReady(name: m.displayName, size: InpaintProBuilder.preparedSize(m.url)) {
+                        InpaintProBuilder.deletePrepared(m.url)
+                        refresh += 1
+                    }
+                } else {
+                    InpaintPrepButton(name: m.displayName) {
+                        Haptics.light()
+                        generator.prepareInpaintPro(m) { refresh += 1 }
+                    }
+                }
+            } else {
+                Text("Select an SDXL MLX model in Imagine to prepare Inpaint Pro for it.")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+        }
+        .id(refresh)
+        .modifier(CardChrome(selected: false))
+    }
+}
+
+struct InpaintPrepButton: View {
+    let name: String
+    let action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Not prepared for \(name) yet")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text("One time, ~2 min: a patched copy of the model is saved, then Repaint / Extend load it instead of the normal model.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            ThemedPillButton(title: "Prepare", systemImage: "hammer", style: .gradient, height: 36, action: action)
+        }
+    }
+}
+
+struct InpaintPrepProgress: View {
+    let name: String
+    let fraction: Double
+    let onCancel: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("Preparing Inpaint Pro for \(name)… \(Int(fraction * 100))%")
+                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(2)
+                Spacer(minLength: 6)
+                Button("Cancel", action: onCancel)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                    .buttonStyle(.plain)
+            }
+            ProgressView(value: fraction).tint(Theme.accent)
+            Text("Cancel pauses it; the next Prepare continues where it stopped.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+        }
+    }
+}
+
+struct InpaintPrepReady: View {
+    let name: String
+    let size: Int64
+    let onDelete: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.accentGradient)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Prepared for \(name)")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                Text(AppPaths.formatBytes(size))
+                    .font(.system(size: 11).monospacedDigit())
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            Spacer(minLength: 6)
+            Button(action: onDelete) {
+                Image(systemName: "trash").font(.system(size: 13)).foregroundStyle(Theme.textTertiary)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Delete the prepared copy")
         }
     }
 }

@@ -723,7 +723,7 @@ extension MLXEngine {
         }
         // Inpaint Pro: the ready patched UNet from disk (built once per model) is loaded
         // like a normal model, instead of patching again.
-        if inpaintPro != nil && !state.unetPatched, let ready = InpaintPro.readyFile(for: state) {
+        if inpaintPro != nil && !state.unetPatched, let ready = InpaintProBuilder.preparedShards(state.folder) {
             state.unet = nil
             state.unetLoRAKey = ""
             Memory.clearCache()
@@ -731,13 +731,13 @@ extension MLXEngine {
             PendingDecode.note("Inpaint Pro UNet load start: \(MLXEngine.freeText())")
             let u = SDXLUNet(inChannels: state.inChannels, bits: state.bits)
             do {
-                try MLXEngine.loadInto(u, files: [ready], what: "Inpaint Pro UNet", floatType: .float16)
+                try MLXEngine.loadInto(u, files: ready, what: "Inpaint Pro UNet", floatType: .float16)
                 state.unet = u
                 state.unetPatched = true
-                continuation.yield(.editReport("Inpaint Pro · head OK · ready model from disk"))
+                continuation.yield(.editReport("Inpaint Pro · head OK · prepared model (" + InpaintProBuilder.summary(state.folder) + ")"))
             } catch {
-                try? FileManager.default.removeItem(at: ready)      // broken: build it again
-                continuation.yield(.notice("The saved Inpaint Pro model couldn't be read; it will be prepared again."))
+                InpaintProBuilder.deletePrepared(state.folder)      // broken: prepare it again
+                continuation.yield(.notice("The prepared Inpaint Pro model couldn't be read; Standard was used. Prepare it again in Models › Editing."))
             }
             PendingDecode.note("Inpaint Pro UNet loaded: \(MLXEngine.freeText())")
             continuation.yield(.timing(name: "Inpaint Pro UNet load", seconds: Date().timeIntervalSince(loadStart)))
@@ -754,11 +754,14 @@ extension MLXEngine {
             continuation.yield(.timing(name: "UNet load", seconds: Date().timeIntervalSince(loadStart)))
         }
         unet.inpaint.feature = nil
-        if let (folder, feature) = inpaintPro {
-            if !state.unetPatched {
-                unet = try patchInpaintPro(state, unet: unet, folder: folder, continuation: continuation)
+        // Inpaint Pro is never patched at run time (that needed too much memory): only the
+        // prepared UNet is used; without it this picture uses Standard.
+        if let (_, feature) = inpaintPro {
+            if state.unetPatched {
+                unet.inpaint.feature = feature
+            } else {
+                continuation.yield(.editReport("Standard (Inpaint Pro isn't prepared for this model yet)"))
             }
-            if state.unetPatched { unet.inpaint.feature = feature }
         }
         attachXLUNetLoRAs(state, unet: unet, loras: request.loras, continuation: continuation)
         PendingDecode.note("LoRAs applied, sampling starts: \(MLXEngine.freeText())")

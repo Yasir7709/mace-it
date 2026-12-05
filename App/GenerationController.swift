@@ -93,6 +93,10 @@ final class GenerationController: ObservableObject {
     private var activePromptNotes: String?
     /// Edit / Extend: "Original W×H → made at X×Y" (Info).
     private var activeEditNote: String?
+    /// Inpaint Pro preparation: 0…1 while it runs (nil = not preparing).
+    @Published private(set) var inpaintPrep: Double?
+    @Published private(set) var inpaintPrepModel: String?
+    private var prepCancel: UpscaleCancel?
     /// Capped edit: the size the result is upscaled to afterwards.
     private var activeUpscaleTarget: (Int, Int)?
     /// Inpaint Pro folder for this Repaint / Extend job (nil = Standard).
@@ -231,7 +235,8 @@ final class GenerationController: ObservableObject {
                characterName: String? = nil,
                promptNotes: String? = nil,
                stageNotes: String? = nil,
-               originalPrompt: String? = nil) {
+               originalPrompt: String? = nil,
+               standardOnly: Bool = false) {
         guard !isGenerating else { return }
         activeTag = tag
         activeCharacterName = characterName
@@ -385,8 +390,36 @@ final class GenerationController: ObservableObject {
         let maskImage: CGImage? = (kind == .mlx && input != nil) ? (paddedMask ?? mask?.cgImage) : nil
         // Repaint / Extend on an SDXL MLX model: Inpaint Pro when it's installed and chosen.
         activeEditReport = nil
-        activeInpaintPro = (mode == .edit && maskImage != nil && kind == .mlx && isXL
-                            && EditingModels.shared.effective == .inpaintPro) ? EditingModels.folder : nil
+        activeInpaintPro = nil
+        let wantsPro: Bool = mode == .edit && maskImage != nil && kind == .mlx && isXL && !standardOnly
+            && EditingModels.shared.effective == .inpaintPro
+        if wantsPro, let m = model {
+            if InpaintProBuilder.isPrepared(m.url) {
+                activeInpaintPro = EditingModels.folder
+            } else if tag == nil {
+                // Not prepared for this model yet: ask (one-time, ~2 min) instead of patching now.
+                UserDefaults.standard.set(false, forKey: "edit.inProgress")
+                PendingDecode.clear()
+                activeTag = nil
+                PopupCenter.shared.choice("Inpaint Pro needs a one-time preparation",
+                                          message: "For \(m.displayName) (~2 min, saved on the iPhone). Nothing else runs meanwhile.",
+                                          confirmTitle: "Prepare now", cancelTitle: "Use Standard this time",
+                                          onConfirm: { [weak self] in
+                    self?.prepareInpaintPro(m) { [weak self] in
+                        self?.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings,
+                                    model: model, loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix,
+                                    isExtend: isExtend, tag: tag, characterName: characterName, promptNotes: promptNotes,
+                                    stageNotes: stageNotes, originalPrompt: originalPrompt)
+                    }
+                }, onCancel: { [weak self] in
+                    self?.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings,
+                                model: model, loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix,
+                                isExtend: isExtend, tag: tag, characterName: characterName, promptNotes: promptNotes,
+                                stageNotes: stageNotes, originalPrompt: originalPrompt, standardOnly: true)
+                })
+                return
+            }
+        }
         if mask != nil && input != nil && kind == .coreML {
             notice = "Painted areas need an MLX model, so the whole picture was edited."
         }
@@ -435,6 +468,7 @@ final class GenerationController: ObservableObject {
 
     func stop() {
         upscaleCancel?.cancel()
+        prepCancel?.cancel()
         engine?.cancel()
         runTask?.cancel()
         statusText = "Stopping…"
@@ -1130,6 +1164,73 @@ extension GenerationController {
                 self.notice = "Upscale failed: \(error.localizedDescription)"
             }
             self.finishUpscale()
+        }
+    }
+
+    /// Builds the Inpaint Pro UNet for this model on disk (once), with every other model
+    /// unloaded first. Runs as a job (the queue waits); Stop / Cancel pauses it and the next
+    /// start resumes where it stopped. `then` runs when it's ready.
+    func prepareInpaintPro(_ model: ImportedModel, then next: (() -> Void)? = nil) {
+        guard !isGenerating else {
+            notice = "Wait for the current picture to finish, then prepare Inpaint Pro."
+            return
+        }
+        guard EditingModels.shared.installed else {
+            notice = "Download Inpaint Pro first (Models › Editing)."
+            return
+        }
+        isGenerating = true
+        let name = model.displayName
+        statusText = "Preparing Inpaint Pro for \(name)… 0%"
+        inpaintPrep = 0
+        inpaintPrepModel = name
+        let cancel = UpscaleCancel()
+        prepCancel = cancel
+        let modelFolder = model.url
+        let patchFolder = EditingModels.folder
+        runTask = Task { [weak self] in
+            guard let self = self else { return }
+            // Nothing else in memory: chat model, image model, upscaler.
+            self.onWillUseGPU?()
+            await self.freeModelsForUpscale()
+            MLXEngine.clearMemoryCache()
+            PendingDecode.preNote("Inpaint Pro prepare start (\(name)): \(PendingDecode.free())")
+            let result: Result<InpaintProBuilder.Report, Error> = await Task.detached(priority: .userInitiated) { () -> Result<InpaintProBuilder.Report, Error> in
+                do {
+                    let report = try InpaintProBuilder.build(modelFolder: modelFolder, patchFolder: patchFolder,
+                                                             isCancelled: { cancel.isCancelled },
+                                                             progress: { (f: Double, _: String) in
+                        Task { @MainActor [weak self] in
+                            self?.inpaintPrep = f
+                            self?.statusText = "Preparing Inpaint Pro for \(name)… \(Int(f * 100))%"
+                        }
+                    })
+                    return .success(report)
+                } catch {
+                    return .failure(error)
+                }
+            }.value
+            self.isGenerating = false
+            self.statusText = ""
+            self.inpaintPrep = nil
+            self.inpaintPrepModel = nil
+            self.prepCancel = nil
+            PendingDecode.clear()
+            switch result {
+            case .success(let r) where r.ok:
+                self.notice = "Inpaint Pro is ready for \(name)."
+                next?()
+            case .success(let r):
+                PopupCenter.shared.notice("Inpaint Pro isn't compatible yet",
+                                          message: "\(r.unmatched.count) of \(r.total) layers didn't fit \(name), so Standard is used. First ones: \(r.unmatched.prefix(3).joined(separator: ", "))")
+            case .failure(let e):
+                if e is CancellationError {
+                    self.notice = "Inpaint Pro preparation paused. It continues where it stopped next time."
+                } else {
+                    self.notice = "Inpaint Pro couldn't be prepared: \(e.localizedDescription)"
+                }
+            }
+            self.startNextIfIdle()
         }
     }
 

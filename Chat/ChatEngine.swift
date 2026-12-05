@@ -129,6 +129,23 @@ final class ChatModelStore: ObservableObject {
         return activeModel
     }
 
+    /// Settings › Chat › Prompt helper model (nil = automatic: the smallest installed
+    /// uncensored model, else the smallest model).
+    @Published var helperRepo: String? = UserDefaults.standard.string(forKey: "chat.helperRepo") {
+        didSet { UserDefaults.standard.set(helperRepo, forKey: "chat.helperRepo") }
+    }
+
+    var helperModel: InstalledChatModel? {
+        let usable: [InstalledChatModel] = installed.filter { !isUnsupported($0.repo) }
+        if let r = helperRepo, let m = usable.first(where: { $0.repo == r }) { return m }
+        let uncensored: [InstalledChatModel] = usable.filter { (m: InstalledChatModel) -> Bool in
+            let n = m.repo.lowercased()
+            return n.contains("abliterated") || n.contains("uncensored") || n.contains("josiefied")
+        }
+        let pool: [InstalledChatModel] = uncensored.isEmpty ? usable : uncensored
+        return pool.min { $0.sizeBytes < $1.sizeBytes }
+    }
+
     /// The model for a chat: Assistant chats use the assistant model, characters theirs.
     func model(assistant: Bool) -> InstalledChatModel? {
         assistant ? assistantModel : activeModel

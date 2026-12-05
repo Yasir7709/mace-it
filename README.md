@@ -868,3 +868,28 @@ character's seed, so chat pictures start from the same look.
 - **Inpaint Pro** is patched once per model (progress "Preparing Inpaint Pro for <model>… 40%",
   one layer at a time) and saved (Models/Editing/patched); next time the ready model is loaded
   like a normal one. Deleting Inpaint Pro deletes these too.
+
+### Inpaint Pro prepared once + faster, truer Prompt helper (update)
+
+**Inpaint Pro** is no longer patched while a picture is being made (that ran out of memory).
+- It's prepared ONCE per SDXL model, on disk, with every other model unloaded: the patched UNet
+  is written layer by layer (read the base layer → dequantize → add the patch → quantize to the
+  same bits → write → free), copying unchanged layers byte for byte. Progress "Preparing Inpaint
+  Pro for WAI REALISM… 40%", Cancel pauses and the next Prepare resumes; breadcrumbs every 10 %
+  ("prepare layer N/M"). Start it from Models › Editing (Prepare / size / delete) or from the
+  popup the first time you Repaint / Extend ("Prepare now" / "Use Standard this time").
+- Repaint / Extend then load the prepared UNet INSTEAD of the normal one (never both) plus the
+  small head. Deleting the model or Inpaint Pro deletes its prepared copies.
+
+**Prompt helper:**
+- Keeps your request exactly (every element as explicit tags, nothing softened), standard tags
+  (1girl / 1boy / 2girls), and always ends with the style's quality tags.
+- Negative = the style's standard list + ONLY what you said you don't want (no invented
+  "opposites").
+- Style switch "Auto | Realistic | Anime" at the top of the helper sheet (remembered; changing
+  it re-writes right away). Auto follows the model (WAI REALISM → Realistic, WAI NSFW
+  Illustrious / anime models → Anime). The wand's long-press menu is gone.
+- Faster: Settings › Chat › Prompt helper model (automatic = the smallest uncensored model),
+  ≤ 120 tokens, only the two lines, stops as soon as both are written. The helper model is
+  loaded in the background when you start typing (if nothing else runs and memory allows) and
+  unloaded before any picture. The composer shows "Loading helper… → Writing prompt…".

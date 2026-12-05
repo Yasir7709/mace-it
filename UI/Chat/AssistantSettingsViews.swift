@@ -16,6 +16,18 @@ struct ChatModelPickers: View {
         return items
     }
 
+    private var helperItems: [ThemedMenuItem] {
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Automatic", subtitle: "Smallest uncensored model (fastest)",
+                                                      selected: chatModels.helperRepo == nil,
+                                                      action: { chatModels.helperRepo = nil })]
+        for m in chatModels.installed {
+            items.append(ThemedMenuItem(title: m.name, subtitle: AppPaths.formatBytes(m.sizeBytes) + (m.hasVision ? " · can see images" : ""),
+                                        selected: chatModels.helperRepo == m.repo,
+                                        action: { chatModels.clearUnsupported(m.repo); chatModels.helperRepo = m.repo }))
+        }
+        return items
+    }
+
     private var characterItems: [ThemedMenuItem] {
         chatModels.installed.map { (m: InstalledChatModel) -> ThemedMenuItem in
             ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
@@ -28,6 +40,11 @@ struct ChatModelPickers: View {
         CompactRow(title: "Assistant model", topic: nil) {
             ThemedMenu(items: assistantItems, title: "Assistant model") {
                 ThemedMenuLabel(text: chatModels.assistantModel?.name ?? "None")
+            }
+        }
+        CompactRow(title: "Prompt helper model", topic: nil) {
+            ThemedMenu(items: helperItems, title: "Prompt helper model") {
+                ThemedMenuLabel(text: chatModels.helperModel?.name ?? "None")
             }
         }
         CompactRow(title: "Character model", topic: nil) {
