@@ -120,11 +120,11 @@ private var composerBox: some View {
         PromptHelperSheet(item: item, onUse: { (r: HelperResult) in
             PromptHelperApply.use(positive: r.positive, negative: r.negative, sizeID: r.sizeID,
                                   app: app, settings: settingsStore, models: models)
-        }, onRetry: { (c: HelperStyle) in runHelper(c) }, onRestyle: { (c: HelperStyle, done:  (HelperResult?) -> Void) in
+        }, onRetry: { (c: HelperStyle) in runHelper(c) }, onRestyle: { (c: HelperStyle, done: @escaping (HelperResult?) -> Void) in
             chat.improvePrompt(text: item.result.original, photo: app.attachedImage, choice: c) { (r: Result<HelperResult, Error>) in
                 switch r {
-                case .success(let v): done(v)
-                case .failure(let e): app.showToast(e.localizedDescription); done(nil)
+                case .success(let v): DispatchQueue.main.async { done(v) }
+                case .failure(let e): app.showToast(e.localizedDescription); DispatchQueue.main.async { done(nil) }
                 }
             }
         })

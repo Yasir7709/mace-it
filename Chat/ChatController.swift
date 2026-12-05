@@ -52,7 +52,7 @@ final class ChatController: ObservableObject {
     fileprivate var preloadingHelper = false
     fileprivate var helperTask: Task<Void, Never>?
     /// Changes when an avatar is added to a character's last-4 list (the editor refreshes).
-     private(set) var avatarHistoryVersion: Int = 0
+    @Published private(set) var avatarHistoryVersion: Int = 0
 
     private var characters: CharacterStore { CharacterStore.shared }
     private var chatModels: ChatModelStore { ChatModelStore.shared }
