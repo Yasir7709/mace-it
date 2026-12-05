@@ -552,6 +552,31 @@ final class ModelStore: ObservableObject {
         importMessages = messages
     }
 
+    /// "Add from link": a downloaded file, imported like a picked file (same checks,
+    /// conversion with progress, and messages), plus what the link said: its name, trigger
+    /// words (Civitai) and base model (Pony / Illustrious / NoobAI style).
+    func importDownloaded(_ url: URL, name: String?, triggerWords: [String], baseModel: String) async {
+        while isImporting {
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        let oldModels: Set<UUID> = Set(models.map { $0.id })
+        let oldLoRAs: Set<UUID> = Set(loras.map { $0.id })
+        await importFiles([url])
+        let cleanName: String = (name ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        for i in models.indices where !oldModels.contains(models[i].id) {
+            if !cleanName.isEmpty { models[i].customName = String(cleanName.prefix(60)) }
+            if models[i].isSDXL && models[i].style == nil {
+                let style = SDXLStyle.guess(baseModel + " " + cleanName)
+                if style != .standard { models[i].style = style.rawValue }
+            }
+        }
+        for i in loras.indices where !oldLoRAs.contains(loras[i].id) {
+            if !triggerWords.isEmpty { loras[i].triggerWords = Array(triggerWords.prefix(8)) }
+            if !cleanName.isEmpty { loras[i].customName = String(cleanName.prefix(60)) }
+        }
+        save()
+    }
+
     /// Converts an MLX model that was imported before Phase 3 (a plain .safetensors copy
     /// inside the app) into the fast-loading format, then removes the app's copy.
     func convert(_ model: ImportedModel) async {

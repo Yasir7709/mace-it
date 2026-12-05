@@ -259,6 +259,7 @@ struct RootView: View {
         app.gallery = gallery
         ChatController.shared.connect(generator: generator, models: models, settings: settingsStore, gallery: gallery)
         UpscalerDownloader.shared.connect(models)
+        LinkImportStore.shared.connect(models)
         _ = EditingModels.shared
         // The last edit closed the app: the next edits use a smaller safe size.
         if UserDefaults.standard.bool(forKey: "edit.inProgress") {

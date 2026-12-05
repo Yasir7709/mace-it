@@ -7,6 +7,9 @@ struct DownloadItem: Codable, Hashable {
     var relativePath: String
     /// Expected size in bytes (0 = unknown until the server answers).
     var size: Int64
+    /// Login to add when the request is made ("hf" / "civitai"); the secret itself is
+    /// read from the Keychain then, never saved here.
+    var auth: String? = nil
 }
 
 /// A download of one or more files (a chat model, an upscaler…). Saved to disk, so it
@@ -199,7 +202,7 @@ final class DownloadManager: ObservableObject {
             try? FileManager.default.removeItem(at: resumeURL(id))
         } else {
             currentBytes[id] = 0
-            task = session.downloadTask(with: item.url)
+            task = session.downloadTask(with: LinkAuth.request(item.url, auth: item.auth))
         }
         tasks[id] = task
         taskOwner[task.taskIdentifier] = (id, index)
@@ -334,7 +337,14 @@ final class DownloadDelegate: NSObject, URLSessionDownloadDelegate, @unchecked S
         let owner = self.owner
         if let http = downloadTask.response as? HTTPURLResponse, !(200...299).contains(http.statusCode) {
             let code = http.statusCode
-            Task { @MainActor in owner?.finished(task: id, file: nil, error: "The server answered with error \(code).") }
+            let host: String? = downloadTask.originalRequest?.url?.host
+            let message: String
+            switch code {
+            case 401, 403: message = LinkAuth.deniedMessage(host: host)
+            case 404: message = "The file wasn't found on the server (it may have been removed or renamed)."
+            default: message = "The server answered with error \(code)."
+            }
+            Task { @MainActor in owner?.finished(task: id, file: nil, error: message) }
             return
         }
         // The temporary file is deleted when this returns, so move it now.

@@ -60,6 +60,7 @@ struct ModelsView: View {
 
     private var modelList: some View {
         List {
+            LinkImportSection()
             modelsSection
             lorasSection
             EditingSection()

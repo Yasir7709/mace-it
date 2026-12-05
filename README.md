@@ -914,3 +914,28 @@ character's seed, so chat pictures start from the same look.
 - Under 700 MB free before a layer: stops safely with a "Preparing paused" popup; tapping
   Prepare again resumes after the last finished layer. The screen stays awake while
   preparing.
+
+## Update: "Add from link" in Models (Hugging Face and Civitai)
+
+- Both Models tabs start with an **Add from link** card. Paste `owner/repo`, a
+  huggingface.co link (repo, `/tree/main/folder`, or a single `/blob/` or `/resolve/` file),
+  or a Civitai model link (`civitai.com/models/123?modelVersionId=456`). The old Chat
+  "Import from Hugging Face" card now goes through the same system.
+- Before anything downloads, the app reads the file list, `config.json` / `model_index.json`,
+  the Civitai metadata and the first bytes (header) of `.safetensors` files to detect:
+  - SDXL / Pony / Illustrious / NoobAI or SD 1.5 checkpoints
+  - LoRAs (with Civitai trigger words)
+  - ESRGAN upscalers
+  - compiled Core ML zips
+  - MLX chat models (including vision)
+  - Inpaint Pro (lllyasviel/fooocus_inpaint)
+- Unsupported things (GGUF, Flux, SD3, Z-Image, video, diffusers-only folders, fp8, pickles)
+  get an explanation instead of a download.
+- A confirm card shows the type, base model, real size and the size after conversion
+  (8-bit / 4-bit choice for SDXL). It also shows warnings for v-prediction models, low
+  storage and memory, and a file list with the best iPhone file preselected.
+- Downloads show size · MB/s · time left, with pause / resume. They survive an app restart
+  (tap Resume), and Cancel deletes the partial files. When the download finishes, the
+  model is converted automatically and appears in its section.
+- Settings › Advanced › **Models**: Hugging Face token and Civitai API key, stored in the
+  Keychain. They are added to requests only when the requests are made.

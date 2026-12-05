@@ -27,7 +27,7 @@ struct ChatModelsList: View {
     @EnvironmentObject private var store: ChatModelStore
     @ObservedObject private var downloads: DownloadManager = DownloadManager.shared
 
-    /// Downloads of other repos (from "Import from Hugging Face") that aren't finished.
+    /// Downloads of other repos (from "Add from link") that aren't finished.
     private var otherDownloads: [String] {
         let builtIn = Set(BuiltInChatModel.all.map { $0.repo })
         let fromJobs: [String] = downloads.progress.keys.compactMap { (k: String) -> String? in
@@ -39,6 +39,10 @@ struct ChatModelsList: View {
 
     var body: some View {
         List {
+            Section {
+                AddFromLinkCard()
+                    .modifier(CardListRow())
+            }
             Section {
                 ForEach(store.installed) { (m: InstalledChatModel) in
                     InstalledChatModelCard(model: m, selected: store.activeModel?.repo == m.repo)
@@ -69,8 +73,6 @@ struct ChatModelsList: View {
             }
             Section {
                 FilesImportCard()
-                    .modifier(CardListRow())
-                HuggingFaceImportCard()
                     .modifier(CardListRow())
             } header: {
                 Text("Import")
@@ -222,38 +224,6 @@ struct ChatDownloadStatus: View {
                 .foregroundStyle(Color.secondary)
                 .lineLimit(2)
         }
-    }
-}
-
-/// Paste an mlx-community repo name to download another chat model.
-struct HuggingFaceImportCard: View {
-    @EnvironmentObject private var store: ChatModelStore
-    @State private var repo: String = ""
-
-    private var valid: Bool { ChatModelStore.isValidRepo(repo.trimmingCharacters(in: .whitespaces)) }
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                TextField("mlx-community/Llama-3.2-3B-Instruct-4bit", text: $repo)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled(true)
-                    .font(.system(size: 14))
-                    .padding(.horizontal, 12)
-                    .frame(height: 36)
-                    .background(Capsule().fill(Color.white.opacity(0.08)))
-                SmallPillButton(title: "Download", systemImage: "arrow.down.circle", filled: valid) {
-                    store.download(repo.trimmingCharacters(in: .whitespaces))
-                    repo = ""
-                }
-                .disabled(!valid)
-            }
-            Text("Paste an MLX chat model name from huggingface.co (mlx-community, 4-bit, about 1–3B parameters fits best). Qwen, Llama, Mistral, Gemma and Phi types work; the chat template comes from the model's tokenizer config. Models over 5 GB may crash on iPhone.")
-                .font(.system(size: 11))
-                .foregroundStyle(Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .modifier(CardChrome(selected: false))
     }
 }
 

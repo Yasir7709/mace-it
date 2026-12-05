@@ -171,7 +171,7 @@ enum ChatModelImporter {
     static func missingMessage(_ missing: [String]) -> ChatImportError {
         let list = missing.prefix(12).map { "• \($0)" }.joined(separator: "\n")
         let more = missing.count > 12 ? "\n• …and \(missing.count - 12) more" : ""
-        return ChatImportError(message: "These files are missing:\n\(list)\(more)\n\nSelect all the model's files together, or use “Import from Hugging Face” instead.")
+        return ChatImportError(message: "These files are missing:\n\(list)\(more)\n\nSelect all the model's files together, or paste its Hugging Face name in “Add from link” instead.")
     }
 
     /// The folder (or a sub-folder, up to 3 levels) that holds config.json.
