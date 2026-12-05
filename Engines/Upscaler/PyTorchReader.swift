@@ -92,7 +92,7 @@ enum PyTorchReader {
         return dict
     }
 
-    private static func makeTensor(_ t: PTensor, data: Data, name: String) throws -> RawTensor {
+    static func makeTensor(_ t: PTensor, data: Data, name: String) throws -> RawTensor {
         let count = t.shape.reduce(1, *)
         // Only contiguous (row-major) tensors, which is how weights are always saved.
         var expected = 1
@@ -107,6 +107,7 @@ enum PyTorchReader {
         case .float32: elementSize = 4
         case .float16, .bfloat16: elementSize = 2
         case .float64: elementSize = 8
+        case .uint8: elementSize = 1
         }
         let start = t.offset * elementSize
         let end = start + count * elementSize
@@ -136,6 +137,10 @@ enum PyTorchReader {
                     let bits = UInt64(littleEndian: base.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self))
                     values[i] = Float(Double(bitPattern: bits))
                 }
+            case .uint8:
+                for i in 0..<count {
+                    values[i] = Float(base.load(fromByteOffset: i, as: UInt8.self))
+                }
             }
         }
         return RawTensor(shape: t.shape, values: values)
@@ -145,7 +150,7 @@ enum PyTorchReader {
 // MARK: - Minimal, safe pickle reader
 
 enum PStorageType {
-    case float32, float16, bfloat16, float64
+    case float32, float16, bfloat16, float64, uint8
 }
 
 /// Dictionary with reference semantics (pickle fills it after creating it).
@@ -241,7 +246,7 @@ struct SafeUnpickler {
         throw fail("missing mark")
     }
 
-    private static func int(_ v: Any) -> Int? {
+    static func int(_ v: Any) -> Int? {
         if let i = v as? Int { return i }
         if let b = v as? Bool { return b ? 1 : 0 }
         return nil
@@ -259,6 +264,7 @@ struct SafeUnpickler {
         case "HalfStorage": return .float16
         case "BFloat16Storage": return .bfloat16
         case "DoubleStorage": return .float64
+        case "ByteStorage": return .uint8
         default: return .float32
         }
     }
@@ -406,5 +412,58 @@ struct SafeUnpickler {
                 throw fail("unsupported instruction \(op)")
             }
         }
+    }
+}
+
+// MARK: - Lazy reading (big files: tensors are read one at a time, on demand)
+
+/// A PyTorch zip file whose pickle has been read, but whose tensors are only read when
+/// asked for (one at a time), so a 1.3 GB file never sits in memory whole.
+final class LazyTorchFile {
+    let archive: Archive
+    let prefix: String
+    /// The pickle's top-level object (usually a PDict).
+    let root: Any
+
+    init(url: URL) throws {
+        let archive: Archive
+        do {
+            archive = try Archive(url: url, accessMode: .read, pathEncoding: nil)
+        } catch {
+            throw PyTorchReaderError.message("This file isn't a PyTorch zip file.")
+        }
+        var pklEntry: Entry? = nil
+        for entry in archive where entry.path.hasSuffix("data.pkl") {
+            pklEntry = entry
+            break
+        }
+        guard let pkl = pklEntry else { throw PyTorchReaderError.message("This file has no PyTorch data inside.") }
+        var pickleData = Data()
+        _ = try archive.extract(pkl, skipCRC32: true) { (chunk: Data) in pickleData.append(chunk) }
+        var unpickler = SafeUnpickler(data: pickleData)
+        self.root = try unpickler.load()
+        self.archive = archive
+        self.prefix = String(pkl.path.dropLast("data.pkl".count))
+    }
+
+    /// The values of one tensor (Float; uint8 values come out as 0…255).
+    func tensor(_ t: PTensor, name: String) throws -> RawTensor {
+        guard let entry = archive[prefix + "data/" + t.storage.key] else {
+            throw PyTorchReaderError.message("Weight data for “\(name)” is missing.")
+        }
+        var data = Data()
+        _ = try archive.extract(entry, skipCRC32: true) { (chunk: Data) in data.append(chunk) }
+        return try PyTorchReader.makeTensor(t, data: data, name: name)
+    }
+
+    /// A number stored as a tensor (one value) or as a plain float / int.
+    func scalar(_ v: Any, name: String) throws -> Float? {
+        if let d = v as? Double { return Float(d) }
+        if let i = SafeUnpickler.int(v) { return Float(i) }
+        if let t = v as? PTensor {
+            let raw = try tensor(t, name: name)
+            return raw.values.first
+        }
+        return nil
     }
 }

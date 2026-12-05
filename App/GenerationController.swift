@@ -91,6 +91,10 @@ final class GenerationController: ObservableObject {
     private var activePromptNotes: String?
     /// Edit / Extend: "Original W×H → made at X×Y" (Info).
     private var activeEditNote: String?
+    /// Inpaint Pro folder for this Repaint / Extend job (nil = Standard).
+    private var activeInpaintPro: URL?
+    /// What the engine reported about the edit engine (Info).
+    private var activeEditReport: String?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
     private var activeStageNotes: String?
@@ -258,11 +262,11 @@ final class GenerationController: ObservableObject {
             s.width = locked.width
             s.height = locked.height
         }
-        // Extend: the new area is always generated from fresh noise (strength 100 %) with
-        // at least 25 steps (speed-LoRA samplers keep their few steps). The Strength slider
-        // only affects Repaint / painted areas.
+        // Extend: the new area starts from its edge-continued fill at strength 93 % (so
+        // colours and light carry on) with at least 25 steps (speed-LoRA samplers keep their
+        // few steps). The Strength slider only affects Repaint / painted areas.
         if isExtend && mode == .edit && mask != nil {
-            s.strength = 1.0
+            s.strength = ExtendTuning.strength
             if !s.sampler.isFastSampler { s.steps = max(25, s.steps) }
         }
         // SDXL (MLX): no hi-res fix (already high resolution) and SDXL-sized images.
@@ -347,6 +351,10 @@ final class GenerationController: ObservableObject {
         }
         // Painted area and hi-res fix are MLX features.
         let maskImage: CGImage? = (kind == .mlx && input != nil) ? (paddedMask ?? mask?.cgImage) : nil
+        // Repaint / Extend on an SDXL MLX model: Inpaint Pro when it's installed and chosen.
+        activeEditReport = nil
+        activeInpaintPro = (mode == .edit && maskImage != nil && kind == .mlx && isXL
+                            && EditingModels.shared.effective == .inpaintPro) ? EditingModels.folder : nil
         if mask != nil && input != nil && kind == .coreML {
             notice = "Painted areas need an MLX model, so the whole picture was edited."
         }
@@ -536,7 +544,8 @@ final class GenerationController: ObservableObject {
                 isExtend: isExtend && mask != nil,
                 fastDecode: kind == .mlx && s.fastDecode,
                 keepModelLoaded: s.keepModelInMemory,
-                modelName: modelName
+                modelName: modelName,
+                inpaintPro: activeInpaintPro
             )
 
             var finished: [CGImage] = []
@@ -581,6 +590,8 @@ final class GenerationController: ObservableObject {
                     blockedCount += 1
                 case .memory(let bytes):
                     peakMemory = bytes
+                case .editReport(let text):
+                    activeEditReport = text
                 case .imagePreview(let k, let image):
                     // Batch: each card gets its own image's preview.
                     if k < group.count, group[k] < jobs.count {
@@ -694,7 +705,9 @@ final class GenerationController: ObservableObject {
                 metadata.promptNotes = activePromptNotes
                 if let note = activeEditNote {
                     metadata.workingSize = note
-                    metadata.editEngine = "Standard"
+                    let usedPro: Bool = activeEditReport?.hasPrefix("Inpaint Pro") == true
+                    metadata.editEngine = usedPro ? "Inpaint Pro (experimental)" : "Standard"
+                    metadata.editReport = activeEditReport
                 }
                 metadata.stageTimes = stageText
                 metadata.finalPrompt = engineText

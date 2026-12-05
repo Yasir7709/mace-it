@@ -217,12 +217,18 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             }
             var pixelMask: [Float]? = nil
             var latentMask: MLXArray? = nil
+            var softMask: MLXArray? = nil
             if let mask = request.mask, request.inputImage != nil,
                let pm = MLXImage.maskValues(mask, width: width, height: height),
                let lm = MLXImage.maskValues(mask, width: lw, height: lh) {
                 pixelMask = pm
                 // Grow the latent mask a little so the edit has room at its edges.
                 latentMask = MLXArray(lm.map { $0 > 0.02 ? Float(1) : Float(0) }, [1, lh, lw, 1]).asType(.float16)
+                // Soft (feathered) version for differential-diffusion blending.
+                if let soft = MLXImage.softLatentMask(mask, pixelWidth: width, pixelHeight: height,
+                                                      latentWidth: lw, latentHeight: lh) {
+                    softMask = MLXArray(soft.map { max($0, 0) }, [1, lh, lw, 1]).asType(.float16)
+                }
             }
 
             // Inpainting models get [latents, mask, masked-image latents] as input.
@@ -269,7 +275,7 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                 batchContext = concatenated(Array(repeating: halves[0], count: count) + Array(repeating: halves[1], count: count), axis: 0)
                 if let x0 = initLatents { batchInit = concatenated(Array(repeating: x0, count: count), axis: 0) }
             }
-            let blend: MLXArray? = (isInpaintModel ? nil : latentMask)
+            let blend: MLXArray? = (isInpaintModel ? nil : (softMask ?? latentMask))
             guard let latents = samplePass(unet: unet, context: batchContext, extras: inpaintExtras,
                                            sampler: request.sampler, steps: request.steps, strength: strength,
                                            initLatents: batchInit, noise: noise1, seed: seed,
@@ -359,7 +365,8 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                                            width: width, height: height) {
                     generated = matched
                 }
-                if let merged = MLXImage.composite(generated: generated, original: original, mask: mask, feather: 6) {
+                if let merged = MLXImage.composite(generated: generated, original: original, mask: mask,
+                                                   feather: max(4, 0.012 * Double(min(width, height)))) {
                     result = merged
                 }
                 // Extend: redo only the band around the seam at low strength so it blends.
@@ -449,12 +456,16 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
             let schedule = self.schedule
             var hook: ((MLXArray, Int) -> MLXArray)? = nil
             if let m = mask, let x0 = initLatents {
+                let count = max(1, ts.count)
                 hook = { x, i in
+                    // Differential diffusion: a soft mask value v only changes once the
+                    // steps have passed 1 - v, so edges blend in gradually.
+                    let mi = MLXEngine.stepMask(m, step: i, of: count)
                     let prevT = i + 1 < ts.count ? ts[i + 1] : -1
-                    if prevT < 0 { return x * m + x0 * (Float(1) - m) }
+                    if prevT < 0 { return x * mi + x0 * (Float(1) - mi) }
                     let a = schedule.alphasCumprod[prevT]
                     let orig = x0 * Float(a.squareRoot()) + noise * Float((1 - a).squareRoot())
-                    return x * m + orig * (Float(1) - m)
+                    return x * mi + orig * (Float(1) - mi)
                 }
             }
             return SD15Sampler.runDDIM(x: x, timesteps: timesteps, schedule: schedule,
@@ -477,10 +488,13 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
         var hook: ((MLXArray, Int) -> MLXArray)? = nil
         if let m = mask, let x0 = initLatents {
             // Outside the painted area, put back the original noised to the next level.
+            // Differential diffusion: soft mask values join in as the steps go on.
+            let count = max(1, sig.count - 1)
             hook = { x, i in
+                let mi = MLXEngine.stepMask(m, step: i, of: count)
                 let next = sig[i + 1]
                 let orig = next > 0 ? x0 + noise * Float(next) : x0
-                return x * m + orig * (Float(1) - m)
+                return x * mi + orig * (Float(1) - mi)
             }
         }
         let schedule = self.schedule
@@ -492,6 +506,13 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                                     return x - e * Float(sigma)
                                 },
                                 onStep: onStep, afterStep: hook)
+    }
+
+    /// The part of a soft mask that changes at this step: values above a threshold that
+    /// goes from ~1 (first step) down to 0 (last step). A hard 0/1 mask is unchanged.
+    static func stepMask(_ m: MLXArray, step: Int, of count: Int) -> MLXArray {
+        let threshold = Float(max(0.0, 1.0 - Double(step + 1) / Double(count)))
+        return greater(m, MLXArray(threshold)).asType(m.dtype)
     }
 
     func encodePixels(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE, tiled: Bool) -> MLXArray {

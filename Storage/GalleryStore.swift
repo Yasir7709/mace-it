@@ -69,6 +69,8 @@ struct ImageMetadata: Codable, Hashable {
     /// Edit / Repaint / Extend: the engine used ("Standard") and "Original W×H → made at X×Y".
     var editEngine: String? = nil
     var workingSize: String? = nil
+    /// Inpaint Pro: layers patched / unmatched, time, or why it fell back to Standard.
+    var editReport: String? = nil
 
     struct LoRAUse: Codable, Hashable {
         var name: String

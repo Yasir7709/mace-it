@@ -119,6 +119,13 @@ struct ExtendEditor: View {
                                         selection: $place)
                     }
 
+                    HStack(spacing: 8) {
+                        Text("Engine")
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                        EditEngineChip()
+                        Spacer(minLength: 0)
+                    }
                     let g = generationSize
                     Text("Original \(Int(originalPixels.width))×\(Int(originalPixels.height)) → made at \(g.0)×\(g.1). Leave the prompt empty for an automatic one, or describe the full scene.")
                         .font(Theme.caption)
@@ -223,10 +230,13 @@ enum ExtendCanvas {
         let originRect = CGRect(x: w * extra.2 * down, y: h * extra.0 * down, width: w * down, height: h * down)
         let full = CGRect(x: 0, y: 0, width: cw, height: ch)
 
-        // Background: the photo stretched over the whole canvas and heavily blurred.
+        // Background: the nearest edge pixels of the photo continued outwards (clamped),
+        // then blurred, so colours and lighting carry on naturally into the new area.
+        // (Core Image's origin is bottom-left, so the photo's y is flipped.)
         let ci = CIImage(cgImage: cg)
-        let stretched = ci.transformed(by: CGAffineTransform(scaleX: cw / w, y: ch / h))
-        let blurred = stretched.clampedToExtent().applyingGaussianBlur(sigma: Double(max(cw, ch)) / 25).cropped(to: full)
+        let placed = ci.transformed(by: CGAffineTransform(scaleX: down, y: down))
+            .transformed(by: CGAffineTransform(translationX: originRect.minX, y: ch - originRect.maxY))
+        let blurred = placed.clampedToExtent().applyingGaussianBlur(sigma: Double(max(cw, ch)) / 40).cropped(to: full)
         let context = CIContext(options: nil)
         guard let bg = context.createCGImage(blurred, from: full) else { return nil }
 
@@ -244,7 +254,7 @@ enum ExtendCanvas {
                 let y = CGFloat(Int.random(in: 0..<Int(ch), using: &rng))
                 if originRect.contains(CGPoint(x: x, y: y)) { continue }
                 let v = CGFloat.random(in: 0...1, using: &rng)
-                g.setFillColor(UIColor(white: v, alpha: 0.10).cgColor)
+                g.setFillColor(UIColor(white: v, alpha: 0.16).cgColor)
                 g.fill(CGRect(x: x, y: y, width: 3, height: 3))
             }
             image.draw(in: originRect)

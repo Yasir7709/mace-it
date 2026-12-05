@@ -785,3 +785,26 @@ character's seed, so chat pictures start from the same look.
   size for the shape) instead of an error; chat pictures just use a valid size.
 - Not done yet: the built-in editing models (Inpaint Pro / Fooocus patch and CosXL Edit).
   See the release notes for why.
+
+### Better Repaint / Extend + Inpaint Pro (EXPERIMENTAL)
+
+**Standard (all MLX models):**
+- Soft, differential-diffusion masks: the painted area is feathered (about 4.5 % of the shorter
+  side) and each part joins in only after the steps pass its "softness", so edges blend.
+- Extend fills the new area by continuing the nearest edge pixels outwards (blurred + noise)
+  and keeps a little of that fill (strength 93 %), so colours and light carry on.
+- After decoding, the untouched original is pasted back pixel-perfect with a feathered seam.
+
+**Inpaint Pro (Fooocus inpaint v2.6) — experimental, SDXL MLX models:**
+- Models › Image models › **Editing**: "Inpaint Pro (Fooocus)" · ~1.3 GB from Hugging Face
+  lllyasviel/fooocus_inpaint (head + patch). Download with progress, swipe to delete.
+- For Repaint and Extend only, the patch's packed weight changes are added to your selected
+  SDXL model's UNet (layer by layer, quantized layers are de- and re-quantized), and the
+  inpaint head's output is added after the UNet's first layer, as in Fooocus. Normal images
+  always use a clean, unpatched UNet.
+- Self-check: every patch layer must map to our UNet with the right shape; otherwise you see
+  "Inpaint Pro isn't compatible yet (N layers unmatched)" and Standard is used — never a crash.
+- An engine chip "Inpaint Pro | Standard" sits in the Edit chips and the Extend sheet (with a
+  download icon and inline progress when not installed). Your choice is remembered.
+- Info › Sent to the model shows the engine, layers patched / unmatched, the patch time, the
+  working size and the time per stage.

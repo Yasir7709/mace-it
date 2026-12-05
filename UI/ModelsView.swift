@@ -62,6 +62,7 @@ struct ModelsView: View {
         List {
             modelsSection
             lorasSection
+            EditingSection()
             UpscalersSection()
         }
         .listStyle(.insetGrouped)

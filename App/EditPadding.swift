@@ -34,3 +34,9 @@ enum EditPadding {
         return (outImage, outMask)
     }
 }
+
+/// Extend settings shared by the app and the engines.
+enum ExtendTuning {
+    /// The new area keeps a little of its edge-continued fill (colours, light).
+    static let strength: Double = 0.93
+}

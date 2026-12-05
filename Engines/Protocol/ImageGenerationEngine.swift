@@ -108,6 +108,8 @@ struct GenerationRequest {
     var keepModelLoaded: Bool = true
     /// Shown in crash notes / "Finish last image".
     var modelName: String = ""
+    /// Inpaint Pro (experimental): folder with the Fooocus head + patch, for Repaint / Extend.
+    var inpaintPro: URL? = nil
 }
 
 /// Progress events streamed by an engine while it works.
@@ -121,6 +123,8 @@ enum GenerationEvent {
     case loraReport(name: String, applied: Int, total: Int)
     /// Live preview of ONE image of a batch (index 0…n-1).
     case imagePreview(index: Int, image: CGImage)
+    /// Edit engine used and how it went (Inpaint Pro / Standard), for Info.
+    case editReport(String)
     /// The model's own safety checker hid an image (Safe mode).
     case blocked
     /// Peak memory MLX used for this image (bytes).

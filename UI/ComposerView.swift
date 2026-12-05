@@ -315,6 +315,9 @@ struct QuickChips: View {
                     LoRAChipView()
                     ImagesChipView()
                     AspectChipView()
+                    if app.mode == .edit && models.selectedModel?.isSDXL == true {
+                        EditEngineChip()
+                    }
                 }
                 .padding(.horizontal, 2)
                 .padding(.vertical, 6) // room for the soft shadow

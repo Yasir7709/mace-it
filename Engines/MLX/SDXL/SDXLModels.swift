@@ -234,6 +234,8 @@ final class SDXLUNet: Module {
 
     let inChannels: Int
     let bits: Int
+    /// Inpaint Pro: the inpaint head's output, added right after conv_in (Fooocus).
+    let inpaint = InpaintFeatureHolder()
 
     init(inChannels: Int, bits: Int) {
         self.inChannels = inChannels
@@ -296,6 +298,7 @@ final class SDXLUNet: Module {
         let temb = timeEmbedding(SD15UNet.timestepFeatures(t, batch: batch).asType(x.dtype)) + added.asType(x.dtype)
 
         var h = convIn(x)
+        if let f = inpaint.feature { h = h + f.asType(h.dtype) }
         var skips: [MLXArray] = [h]
         for block in downBlocks {
             for (i, resnet) in block.resnets.enumerated() {

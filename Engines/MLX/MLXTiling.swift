@@ -135,6 +135,19 @@ extension MLXImage {
         return out
     }
 
+    /// Differential-diffusion mask: the painted area feathered (blur radius ≈ 4.5 % of the
+    /// shorter side, measured at the working size), then read at the latent size. Values
+    /// 0…1: 1 = change from the first step, smaller = only in the later steps.
+    static func softLatentMask(_ mask: CGImage, pixelWidth: Int, pixelHeight: Int,
+                               latentWidth: Int, latentHeight: Int) -> [Float]? {
+        guard let g = fitted(mask, width: pixelWidth, height: pixelHeight, gray: true) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: pixelWidth, height: pixelHeight)
+        let sigma = 0.045 * Double(min(pixelWidth, pixelHeight)) / 2
+        let blurred = CIImage(cgImage: g).clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: rect)
+        guard let cg = CIContext(options: nil).createCGImage(blurred, from: rect) else { return nil }
+        return maskValues(cg, width: latentWidth, height: latentHeight)
+    }
+
     /// Image floats [-1,1] [H,W,3] → CGImage.
     static func toCGImage(pixels: [Float], width: Int, height: Int) -> CGImage? {
         guard pixels.count == width * height * 3 else { return nil }

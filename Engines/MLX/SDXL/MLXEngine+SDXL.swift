@@ -37,7 +37,11 @@ struct XLDenoiser: DenoiserUNet {
 /// What the MLX engine keeps for a loaded SDXL model.
 final class SDXLState {
     /// nil while it's been freed to make room (reloaded for the next image).
-    var unet: SDXLUNet?
+    var unet: SDXLUNet? {
+        didSet { unetPatched = false }
+    }
+    /// The UNet in memory has the Inpaint Pro patch added (never used for normal images).
+    var unetPatched = false
     let folder: URL
     let bits: Int
     let inChannels: Int
@@ -456,7 +460,9 @@ extension MLXEngine {
             var initLatents: MLXArray? = nil
             var pixelMask: [Float]? = nil
             var latentMask: MLXArray? = nil
+            var softMask: MLXArray? = nil
             var inpaintExtras: MLXArray? = nil
+            var inpaintFeature: MLXArray? = nil
             if let input = request.inputImage {
                 guard let pixels = MLXImage.toFloats(input, width: width, height: height) else {
                     continuation.yield(.failed("Couldn't prepare the photo for editing."))
@@ -469,6 +475,11 @@ extension MLXEngine {
                    let lm = MLXImage.maskValues(mask, width: lw, height: lh) {
                     pixelMask = pm
                     latentMask = MLXArray(lm.map { $0 > 0.02 ? Float(1) : Float(0) }, [1, lh, lw, 1]).asType(.float16)
+                    // Soft (feathered) version for differential-diffusion blending.
+                    if let soft = MLXImage.softLatentMask(mask, pixelWidth: width, pixelHeight: height,
+                                                          latentWidth: lw, latentHeight: lh) {
+                        softMask = MLXArray(soft.map { max($0, 0) }, [1, lh, lw, 1]).asType(.float16)
+                    }
                 }
                 try autoreleasepool {
                     let v = try MLXEngine.loadXLVAE(state)
@@ -483,6 +494,24 @@ extension MLXEngine {
                         inpaintExtras = concatenated([maskL, xlEncode(masked, width: width, height: height, vae: v)], axis: -1)
                         eval(inpaintExtras!)
                     }
+                    // Inpaint Pro (experimental): latents of the picture with the painted area
+                    // blanked, for the inpaint head.
+                    if !isInpaintModel, request.inpaintPro != nil, let maskL = latentMask {
+                        var masked = [Float](repeating: 0, count: width * height * 3)
+                        for i in 0..<(width * height) {
+                            let keepPixel: Float = (pixelMask.map { $0[i] < 0.5 } ?? false) ? 1 : 0
+                            for k in 0..<3 { masked[i * 3 + k] = pixels[i * 3 + k] * keepPixel }
+                        }
+                        let maskedLatents = xlEncode(masked, width: width, height: height, vae: v)
+                        if let folder = request.inpaintPro {
+                            do {
+                                let head = try InpaintPro.loadHead(folder: folder)
+                                inpaintFeature = InpaintPro.feature(head: head, mask: maskL, maskedLatents: maskedLatents)
+                            } catch {
+                                continuation.yield(.editReport("Standard (Inpaint Pro head couldn't be read: \(error.localizedDescription))"))
+                            }
+                        }
+                    }
                 }
                 Memory.clearCache()
             }
@@ -490,9 +519,9 @@ extension MLXEngine {
             // 4) Steps (first pass + light seam pass for Extend), shown as one counter.
             //    Extend: the new area is always made from fresh noise (strength 100 %).
             let editing = request.inputImage != nil
-            let strength = request.isExtend ? 1.0 : (editing ? min(1.0, max(0.05, request.strength)) : 1.0)
+            let strength = request.isExtend ? ExtendTuning.strength : (editing ? min(1.0, max(0.05, request.strength)) : 1.0)
             let run1 = editing ? GenerationSettings.stepsRun(steps: request.steps, strength: strength) : request.steps
-            let doSeam = request.isExtend && latentMask != nil && !isInpaintModel
+            let doSeam = request.isExtend && latentMask != nil && !isInpaintModel && inpaintFeature == nil
             let seamStrength = 0.3
             let run3 = doSeam ? GenerationSettings.stepsRun(steps: request.steps, strength: seamStrength) : 0
             let totalSteps = run1 + run3
@@ -502,8 +531,11 @@ extension MLXEngine {
             guard let latents = try sampleXL(state, request: request, context: context, pooled: pooled,
                                              width: width, height: height, extras: inpaintExtras,
                                              strength: strength, initLatents: initLatents, noise: noise, seed: seed,
-                                             mask: isInpaintModel ? nil : latentMask,
-                                             stepOffset: 0, totalSteps: totalSteps, continuation: continuation)
+                                             mask: isInpaintModel ? nil : (softMask ?? latentMask),
+                                             stepOffset: 0, totalSteps: totalSteps, continuation: continuation,
+                                             inpaintPro: inpaintFeature.flatMap { (f: MLXArray) -> (URL, MLXArray)? in
+                                                 request.inpaintPro.map { ($0, f) }
+                                             })
             else { PendingDecode.clear(); return }
             eval(latents)
             PendingDecode.note("after sampling: \(free()) free")
@@ -542,7 +574,8 @@ extension MLXEngine {
                    let matched = MLXImage.matchSeamColours(generated, original: orig, mask: pm, width: width, height: height) {
                     generated = matched
                 }
-                if let merged = MLXImage.composite(generated: generated, original: original, mask: mask, feather: 6) {
+                if let merged = MLXImage.composite(generated: generated, original: original, mask: mask,
+                                                   feather: max(4, 0.012 * Double(min(width, height)))) {
                     image = merged
                 }
                 // Extend: redo only the band along the seam at low strength.
@@ -593,19 +626,63 @@ extension MLXEngine {
         }
     }
 
+    /// Inpaint Pro (experimental): adds the Fooocus patch to the UNet and checks every
+    /// layer. If anything doesn't fit, a clean UNet is loaded and Standard is used instead.
+    func patchInpaintPro(_ state: SDXLState, unet: SDXLUNet, folder: URL,
+                         continuation: AsyncStream<GenerationEvent>.Continuation) throws -> SDXLUNet {
+        continuation.yield(.notice("Inpaint Pro: patching the model (experimental)…"))
+        do {
+            let report = try InpaintPro.apply(folder: folder, to: unet, isCancelled: { self.isCancelled() })
+            if report.ok {
+                state.unetPatched = true
+                continuation.yield(.editReport("Inpaint Pro · " + report.summary))
+                return unet
+            }
+            let bad = report.unmatched.count + report.mismatched.count
+            continuation.yield(.notice("Inpaint Pro isn't compatible yet (\(bad) layers unmatched). Standard was used."))
+            continuation.yield(.editReport("Standard (Inpaint Pro fell back) · " + report.summary + (report.details.isEmpty ? "" : "\n" + report.details)))
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            continuation.yield(.notice("Inpaint Pro couldn't be applied: \(error.localizedDescription). Standard was used."))
+            continuation.yield(.editReport("Standard (Inpaint Pro failed: \(error.localizedDescription))"))
+        }
+        // Partly patched: throw it away and load a clean one.
+        state.unet = nil
+        state.unetLoRAKey = ""
+        Memory.clearCache()
+        let clean = try MLXEngine.loadXLUNet(state)
+        state.unet = clean
+        return clean
+    }
+
     /// One SDXL sampling pass. The UNet and its wrapper only live inside this function,
     /// so once it returns, setting `state.unet = nil` really frees the UNet's memory.
     func sampleXL(_ state: SDXLState, request: GenerationRequest, context: MLXArray, pooled: MLXArray,
                   width: Int, height: Int, extras: MLXArray?, strength: Double, initLatents: MLXArray?,
                   noise: MLXArray, seed: UInt64, mask: MLXArray?, stepOffset: Int, totalSteps: Int,
                   continuation: AsyncStream<GenerationEvent>.Continuation,
-                  showPreviews: Bool = true) throws -> MLXArray? {
-        let unet: SDXLUNet
+                  showPreviews: Bool = true,
+                  inpaintPro: (URL, MLXArray)? = nil) throws -> MLXArray? {
+        // A patched UNet is never used for a normal image: reload it clean.
+        if state.unetPatched && inpaintPro == nil {
+            state.unet = nil
+            state.unetLoRAKey = ""
+            Memory.clearCache()
+        }
+        var unet: SDXLUNet
         if let u = state.unet {
             unet = u
         } else {
             unet = try MLXEngine.loadXLUNet(state)
             state.unet = unet
+        }
+        unet.inpaint.feature = nil
+        if let (folder, feature) = inpaintPro {
+            if !state.unetPatched {
+                unet = try patchInpaintPro(state, unet: unet, folder: folder, continuation: continuation)
+            }
+            if state.unetPatched { unet.inpaint.feature = feature }
         }
         attachXLUNetLoRAs(state, unet: unet, loras: request.loras, continuation: continuation)
         try MLXEngine.checkMemory(MLXEngine.xlSamplingMemory(width: width, height: height),

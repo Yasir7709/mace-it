@@ -580,7 +580,7 @@ struct MetadataSheet: View {
         if m.finalPrompt != nil || m.finalNegativePrompt != nil {
             FinalPromptSection(positive: m.finalPrompt ?? "", negative: m.finalNegativePrompt ?? "",
                                notes: m.promptNotes, times: m.stageTimes,
-                               edit: m.workingSize.map { (w: String) -> String in "\(m.editEngine ?? "Standard") · \(w)" })
+                               edit: m.workingSize.map { (w: String) -> String in "\(m.editEngine ?? "Standard") · \(w)" + (m.editReport.map { "\n" + $0 } ?? "") })
         }
     }
 
