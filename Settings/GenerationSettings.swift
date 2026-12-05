@@ -242,9 +242,65 @@ enum PreviewFrequency {
 enum EditSizing {
     /// Core ML: the model's fixed size. MLX / Preview: `working(for:sdxl:lowMemory:)`.
     static func size(forPhoto photo: CGSize, model: ImportedModel?, lowMemory: Bool) -> (Int, Int) {
-        if let locked = model?.lockedSize { return (locked.width, locked.height) }
+        plan(forPhoto: photo, model: model, lowMemory: lowMemory, extraBytes: 0).work
+    }
+
+    /// What an edit really does: the size it's made at, and the size it's upscaled to
+    /// afterwards when the canvas was bigger than the safe cap (or memory was short).
+    struct Plan {
+        var work: (Int, Int)
+        var target: (Int, Int)?
+        var reason: String?
+    }
+
+    /// The most an edit is made at: SDXL ≈ 1.05 MP (e.g. 832×1216), SD 1.5 ≈ 0.6 MP.
+    static let capXL: Double = 1_050_000
+    static let capSD: Double = 600_000
+
+    /// After an edit closed the app, the next ones use a smaller size (until one succeeds).
+    static var safeSize: Bool {
+        get { UserDefaults.standard.bool(forKey: "edit.safeSize") }
+        set { UserDefaults.standard.set(newValue, forKey: "edit.safeSize") }
+    }
+
+    /// The full working size (`working`), capped at ~1.05 MP for SDXL (smaller after a crash
+    /// or when free memory is short; `extraBytes` = LoRA files etc.). Keeps the shape;
+    /// multiples of 64; SDXL never below 512 on a side.
+    static func plan(forPhoto photo: CGSize, model: ImportedModel?, lowMemory: Bool, extraBytes: Double) -> Plan {
+        if let locked = model?.lockedSize { return Plan(work: (locked.width, locked.height), target: nil, reason: nil) }
         let xl = model?.isSDXL == true && model?.engine == .mlx
-        return working(for: photo, sdxl: xl, lowMemory: lowMemory)
+        let full = working(for: photo, sdxl: xl, lowMemory: lowMemory)
+        var cap: Double = xl ? capXL : capSD
+        var reason: String? = nil
+        if safeSize {
+            cap *= 0.75
+            reason = "smaller because the last edit closed the app"
+        }
+        let available = Double(os_proc_available_memory())
+        if available > 0 {
+            let base: Double = xl ? 3.4e9 : 1.6e9
+            let perPixel: Double = xl ? 1.4e9 / 1e6 : 1.0e9 / 1e6
+            let room = (available - 0.5e9 - base - extraBytes) / perPixel
+            if room < cap {
+                cap = max(450_000, room)
+                reason = "smaller to fit the free memory"
+            }
+        }
+        let area = Double(full.0 * full.1)
+        guard area > cap else { return Plan(work: full, target: nil, reason: nil) }
+        let k = (cap / area).squareRoot()
+        let minSide = xl ? 512 : 256
+        let w = max(minSide, Int(Double(full.0) * k) / 64 * 64)
+        let h = max(minSide, Int(Double(full.1) * k) / 64 * 64)
+        return Plan(work: (w, h), target: full, reason: reason)
+    }
+
+    /// "Original 768×2016 → made at 704×1408 → upscaled to 768×1536"
+    static func label(original: CGSize, plan: Plan) -> String {
+        var text = label(original: original, working: plan.work)
+        if let t = plan.target { text += " → upscaled to \(t.0)×\(t.1)" }
+        if let r = plan.reason { text += " (\(r))" }
+        return text
     }
 
     /// The whole canvas scaled to the model's best area, keeping its shape:

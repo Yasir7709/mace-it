@@ -94,7 +94,8 @@ enum InpaintPro {
     /// Adds the patch to the UNet, one layer at a time (old arrays are replaced at once, so
     /// memory never holds two UNets). Never throws for a layer that doesn't fit: it's
     /// counted and the caller falls back to Standard.
-    static func apply(folder: URL, to unet: SDXLUNet, isCancelled: () -> Bool) throws -> InpaintProReport {
+    static func apply(folder: URL, to unet: SDXLUNet, isCancelled: () -> Bool,
+                      progress: (Double) -> Void = { (_: Double) in }) throws -> InpaintProReport {
         let started = Date()
         let file = try TorchFiles.open(folder.appendingPathComponent(patchFile))
         guard let dict = file.root as? PDict else {
@@ -107,8 +108,10 @@ enum InpaintPro {
         for (path, a) in unet.parameters().flattened() { params[path] = a }
 
         var report = InpaintProReport()
+        let count = max(1, dict.keys.count)
         for (index, keyAny) in dict.keys.enumerated() {
             if isCancelled() { throw CancellationError() }
+            if index % max(1, count / 20) == 0 { progress(Double(index) / Double(count)) }
             guard let key = keyAny as? String else { continue }
             report.total += 1
             guard let ours = ourName(key) else { report.unmatched.append(key); continue }
@@ -213,5 +216,53 @@ extension MLXEngine {
             }
         }
         return String(hasher.finalize())
+    }
+}
+
+extension MLXEngine {
+    /// "5.8 GB free" for breadcrumbs.
+    static func freeText() -> String { PendingDecode.free() }
+}
+
+extension InpaintPro {
+    /// Patched UNets, one per SDXL model and bit width (Models/Editing/patched).
+    static var patchedFolder: URL {
+        let url = AppPaths.modelsFolder.appendingPathComponent("Editing/patched", isDirectory: true)
+        AppPaths.ensureDirectory(url)
+        return url
+    }
+
+    static func readyURL(for state: SDXLState) -> URL {
+        patchedFolder.appendingPathComponent("\(state.folder.lastPathComponent)-\(state.bits)bit.safetensors")
+    }
+
+    /// The patched UNet saved earlier for this model (nil = not built yet).
+    static func readyFile(for state: SDXLState) -> URL? {
+        let url = readyURL(for: state)
+        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+    }
+
+    /// Saves the patched UNet (once), when there's room on the iPhone.
+    static func saveReady(_ unet: SDXLUNet, for state: SDXLState) -> Bool {
+        let url = readyURL(for: state)
+        let values = try? AppPaths.modelsFolder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        let free: Int64 = values?.volumeAvailableCapacityForImportantUsage ?? 0
+        let need: Int64 = MLXEngine.filesSizeBytes(SDXLConverter.files(.unet, in: state.folder)) + 500_000_000
+        guard free > need else { return false }
+        var arrays: [String: MLXArray] = [:]
+        for (k, v) in unet.parameters().flattened() { arrays[k] = v }
+        do {
+            try save(arrays: arrays, url: url)
+            return true
+        } catch {
+            try? FileManager.default.removeItem(at: url)
+            return false
+        }
+    }
+}
+
+extension MLXEngine {
+    static func filesSizeBytes(_ urls: [URL]) -> Int64 {
+        urls.reduce(Int64(0)) { (sum: Int64, u: URL) -> Int64 in sum + AppPaths.sizeOfItem(at: u) }
     }
 }

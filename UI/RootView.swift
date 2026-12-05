@@ -260,6 +260,11 @@ struct RootView: View {
         ChatController.shared.connect(generator: generator, models: models, settings: settingsStore, gallery: gallery)
         UpscalerDownloader.shared.connect(models)
         _ = EditingModels.shared
+        // The last edit closed the app: the next edits use a smaller safe size.
+        if UserDefaults.standard.bool(forKey: "edit.inProgress") {
+            UserDefaults.standard.set(false, forKey: "edit.inProgress")
+            EditSizing.safeSize = true
+        }
         _ = ChatModelStore.shared
         settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
         settingsStore.ensureSamplerSupported(by: models.activeEngine)

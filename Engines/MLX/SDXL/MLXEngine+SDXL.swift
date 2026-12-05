@@ -436,6 +436,7 @@ extension MLXEngine {
             // 1) LoRA files (attached to the text encoders and UNet when they're loaded).
             var mark = Date()
             readXLLoRAs(state, loras: request.loras, continuation: continuation)
+            PendingDecode.note("LoRA files read: \(free())")
             if !request.loras.isEmpty { continuation.yield(.timing(name: "LoRA files", seconds: Date().timeIntervalSince(mark))) }
 
             // 2) Text encoders → encode → free (reused when the prompt, negative, CLIP skip
@@ -456,6 +457,7 @@ extension MLXEngine {
                     state.unet = nil
                     Memory.clearCache()
                 }
+                PendingDecode.note("text encode start: \(free())")
                 let tokenizer = try loadTokenizer()
                 var cond = PromptChunks.make(request.prompt, tokenizer: tokenizer)
                 var uncond = PromptChunks.make(request.negativePrompt, tokenizer: tokenizer)
@@ -464,6 +466,7 @@ extension MLXEngine {
                 uncond.pad(to: chunkCount)
                 (context, pooled) = try encodeTextXL(state, uncond: uncond, cond: cond, clipSkip: request.clipSkip,
                                                      loras: request.loras, continuation: continuation)
+                PendingDecode.note("text encoded, encoders freed: \(free())")
                 state.textCacheKey = textKey
                 state.textCache = (context, pooled)
                 continuation.yield(.timing(name: "Text encoding", seconds: Date().timeIntervalSince(mark)))
@@ -491,6 +494,7 @@ extension MLXEngine {
                     return
                 }
                 originalPixels = pixels
+                PendingDecode.note("picture loaded \(width)×\(height): \(free())")
                 if let mask = request.mask,
                    let pm = MLXImage.maskValues(mask, width: width, height: height),
                    let lm = MLXImage.maskValues(mask, width: lw, height: lh) {
@@ -502,12 +506,14 @@ extension MLXEngine {
                         softMask = MLXArray(soft.map { max($0, 0) }, [1, lh, lw, 1]).asType(.float16)
                     }
                 }
+                PendingDecode.note("mask feathered: \(free())")
                 let imageKey = MLXEngine.imageKey(input, width: width, height: height)
                 let reuse: Bool = imageKey == state.imageCacheKey && state.imageCache != nil
                     && !isInpaintModel && request.inpaintPro == nil
                 if reuse { initLatents = state.imageCache }
                 continuation.yield(.timing(name: "Picture + mask prep", seconds: Date().timeIntervalSince(mark)))
                 mark = Date()
+                PendingDecode.note(reuse ? "VAE encode reused" : "VAE encode start (tiled): \(free())")
                 if !reuse { try autoreleasepool {
                     let v = try MLXEngine.loadXLVAE(state)
                     initLatents = xlEncode(pixels, width: width, height: height, vae: v)
@@ -542,6 +548,7 @@ extension MLXEngine {
                         }
                     }
                 } }
+                PendingDecode.note("VAE encode done, VAE freed: \(free())")
                 continuation.yield(.timing(name: reuse ? "Picture encoding (reused)" : (request.inpaintPro != nil ? "Picture encoding + Inpaint Pro head" : "Picture encoding"),
                                            seconds: Date().timeIntervalSince(mark)))
                 Memory.clearCache()
@@ -668,10 +675,18 @@ extension MLXEngine {
         let patchStart = Date()
         defer { continuation.yield(.timing(name: "Inpaint Pro patch", seconds: Date().timeIntervalSince(patchStart))) }
         do {
-            let report = try InpaintPro.apply(folder: folder, to: unet, isCancelled: { self.isCancelled() })
+            let name = state.folder.lastPathComponent
+            PendingDecode.note("Inpaint Pro patch start: \(MLXEngine.freeText())")
+            let report = try InpaintPro.apply(folder: folder, to: unet, isCancelled: { self.isCancelled() },
+                                              progress: { (p: Double) in
+                continuation.yield(.status("Preparing Inpaint Pro for \(name)… \(Int(p * 100))%"))
+            })
+            PendingDecode.note("Inpaint Pro patch done: \(MLXEngine.freeText())")
             if report.ok {
                 state.unetPatched = true
-                continuation.yield(.editReport("Inpaint Pro · head OK · " + report.summary))
+                // Saved once, so next time it loads like a normal model.
+                let saved: Bool = InpaintPro.saveReady(unet, for: state)
+                continuation.yield(.editReport("Inpaint Pro · head OK · " + report.summary + (saved ? " · saved for next time" : "")))
                 return unet
             }
             let bad = report.unmatched.count + report.mismatched.count
@@ -706,12 +721,35 @@ extension MLXEngine {
             state.unetLoRAKey = ""
             Memory.clearCache()
         }
+        // Inpaint Pro: the ready patched UNet from disk (built once per model) is loaded
+        // like a normal model, instead of patching again.
+        if inpaintPro != nil && !state.unetPatched, let ready = InpaintPro.readyFile(for: state) {
+            state.unet = nil
+            state.unetLoRAKey = ""
+            Memory.clearCache()
+            let loadStart = Date()
+            PendingDecode.note("Inpaint Pro UNet load start: \(MLXEngine.freeText())")
+            let u = SDXLUNet(inChannels: state.inChannels, bits: state.bits)
+            do {
+                try MLXEngine.loadInto(u, files: [ready], what: "Inpaint Pro UNet", floatType: .float16)
+                state.unet = u
+                state.unetPatched = true
+                continuation.yield(.editReport("Inpaint Pro · head OK · ready model from disk"))
+            } catch {
+                try? FileManager.default.removeItem(at: ready)      // broken: build it again
+                continuation.yield(.notice("The saved Inpaint Pro model couldn't be read; it will be prepared again."))
+            }
+            PendingDecode.note("Inpaint Pro UNet loaded: \(MLXEngine.freeText())")
+            continuation.yield(.timing(name: "Inpaint Pro UNet load", seconds: Date().timeIntervalSince(loadStart)))
+        }
         var unet: SDXLUNet
         if let u = state.unet {
             unet = u
         } else {
             let loadStart = Date()
+            PendingDecode.note("UNet load start: \(MLXEngine.freeText())")
             unet = try MLXEngine.loadXLUNet(state)
+            PendingDecode.note("UNet loaded: \(MLXEngine.freeText())")
             state.unet = unet
             continuation.yield(.timing(name: "UNet load", seconds: Date().timeIntervalSince(loadStart)))
         }
@@ -723,6 +761,7 @@ extension MLXEngine {
             if state.unetPatched { unet.inpaint.feature = feature }
         }
         attachXLUNetLoRAs(state, unet: unet, loras: request.loras, continuation: continuation)
+        PendingDecode.note("LoRAs applied, sampling starts: \(MLXEngine.freeText())")
         // LoRA layers really applied (UNet + text encoders), the same in every path.
         for lora in request.loras {
             let all = (state.unetReports + state.textReports).filter { $0.name == lora.name }

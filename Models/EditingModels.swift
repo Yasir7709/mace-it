@@ -77,6 +77,7 @@ final class EditingModels: ObservableObject {
 
     func delete() {
         try? FileManager.default.removeItem(at: EditingModels.folder)
+        try? FileManager.default.removeItem(at: AppPaths.modelsFolder.appendingPathComponent("Editing/patched", isDirectory: true))
         refresh()
     }
 

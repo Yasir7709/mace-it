@@ -83,6 +83,13 @@ struct ExtendEditor: View {
         return CGSize(width: c.width * image.scale, height: c.height * image.scale)
     }
 
+    /// "Original 768×1344 → made at 704×1408 → upscaled to 768×1536"
+    private var sizePlanText: String {
+        EditSizing.label(original: originalPixels,
+                         plan: EditSizing.plan(forPhoto: canvasPixels, model: models.selectedModel,
+                                               lowMemory: EditSizing.lowMemory, extraBytes: 0))
+    }
+
     private var originalPixels: CGSize {
         CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
     }
@@ -126,8 +133,7 @@ struct ExtendEditor: View {
                         EditEngineChip()
                         Spacer(minLength: 0)
                     }
-                    let g = generationSize
-                    Text("Original \(Int(originalPixels.width))×\(Int(originalPixels.height)) → made at \(g.0)×\(g.1). Leave the prompt empty for an automatic one, or describe the full scene.")
+                    Text(sizePlanText + ". Leave the prompt empty for an automatic one, or describe the full scene.")
                         .font(Theme.caption)
                         .foregroundStyle(Theme.textSecondary)
 

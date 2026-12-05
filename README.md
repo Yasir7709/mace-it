@@ -850,3 +850,21 @@ character's seed, so chat pictures start from the same look.
 - **Photo → prompt in Assistant chats:** attach a photo and ask for a prompt; the reply has
   Positive / Negative code blocks and the size, with a "Use in Imagine" button.
 - Every image prompt the app writes is English (chat-picture scenes drop Arabic pieces).
+
+### Extend / Edit memory safety (update)
+
+- **Breadcrumbs:** each step writes "stage: X GB free" to disk as it happens (edit prep, edge
+  padding, LoRA files, text encode / encoders freed, picture load, mask feathering, VAE encode
+  start / done, UNet load, LoRAs applied / sampling, Inpaint Pro load / patch, sampling, decode).
+  After a crash the note shows exactly where it stopped; Info lists the timings.
+- **Size cap:** edits are made at most ~1.05 MP for SDXL (e.g. 704×1408 for a 1:2 canvas),
+  then resampled (Lanczos) back to the full canvas size. The Extend sheet and Info show
+  "Original 768×1344 → made at 704×1408 → upscaled to 768×1536".
+- **Memory check:** before an edit, free memory is compared with an estimate (model + LoRAs +
+  size); if it's short, the edit is made smaller automatically and you're told.
+- **After a crash:** if the app was closed during an edit, the next edits use a 25 % smaller
+  safe size (with a note) until one succeeds.
+- Edits always encode and decode the VAE in tiles (Info shows Tiled VAE: On).
+- **Inpaint Pro** is patched once per model (progress "Preparing Inpaint Pro for <model>… 40%",
+  one layer at a time) and saved (Models/Editing/patched); next time the ready model is loaded
+  like a normal one. Deleting Inpaint Pro deletes these too.

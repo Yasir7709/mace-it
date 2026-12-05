@@ -93,6 +93,8 @@ final class GenerationController: ObservableObject {
     private var activePromptNotes: String?
     /// Edit / Extend: "Original W×H → made at X×Y" (Info).
     private var activeEditNote: String?
+    /// Capped edit: the size the result is upscaled to afterwards.
+    private var activeUpscaleTarget: (Int, Int)?
     /// Inpaint Pro folder for this Repaint / Extend job (nil = Standard).
     private var activeInpaintPro: URL?
     /// What the engine reported about the edit engine (Info).
@@ -345,20 +347,33 @@ final class GenerationController: ObservableObject {
         var input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
         var paddedMask: CGImage? = nil
         activeEditNote = nil
+        activeUpscaleTarget = nil
         // Edit Picture / Repaint / Extend: the full-resolution photo, scaled to the model's
         // working size (its own shape; never below what the model needs).
         if let photo = inputImage, mode == .edit {
             let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
-            let size = EditSizing.size(forPhoto: px, model: model, lowMemory: EditSizing.lowMemory)
+            // Made at most ~1.05 MP (smaller after a crash or when memory is short), then
+            // upscaled back to the full canvas size afterwards.
+            let loraBytes: Double = kind == .mlx ? Double(loras.reduce(Int64(0)) { $0 + $1.sizeBytes }) : 0
+            let plan = EditSizing.plan(forPhoto: px, model: model, lowMemory: EditSizing.lowMemory, extraBytes: loraBytes)
+            let size = plan.work
             s.width = size.0
             s.height = size.1
-            activeEditNote = EditSizing.label(original: px, working: size)
+            s.tiledVAE = true                       // edits always encode / decode in tiles
+            activeUpscaleTarget = plan.target
+            activeEditNote = EditSizing.label(original: px, plan: plan)
+            if let reason = plan.reason {
+                notice = "This edit is made at \(size.0)×\(size.1) (\(reason)), then upscaled."
+            }
+            UserDefaults.standard.set(true, forKey: "edit.inProgress")
+            PendingDecode.preNote("edit: original \(Int(px.width))×\(Int(px.height)) → made at \(size.0)×\(size.1): \(PendingDecode.free())")
             // A very long / wide canvas is padded to the working shape (the padding is
             // painted too when there's a mask), never stretched.
             if kind == .mlx, let cg = input, let m = mask?.cgImage,
                let padded = EditPadding.pad(image: cg, mask: m, width: size.0, height: size.1) {
                 input = padded.image
                 paddedMask = padded.mask
+                PendingDecode.preNote("edge padding done: \(PendingDecode.free())")
             }
             if kind == .coreML, abs(px.width / max(1, px.height) - 1) > 0.02 {
                 notice = s.coreMLPhotoPad
@@ -611,6 +626,8 @@ final class GenerationController: ObservableObject {
                     peakMemory = bytes
                 case .editReport(let text):
                     activeEditReport = text
+                case .status(let text):
+                    statusText = text
                 case .timing(let name, let seconds):
                     prepLines.append(GenerationController.stageLine("  · " + name, seconds, ModelMemoryManager.freeBytes()))
                 case .imagePreview(let k, let image):
@@ -684,6 +701,10 @@ final class GenerationController: ObservableObject {
                 stageLines.append(GenerationController.stageLine("Decode", d, freeAtDecode ?? ModelMemoryManager.freeBytes()))
             }
             let stageText: String = stageLines.joined(separator: "\n")
+            // Capped edits: upscale back to the full canvas size (high-quality resample).
+            if let t = activeUpscaleTarget {
+                finished = finished.map { (img: CGImage) -> CGImage in EditPadding.resample(img, width: t.0, height: t.1) ?? img }
+            }
             for (n, image) in finished.enumerated() {
                 let jobIndex = n < group.count ? group[n] : group[group.count - 1]
                 var metadata = ImageMetadata(
@@ -884,6 +905,13 @@ final class GenerationController: ObservableObject {
     }
 
     private func finish(unloadEngine: Bool) {
+        // The job ended normally (no crash): no crash note, normal edit sizes again.
+        if UserDefaults.standard.bool(forKey: "edit.inProgress") {
+            UserDefaults.standard.set(false, forKey: "edit.inProgress")
+            if errorMessage == nil { EditSizing.safeSize = false }
+        }
+        activeUpscaleTarget = nil
+        PendingDecode.clear()
         if let t = activeTag, taggedResults[t] == nil, taggedFailures[t] == nil {
             taggedFailures[t] = "The picture was stopped."
         }

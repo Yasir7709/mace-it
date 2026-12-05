@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import CoreImage
 
 /// Fits a Repaint / Extend canvas to the model's working shape by padding (never by
 /// stretching). The padding is filled with the picture stretched behind it and is marked
@@ -48,5 +49,23 @@ extension ExtendTuning {
     /// With a speed LoRA: its own step count; otherwise at least `minimumSteps`.
     static func steps(_ steps: Int, speedLoRA: Bool) -> Int {
         speedLoRA ? steps : max(minimumSteps, steps)
+    }
+}
+
+extension EditPadding {
+    /// High-quality (Lanczos) resample to exactly width × height.
+    static func resample(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0, image.width > 0, image.height > 0 else { return nil }
+        if image.width == width && image.height == height { return image }
+        let ci = CIImage(cgImage: image)
+        let scale = CGFloat(height) / CGFloat(image.height)
+        let aspect = (CGFloat(width) / CGFloat(image.width)) / scale
+        guard let f = CIFilter(name: "CILanczosScaleTransform") else { return nil }
+        f.setValue(ci, forKey: kCIInputImageKey)
+        f.setValue(scale, forKey: kCIInputScaleKey)
+        f.setValue(aspect, forKey: kCIInputAspectRatioKey)
+        guard let out = f.outputImage else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: width, height: height)
+        return CIContext(options: nil).createCGImage(out.cropped(to: rect), from: rect)
     }
 }

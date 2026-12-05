@@ -127,6 +127,8 @@ enum GenerationEvent {
     case editReport(String)
     /// How long one preparation step took (Info › time per stage).
     case timing(name: String, seconds: Double)
+    /// Replaces the "Preparing…" line (e.g. "Preparing Inpaint Pro for WAI… 40%").
+    case status(String)
     /// The model's own safety checker hid an image (Safe mode).
     case blocked
     /// Peak memory MLX used for this image (bytes).

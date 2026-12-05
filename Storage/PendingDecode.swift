@@ -1,5 +1,6 @@
 import Foundation
 import MLX
+import os
 
 /// Safety net for the last step of an SDXL image (decoding the latents into pixels):
 /// the latents are saved to disk first, with notes about free memory at each stage.
@@ -36,8 +37,29 @@ enum PendingDecode {
     /// Starts a new record (memory notes are added with `note`).
     static func begin(_ info: PendingDecodeInfo) {
         lock.lock(); defer { lock.unlock() }
-        current = info
+        var i = info
+        // Notes written by the app before the engine started (picture prep) come first.
+        if let pre = current, pre.modelFolderName.isEmpty { i.stages = pre.stages + i.stages }
+        current = i
         writeInfo()
+    }
+
+    /// A breadcrumb before the engine starts (picture prep in the app). Written to disk at
+    /// once, so a crash there still leaves a note.
+    static func preNote(_ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        if current == nil {
+            current = PendingDecodeInfo(modelFolderName: "", modelName: "Preparing", sdxl: false, width: 0, height: 0,
+                                        prompt: "", negativePrompt: "", steps: 0, cfgScale: 0, sampler: .eulerA, seed: 0,
+                                        clipSkip: 1, createdAt: Date(), stages: [])
+        }
+        current?.stages.append(text)
+        writeInfo()
+    }
+
+    /// "label: 5.8 GB free" (os_proc_available_memory).
+    static func free() -> String {
+        String(format: "%.1f GB free", Double(os_proc_available_memory()) / 1e9)
     }
 
     /// Adds e.g. "after sampling: 2.1 GB free".
