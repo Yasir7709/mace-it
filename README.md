@@ -893,3 +893,24 @@ character's seed, so chat pictures start from the same look.
   ≤ 120 tokens, only the two lines, stops as soon as both are written. The helper model is
   loaded in the background when you start typing (if nothing else runs and memory allows) and
   unloaded before any picture. The composer shows "Loading helper… → Writing prompt…".
+
+## Update: Inpaint Pro "Prepare" crash fix (safe, streamed, resumable)
+
+- Before any graphics-library call, every patch layer is matched to the model in plain Swift
+  (shapes, dtypes, bit width and group size worked out from the model file's header). A
+  layer that doesn't fit is skipped and logged as "unmatched: name base [shape] patch [shape]".
+  If more than 10 % don't fit, nothing is saved and a popup says
+  "Inpaint Pro isn't compatible with this model (N unmatched)" with the first 5.
+- 8-bit (or 4-bit) quantized layers: dequantize → add the change in float16 → quantize
+  again with the same bits and group size → write weight / scales / biases. Float layers
+  get the change added directly.
+- The 1.3 GB patch file: only its index is read up front; each layer's bytes are read from
+  disk when that layer is processed (uint8, decoded in float16).
+- One layer at a time inside an autorelease pool, graphics cache limited to 64 MB (restored
+  after), output written header first then appended in file order, unchanged layers
+  copied in 16 MB chunks.
+- Crash notes: detailed sub-steps for the first 30 layers and first 30 patched layers, then
+  every 5 %.
+- Under 700 MB free before a layer: stops safely with a "Preparing paused" popup; tapping
+  Prepare again resumes after the last finished layer. The screen stays awake while
+  preparing.

@@ -1188,7 +1188,11 @@ extension GenerationController {
         prepCancel = cancel
         let modelFolder = model.url
         let patchFolder = EditingModels.folder
+        // Keep the screen awake while preparing (it takes a while).
+        let wasIdleDisabled: Bool = UIApplication.shared.isIdleTimerDisabled
+        UIApplication.shared.isIdleTimerDisabled = true
         runTask = Task { [weak self] in
+            defer { UIApplication.shared.isIdleTimerDisabled = wasIdleDisabled }
             guard let self = self else { return }
             // Nothing else in memory: chat model, image model, upscaler.
             self.onWillUseGPU?()
@@ -1218,13 +1222,18 @@ extension GenerationController {
             PendingDecode.clear()
             switch result {
             case .success(let r) where r.ok:
-                self.notice = "Inpaint Pro is ready for \(name)."
+                self.notice = r.unmatched.isEmpty ? "Inpaint Pro is ready for \(name)."
+                    : "Inpaint Pro is ready for \(name) (\(r.unmatched.count) small layers skipped)."
                 next?()
             case .success(let r):
-                PopupCenter.shared.notice("Inpaint Pro isn't compatible yet",
-                                          message: "\(r.unmatched.count) of \(r.total) layers didn't fit \(name), so Standard is used. First ones: \(r.unmatched.prefix(3).joined(separator: ", "))")
+                let first: String = r.unmatched.prefix(5).map { (u: String) -> String in "• " + u }.joined(separator: "\n")
+                PopupCenter.shared.notice("Inpaint Pro isn't compatible with this model (\(r.unmatched.count) unmatched)",
+                                          message: "\(r.unmatched.count) of \(r.total) layers didn't fit \(name), so nothing was saved and Standard editing is used.\n\nFirst ones:\n\(first)")
             case .failure(let e):
-                if e is CancellationError {
+                if case InpaintProBuilder.BuildError.lowMemory(let mb) = e {
+                    PopupCenter.shared.notice("Preparing paused",
+                                              message: "Memory got low (\(mb) MB free), so Inpaint Pro stopped safely before the app could close. Close other apps, then tap Prepare again: it continues from the last finished layer.")
+                } else if e is CancellationError {
                     self.notice = "Inpaint Pro preparation paused. It continues where it stopped next time."
                 } else {
                     self.notice = "Inpaint Pro couldn't be prepared: \(e.localizedDescription)"

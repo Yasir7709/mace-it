@@ -284,6 +284,15 @@ final class LegacyTorchFile: TorchTensorSource {
         let slice = data.subdata(in: (data.startIndex + r.lowerBound)..<(data.startIndex + r.upperBound))
         return try PyTorchReader.makeTensor(t, data: slice, name: name)
     }
+
+    func bytes(_ t: PTensor, name: String) throws -> Data {
+        guard let r = ranges[t.storage.key] else { throw PyTorchReaderError.message("Weight data for “\(name)” is missing.") }
+        let size = PyTorchReader.elementSize(t.storage.dtype)
+        let start = r.lowerBound + t.offset * size
+        let end = start + t.shape.reduce(1, *) * size
+        guard start >= r.lowerBound, end <= r.upperBound else { throw PyTorchReaderError.message("The data for “\(name)” is cut short.") }
+        return data.subdata(in: (data.startIndex + start)..<(data.startIndex + end))
+    }
 }
 
 // MARK: - Minimal, safe pickle reader
@@ -572,7 +581,13 @@ struct SafeUnpickler {
 protocol TorchTensorSource: AnyObject {
     var root: Any { get }
     func tensor(_ t: PTensor, name: String) throws -> RawTensor
+    /// Only this tensor's raw bytes (contiguous), read from disk on demand; the rest of
+    /// its storage is never held in memory.
+    func bytes(_ t: PTensor, name: String) throws -> Data
 }
+
+/// Stops a zip extract early once the wanted bytes are in.
+struct EnoughBytes: Error {}
 
 extension TorchTensorSource {
     /// A number stored as a tensor (one value) or as a plain float / int.
@@ -602,6 +617,9 @@ final class LazyTorchFile: TorchTensorSource {
     let prefix: String
     /// The pickle's top-level object (usually a PDict).
     let root: Any
+    /// Every file in the zip by path, read once (looking an entry up in the zip itself walks
+    /// the whole directory each time).
+    private var index: [String: Entry] = [:]
 
     init(url: URL) throws {
         let archive: Archive
@@ -611,9 +629,10 @@ final class LazyTorchFile: TorchTensorSource {
             throw PyTorchReaderError.message("This file isn't a PyTorch zip file.")
         }
         var pklEntry: Entry? = nil
-        for entry in archive where entry.path.hasSuffix("data.pkl") {
-            pklEntry = entry
-            break
+        var all: [String: Entry] = [:]
+        for entry in archive {
+            all[entry.path] = entry
+            if pklEntry == nil && entry.path.hasSuffix("data.pkl") { pklEntry = entry }
         }
         guard let pkl = pklEntry else { throw PyTorchReaderError.message("This file has no PyTorch data inside.") }
         var pickleData = Data()
@@ -622,15 +641,50 @@ final class LazyTorchFile: TorchTensorSource {
         self.root = try unpickler.load()
         self.archive = archive
         self.prefix = String(pkl.path.dropLast("data.pkl".count))
+        self.index = all
+    }
+
+    private func storageEntry(_ t: PTensor) -> Entry? {
+        index[prefix + "data/" + t.storage.key] ?? archive[prefix + "data/" + t.storage.key]
     }
 
     /// The values of one tensor (Float; uint8 values come out as 0…255).
     func tensor(_ t: PTensor, name: String) throws -> RawTensor {
-        guard let entry = archive[prefix + "data/" + t.storage.key] else {
+        guard let entry = storageEntry(t) else {
             throw PyTorchReaderError.message("Weight data for “\(name)” is missing.")
         }
         var data = Data()
         _ = try archive.extract(entry, skipCRC32: true) { (chunk: Data) in data.append(chunk) }
         return try PyTorchReader.makeTensor(t, data: data, name: name)
+    }
+
+    func bytes(_ t: PTensor, name: String) throws -> Data {
+        guard let entry = storageEntry(t) else {
+            throw PyTorchReaderError.message("Weight data for “\(name)” is missing.")
+        }
+        let size = PyTorchReader.elementSize(t.storage.dtype)
+        let count = t.shape.reduce(1, *)
+        let start = t.offset * size
+        let end = start + count * size
+        var out = Data()
+        out.reserveCapacity(max(0, end - start))
+        var position = 0
+        do {
+            _ = try archive.extract(entry, skipCRC32: true) { (chunk: Data) in
+                let chunkStart = position
+                let chunkEnd = position + chunk.count
+                position = chunkEnd
+                let lo = max(start, chunkStart), hi = min(end, chunkEnd)
+                if lo < hi {
+                    let base = chunk.startIndex
+                    out.append(chunk[(base + lo - chunkStart)..<(base + hi - chunkStart)])
+                }
+                if chunkEnd >= end { throw EnoughBytes() }
+            }
+        } catch is EnoughBytes {
+            // Got what we needed; the rest of the storage is never read.
+        }
+        guard out.count == end - start else { throw PyTorchReaderError.message("The data for “\(name)” is cut short.") }
+        return out
     }
 }
