@@ -118,6 +118,24 @@ jobs:
             exit 65
           fi
 
+      - name: Check App Transport Security in the built app
+        run: |
+          # "Use my PC" talks plain http:// and ws:// to ComfyUI on the person's PC
+          # (Tailscale 100.x or home Wi-Fi), so the final app must allow it.
+          PLIST="DerivedData/Build/Products/Release-iphoneos/${APP_NAME}.app/Info.plist"
+          if ! plutil -extract NSAppTransportSecurity.NSAllowsArbitraryLoads raw "$PLIST" >/dev/null 2>&1; then
+            echo "::warning::ATS keys were missing from the built Info.plist; adding them."
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity dict" "$PLIST" || true
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsArbitraryLoads bool true" "$PLIST" || \
+              /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsArbitraryLoads true" "$PLIST"
+            /usr/libexec/PlistBuddy -c "Add :NSAppTransportSecurity:NSAllowsLocalNetworking bool true" "$PLIST" || \
+              /usr/libexec/PlistBuddy -c "Set :NSAppTransportSecurity:NSAllowsLocalNetworking true" "$PLIST"
+          fi
+          echo "Built app Info.plist (ATS + local network):"
+          plutil -p "$PLIST" | grep -A3 NSAppTransportSecurity
+          plutil -p "$PLIST" | grep NSLocalNetworkUsageDescription || echo "::warning::NSLocalNetworkUsageDescription missing"
+          echo "::notice::ATS: $(plutil -extract NSAppTransportSecurity json -o - "$PLIST")"
+
       - name: Package .ipa files
         run: |
           set -e
