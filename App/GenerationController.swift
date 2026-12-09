@@ -103,6 +103,8 @@ final class GenerationController: ObservableObject {
     private var activeInpaintPro: URL?
     /// What the engine reported about the edit engine (Info).
     private var activeEditReport: String?
+    /// Repaint / Extend with a speed LoRA: "1 (speed LoRA)" (Info › CFG scale).
+    private var activeCFGNote: String?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
     private var activeStageNotes: String?
@@ -258,8 +260,25 @@ final class GenerationController: ObservableObject {
         // PromptBuilder makes what the engine really gets, the same way for every path:
         // automatic prompts' hidden wording, the global positive prompt (chat pictures add
         // their own style instead), Safe mode words, nudity handling and the negative prompt.
-        let built: BuiltPrompt = PromptBuilder.engine(prompt: text, hiddenSuffix: hiddenSuffix, settings: settings,
-                                                      addGlobalPositive: tag == nil)
+        // Repaint / Extend: prompts that match the model's style, like the Prompt helper
+        // (Auto → the model's style): anime models get the anime negative (never "anime" or
+        // "drawing" in it) and anime quality words for automatic prompts.
+        var promptSettings: GenerationSettings = settings
+        var enginePrompt: String = text
+        var engineSuffix: String? = hiddenSuffix
+        var addGlobal: Bool = tag == nil
+        if mode == .edit && inputImage != nil {
+            let isAuto: Bool = hiddenSuffix == AutoPrompt.continuation
+            let styleText: String = isAuto ? "" : text
+            if isAuto && EditPrompt.isAnime(model: model, prompt: styleText) {
+                enginePrompt = EditPrompt.animeVisible(text)
+                engineSuffix = EditPrompt.animeContinuation
+                addGlobal = false
+            }
+            promptSettings.negativePrompt = EditPrompt.negative(user: settings.negativePrompt, model: model, prompt: styleText)
+        }
+        let built: BuiltPrompt = PromptBuilder.engine(prompt: enginePrompt, hiddenSuffix: engineSuffix, settings: promptSettings,
+                                                      addGlobalPositive: addGlobal)
         let engineText: String = built.positive
         let engineNegative: String = built.negative
 
@@ -292,6 +311,13 @@ final class GenerationController: ObservableObject {
         if isExtend && mode == .edit && mask != nil {
             s.strength = ExtendTuning.strength
             s.steps = ExtendTuning.steps(s.steps, speedLoRA: kind == .mlx && loras.contains { $0.speed != nil })
+        }
+        // Repaint / Extend with a speed LoRA (Hyper / Lightning / LCM / DMD / Turbo): CFG 1,
+        // one UNet pass per step instead of two, which is what the LoRA is made for.
+        activeCFGNote = nil
+        if mode == .edit && mask != nil && inputImage != nil && kind == .mlx && loras.contains(where: { $0.speed != nil }) {
+            s.cfgScale = 1.0
+            activeCFGNote = "1 (speed LoRA)"
         }
         // SDXL (MLX): no hi-res fix (already high resolution) and SDXL-sized images.
         let isXL = model?.isSDXL == true
@@ -351,22 +377,39 @@ final class GenerationController: ObservableObject {
         let baseSeed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         var input: CGImage? = (mode == .edit) ? inputImage?.cgImage : nil
         var paddedMask: CGImage? = nil
+        var editMask: CGImage? = mask?.cgImage
+        var region: EditRegion? = nil
         activeEditNote = nil
         activeUpscaleTarget = nil
         // Edit Picture / Repaint / Extend: the full-resolution photo, scaled to the model's
         // working size (its own shape; never below what the model needs).
         if let photo = inputImage, mode == .edit {
-            let px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+            var px = CGSize(width: photo.size.width * photo.scale, height: photo.size.height * photo.scale)
+            // Only what's needed: the painted area / new area + context, not the whole
+            // canvas (all-around extends and big painted areas still use the whole canvas).
+            if kind == .mlx, let cg = input, let m = editMask, cg.width > 0,
+               let found = EditRegion.find(image: cg, mask: m, isExtend: isExtend),
+               let ci = found.cropImage(), let cm = found.cropMask() {
+                region = found
+                input = ci
+                editMask = cm
+                px = CGSize(width: ci.width, height: ci.height)
+                PendingDecode.preNote(found.label)
+            }
             // Made at most ~1.05 MP (smaller after a crash or when memory is short), then
-            // upscaled back to the full canvas size afterwards.
+            // upscaled back to the full canvas size afterwards. A small Repaint region is
+            // scaled up to about 1 MP for detail; an Extend region works at its own size.
             let loraBytes: Double = kind == .mlx ? Double(loras.reduce(Int64(0)) { $0 + $1.sizeBytes }) : 0
-            let plan = EditSizing.plan(forPhoto: px, model: model, lowMemory: EditSizing.lowMemory, extraBytes: loraBytes)
+            var plan = EditSizing.plan(forPhoto: px, model: model, lowMemory: EditSizing.lowMemory, extraBytes: loraBytes)
+            if region != nil && isExtend {
+                plan = EditRegion.extendPlan(region: px, plan: plan, sdxl: isXL && kind == .mlx)
+            }
             let size = plan.work
             s.width = size.0
             s.height = size.1
-            s.tiledVAE = true                       // edits always encode / decode in tiles
-            activeUpscaleTarget = plan.target
-            activeEditNote = EditSizing.label(original: px, plan: plan)
+            s.tiledVAE = true                       // the engine reports what it really did
+            activeUpscaleTarget = region == nil ? plan.target : nil
+            activeEditNote = (region.map { (r: EditRegion) -> String in r.label + " · " } ?? "") + EditSizing.label(original: px, plan: plan)
             if let reason = plan.reason {
                 notice = "This edit is made at \(size.0)×\(size.1) (\(reason)), then upscaled."
             }
@@ -374,7 +417,7 @@ final class GenerationController: ObservableObject {
             PendingDecode.preNote("edit: original \(Int(px.width))×\(Int(px.height)) → made at \(size.0)×\(size.1): \(PendingDecode.free())")
             // A very long / wide canvas is padded to the working shape (the padding is
             // painted too when there's a mask), never stretched.
-            if kind == .mlx, let cg = input, let m = mask?.cgImage,
+            if kind == .mlx, let cg = input, let m = editMask,
                let padded = EditPadding.pad(image: cg, mask: m, width: size.0, height: size.1) {
                 input = padded.image
                 paddedMask = padded.mask
@@ -387,7 +430,8 @@ final class GenerationController: ObservableObject {
             }
         }
         // Painted area and hi-res fix are MLX features.
-        let maskImage: CGImage? = (kind == .mlx && input != nil) ? (paddedMask ?? mask?.cgImage) : nil
+        let maskImage: CGImage? = (kind == .mlx && input != nil) ? (paddedMask ?? editMask) : nil
+        if maskImage == nil { region = nil }
         // Repaint / Extend on an SDXL MLX model: Inpaint Pro when it's installed and chosen.
         activeEditReport = nil
         activeInpaintPro = nil
@@ -445,7 +489,7 @@ final class GenerationController: ObservableObject {
         activePrompt = text
         activeWidth = s.width
         activeHeight = s.height
-        activeInfo = "\(modelName) · \(s.steps) steps · CFG \(GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
+        activeInfo = "\(modelName) · \(s.steps) steps · CFG \(activeCFGNote ?? GenerationController.format(s.cfgScale)) · \(s.sampler.displayName)"
         if !loraSelections.isEmpty { activeInfo += " · \(loraSelections.count) LoRA" + (loraSelections.count == 1 ? "" : "s") }
         if kind == .mlx && s.hiresFix && !(mode == .edit && mask != nil) { activeInfo += " · hi-res" }
         if let e = activeEstimate { activeInfo += " · " + e }
@@ -462,7 +506,7 @@ final class GenerationController: ObservableObject {
             await self.run(text: text, engineText: engineText, engineNegative: engineNegative, isExtend: isExtend && kind == .mlx, mode: mode, input: input, mask: maskImage, settings: s, kind: kind,
                            descriptor: descriptor, modelName: modelName,
                            modelKey: model?.id.uuidString ?? "preview",
-                           loras: loraSelections, gallery: gallery)
+                           loras: loraSelections, gallery: gallery, region: region)
         }
     }
 
@@ -519,7 +563,7 @@ final class GenerationController: ObservableObject {
 
     private func run(text: String, engineText: String, engineNegative: String, isExtend: Bool, mode: GenerationMode, input: CGImage?, mask: CGImage?, settings s: GenerationSettings,
                      kind: EngineKind, descriptor: EngineModelDescriptor?, modelName: String, modelKey: String,
-                     loras: [LoRASelection], gallery: GalleryStore) async {
+                     loras: [LoRASelection], gallery: GalleryStore, region: EditRegion? = nil) async {
         // A new image model: every other model out first, then check the free memory.
         let reusing: Bool = self.engine != nil && engineKind == kind && loadedModelPath == descriptor?.url.path
         if !reusing && kind != .preview {
@@ -623,6 +667,7 @@ final class GenerationController: ObservableObject {
             var blockedCount = 0
             var finishedAt: Date?
             var failure: String?
+            var vaeTiled: Bool? = nil
             for await event in engine.generate(request) {
                 switch event {
                 case .progress(let step, let total, let preview):
@@ -662,6 +707,8 @@ final class GenerationController: ObservableObject {
                     activeEditReport = text
                 case .status(let text):
                     statusText = text
+                case .tiledVAE(let on):
+                    vaeTiled = on
                 case .timing(let name, let seconds):
                     prepLines.append(GenerationController.stageLine("  · " + name, seconds, ModelMemoryManager.freeBytes()))
                 case .imagePreview(let k, let image):
@@ -734,10 +781,16 @@ final class GenerationController: ObservableObject {
             if let d = decodeSeconds {
                 stageLines.append(GenerationController.stageLine("Decode", d, freeAtDecode ?? ModelMemoryManager.freeBytes()))
             }
+            if let note = activeCFGNote { stageLines.append("CFG " + note) }
+            if let t = vaeTiled { stageLines.append(t ? "Tiled VAE: On (low memory)" : "Tiled VAE: Off (enough memory)") }
             let stageText: String = stageLines.joined(separator: "\n")
             // Capped edits: upscale back to the full canvas size (high-quality resample).
             if let t = activeUpscaleTarget {
                 finished = finished.map { (img: CGImage) -> CGImage in EditPadding.resample(img, width: t.0, height: t.1) ?? img }
+            }
+            // Region edits: back onto the full canvas through the soft mask.
+            if let r = region {
+                finished = finished.map { (img: CGImage) -> CGImage in r.paste(img) ?? img }
             }
             for (n, image) in finished.enumerated() {
                 let jobIndex = n < group.count ? group[n] : group[group.count - 1]
@@ -755,7 +808,7 @@ final class GenerationController: ObservableObject {
                     modelName: modelName,
                     engine: kind,
                     clipSkip: s.clipSkip,
-                    tiledVAE: s.tiledVAE,
+                    tiledVAE: vaeTiled ?? s.tiledVAE,
                     loras: loras.map { l in
                         let r = loraReports[l.name]
                         return ImageMetadata.LoRAUse(name: l.name, weight: l.weight,
@@ -788,6 +841,8 @@ final class GenerationController: ObservableObject {
                     metadata.editReport = activeEditReport
                 }
                 metadata.stageTimes = stageText
+                if let t = vaeTiled { metadata.tiledVAENote = t ? "On (low memory)" : "Off (enough memory)" }
+                metadata.cfgNote = activeCFGNote
                 if let o = activeOriginalPrompt {
                     metadata.originalPrompt = o
                     metadata.helperPrompt = text

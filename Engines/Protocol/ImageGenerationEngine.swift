@@ -133,6 +133,8 @@ enum GenerationEvent {
     case blocked
     /// Peak memory MLX used for this image (bytes).
     case memory(peakBytes: Int64)
+    /// Whether the VAE really used tiles (Info: "Off (enough memory)" / "On (low memory)").
+    case tiledVAE(on: Bool)
 }
 
 /// Description of the model an engine should load.

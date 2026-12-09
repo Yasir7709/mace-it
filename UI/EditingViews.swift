@@ -114,7 +114,15 @@ struct EditEngineChip: View {
         return editing.effective.title
     }
 
+    /// Hidden until Inpaint Pro is installed (Standard is used; it can be downloaded in
+    /// Models › Editing).
     var body: some View {
+        if editing.installed {
+            chip
+        }
+    }
+
+    private var chip: some View {
         ThemedMenu(items: items, title: "Repaint & Extend engine", width: 290) {
             HStack(spacing: 5) {
                 Image(systemName: editing.effective == .inpaintPro ? "wand.and.stars" : "paintbrush")

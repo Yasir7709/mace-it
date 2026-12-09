@@ -231,6 +231,32 @@ extension MLXEngine {
         return MLXImage.toCGImage(pixels: out.pixels, width: out.width, height: out.height)
     }
 
+    /// Free memory the whole-image decode needs (fp16 with fp32 stages): never under 3 GB.
+    static func xlWholeDecodeNeed(_ latents: MLXArray) -> Double {
+        let pixels = Double(latents.dim(1) * latents.dim(2) * 64)
+        return max(3.0e9, pixels * 128 * 4 * 4 + 0.4e9)
+    }
+
+    /// Decodes the whole image in one go when there's enough free memory (fastest), else in
+    /// tiles sized from free memory. Returns the image and whether tiles were used.
+    func xlDecodeAuto(_ latents: MLXArray, decoder: VAEDecoderPart, allowWhole: Bool) throws -> (CGImage?, Bool) {
+        Memory.clearCache()
+        let available = Double(os_proc_available_memory())
+        if allowWhole && available > MLXEngine.xlWholeDecodeNeed(latents) {
+            PendingDecode.note("decoding in one go: \(MLXEngine.gigabytes(available)) free")
+            let (image, _) = decoder.decodeMixed(latents)
+            return (MLXImage.toCGImage(image), false)
+        }
+        return (try xlDecodeTiled(latents) { decoder.decodeMixed($0).0 }, true)
+    }
+
+    /// After the first pass of an Extend: keep the UNet (and its LoRAs) for the seam pass
+    /// instead of loading it again, when there's plenty of memory left with it loaded.
+    static func canKeepUNetForSeam() -> Bool {
+        let available = Double(os_proc_available_memory())
+        return available > 3.5e9
+    }
+
     // MARK: LoRAs
 
     /// Reads the LoRA files when the set changes (kept for the text encoders).
@@ -372,10 +398,24 @@ extension MLXEngine {
 
     // MARK: VAE (fp32, always tiled)
 
+    /// Whole picture in one go when there's enough free memory (encoding runs before the
+    /// UNet is loaded, so there usually is); 512 px tiles only when memory is low.
     func xlEncode(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE) -> MLXArray {
+        xlEncodeReport(pixels, width: width, height: height, vae: vae).latents
+    }
+
+    func xlEncodeReport(_ pixels: [Float], width: Int, height: Int, vae: SD15VAE) -> (latents: MLXArray, tiled: Bool) {
+        let need = Double(width * height) * 128 * 4 * 5 + 0.4e9
+        let available = Double(os_proc_available_memory())
+        if available > need && pixels.count == width * height * 3 {
+            let x = MLXArray(pixels, [1, height, width, 3]).asType(.float32)
+            let latents = vae.encode(x).asType(.float16)
+            eval(latents)
+            return (latents, false)
+        }
         let latents = VAETiler.encode(pixels, width: width, height: height, vae: vae, dtype: .float32)
         eval(latents)
-        return latents
+        return (latents, true)
     }
 
     /// Whole image at once when memory allows (fastest), otherwise 512 px tiles.
@@ -486,6 +526,8 @@ extension MLXEngine {
             var softMask: MLXArray? = nil
             var inpaintExtras: MLXArray? = nil
             var inpaintFeature: MLXArray? = nil
+            /// Whether the VAE used tiles anywhere in this image (Info).
+            var vaeTiled = false
             if let input = request.inputImage {
                 mark = Date()
                 guard let pixels = MLXImage.toFloats(input, width: width, height: height) else {
@@ -513,10 +555,12 @@ extension MLXEngine {
                 if reuse { initLatents = state.imageCache }
                 continuation.yield(.timing(name: "Picture + mask prep", seconds: Date().timeIntervalSince(mark)))
                 mark = Date()
-                PendingDecode.note(reuse ? "VAE encode reused" : "VAE encode start (tiled): \(free())")
+                PendingDecode.note(reuse ? "VAE encode reused" : "VAE encode start: \(free())")
                 if !reuse { try autoreleasepool {
                     let v = try MLXEngine.loadXLVAE(state)
-                    initLatents = xlEncode(pixels, width: width, height: height, vae: v)
+                    let encoded = xlEncodeReport(pixels, width: width, height: height, vae: v)
+                    initLatents = encoded.latents
+                    if encoded.tiled { vaeTiled = true }
                     state.imageCacheKey = imageKey
                     state.imageCache = initLatents
                     if isInpaintModel {
@@ -583,8 +627,14 @@ extension MLXEngine {
             //    already freed after encoding. They're reloaded for the next image.
             //    Keeping the UNet during decode got the app killed by iOS on 8 GB phones.
             PendingDecode.saveLatents(latents)
-            MLXEngine.unloadXLForDecode(state)
-            PendingDecode.note("after full unload: \(free()) free")
+            // Extend with plenty of memory: the UNet stays for the seam pass (loaded once).
+            let keepForSeam: Bool = doSeam && MLXEngine.canKeepUNetForSeam()
+            if keepForSeam {
+                PendingDecode.note("UNet kept for the seam pass: \(free()) free")
+            } else {
+                MLXEngine.unloadXLForDecode(state)
+                PendingDecode.note("after full unload: \(free()) free")
+            }
 
             // 6) Decode: tiny decoder ("Fast decode"), or the VAE decoder in tiles sized
             //    from free memory, fp16 with fp32 only for stages that would overflow.
@@ -595,7 +645,9 @@ extension MLXEngine {
             if result == nil {
                 try autoreleasepool {
                     let decoder = try MLXEngine.loadXLVAEDecoder(state)
-                    result = try xlDecodeTiled(latents) { decoder.decodeMixed($0).0 }
+                    let decoded = try xlDecodeAuto(latents, decoder: decoder, allowWhole: editing)
+                    result = decoded.0
+                    if decoded.1 { vaeTiled = true }
                 }
                 Memory.clearCache()
             }
@@ -624,12 +676,14 @@ extension MLXEngine {
                     var x0: MLXArray? = nil
                     try autoreleasepool {
                         let v = try MLXEngine.loadXLVAE(state)
-                        x0 = xlEncode(px, width: width, height: height, vae: v)
+                        let encoded = xlEncodeReport(px, width: width, height: height, vae: v)
+                        x0 = encoded.latents
+                        if encoded.tiled { vaeTiled = true }
                     }
                     Memory.clearCache()
                     let seamMask = MLXArray(seamValues, [1, lh, lw, 1]).asType(.float16)
-                    // The LoRA files were freed before decoding: read them again so the seam
-                    // pass uses the same LoRAs (a speed LoRA's few steps need it).
+                    // The LoRA files were freed before decoding (unless the UNet was kept):
+                    // read them again so the seam pass uses the same LoRAs.
                     readXLLoRAs(state, loras: request.loras, continuation: continuation)
                     let noise3 = SD15Sampler.noise(shape: [1, lh, lw, SDXL.latentChannels], seed: seed &+ 2).asType(.float16)
                     guard let latents3 = try sampleXL(state, request: request, context: context, pooled: pooled,
@@ -643,7 +697,9 @@ extension MLXEngine {
                     var seamed: CGImage? = nil
                     try autoreleasepool {
                         let decoder = try MLXEngine.loadXLVAEDecoder(state)
-                        seamed = try xlDecodeTiled(latents3) { decoder.decodeMixed($0).0 }
+                        let decoded = try xlDecodeAuto(latents3, decoder: decoder, allowWhole: true)
+                        seamed = decoded.0
+                        if decoded.1 { vaeTiled = true }
                     }
                     Memory.clearCache()
                     if let s = seamed, let merged = MLXImage.composite(generated: s, original: image, mask: seamImage, feather: 8) {
@@ -653,8 +709,14 @@ extension MLXEngine {
             }
             // The UNet is already unloaded here; with "Keep model in memory" on it's
             // reloaded at the start of the next image's sampling (a few seconds).
+            if keepForSeam && state.unet != nil {
+                MLXEngine.unloadXLForDecode(state)      // seam pass skipped: free it now
+            }
             Memory.clearCache()
             continuation.yield(.memory(peakBytes: Int64(Memory.peakMemory)))
+            if editing {
+                continuation.yield(.tiledVAE(on: vaeTiled))
+            }
             continuation.yield(.finished(image))
             PendingDecode.clear()
         } catch is CancellationError {

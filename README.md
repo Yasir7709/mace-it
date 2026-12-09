@@ -939,3 +939,34 @@ character's seed, so chat pictures start from the same look.
   model is converted automatically and appears in its section.
 - Settings › Advanced › **Models**: Hugging Face token and Civitai API key, stored in the
   Keychain. They are added to requests only when the requests are made.
+
+## Update: faster Repaint / Extend
+
+- **CFG 1 with a speed LoRA:** when a speed LoRA is on, Repaint and Extend use CFG 1 (one
+  UNet pass per step). Info shows "CFG 1 (speed LoRA)". Without a speed LoRA, your CFG is
+  kept.
+- **Only what's needed:**
+  - Extend (one side) works on the new area plus an equal band of the picture (at least
+    256 px), at its own size.
+  - Repaint works on the painted area's box plus 25 % (at least 128 px), scaled to about
+    1 MP for detail.
+  - Both are pasted back with the soft mask, so the rest of the picture stays exactly the
+    original. All-around extends and big painted areas still use the whole canvas.
+  - Info shows "Processed region W×H of W×H".
+- **UNet loaded once:** the Extend seam pass reuses the UNet when more than 3.5 GB is free.
+- **VAE in one go:** the picture is encoded in one go when memory allows. Edits also
+  decode in one go when more than 3 GB is free; tiles are used only when memory is low.
+  Info shows "Tiled VAE: Off (enough memory)" or "On (low memory)".
+- **LoRA fusing (skipped):**
+  - The UNet must be unloaded before every decode, so a fused copy can't stay in memory
+    between pictures.
+  - Fusing again for each picture would cost about as much time as it saves.
+  - Re-quantizing 8-bit weights would add a second rounding error.
+- **Style-matched negative for edits:**
+  - Anime / Illustrious models get the anime negative, and your own negative words
+    without "anime" or "drawing". Realistic models get the realistic negative. "asian"
+    is never added.
+  - Automatic prompts on anime models end with "masterpiece, best quality, very
+    aesthetic, absurdres".
+- The Engine chip in Edit / Extend is hidden until Inpaint Pro is installed. Its card stays
+  in Models › Editing.

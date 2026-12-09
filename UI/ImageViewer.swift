@@ -620,7 +620,7 @@ struct MetadataSheet: View {
             if let run = stepsRunText {
                 LabeledContent("Steps run", value: run)
             }
-            LabeledContent("CFG scale", value: GenerationController.format(m.cfgScale))
+            LabeledContent("CFG scale", value: m.cfgNote ?? GenerationController.format(m.cfgScale))
             LabeledContent("Sampler", value: m.sampler.displayName)
             seedRow
             extraSettings
@@ -642,7 +642,7 @@ struct MetadataSheet: View {
             LabeledContent("Strength", value: "\(Int((strength * 100).rounded()))%")
         }
         LabeledContent("CLIP skip", value: "\(m.clipSkip)")
-        LabeledContent("Tiled VAE", value: m.tiledVAE ? "On" : "Off")
+        LabeledContent("Tiled VAE", value: m.tiledVAENote ?? (m.tiledVAE ? "On" : "Off"))
         if m.paintedArea == true {
             LabeledContent("Edit", value: "Painted area only")
         }

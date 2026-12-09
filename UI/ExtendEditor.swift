@@ -20,6 +20,7 @@ struct ExtendEditor: View {
     let onApply: (UIImage, UIImage, Int, Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var models: ModelStore
+    @ObservedObject private var editing: EditingModels = EditingModels.shared
 
     @State private var mode: Mode = .directions
     @State private var up = false
@@ -126,12 +127,14 @@ struct ExtendEditor: View {
                                         selection: $place)
                     }
 
-                    HStack(spacing: 8) {
-                        Text("Engine")
-                            .font(Theme.caption)
-                            .foregroundStyle(Theme.textSecondary)
-                        EditEngineChip()
-                        Spacer(minLength: 0)
+                    if editing.installed {
+                        HStack(spacing: 8) {
+                            Text("Engine")
+                                .font(Theme.caption)
+                                .foregroundStyle(Theme.textSecondary)
+                            EditEngineChip()
+                            Spacer(minLength: 0)
+                        }
                     }
                     Text(sizePlanText + ". Leave the prompt empty for an automatic one, or describe the full scene.")
                         .font(Theme.caption)

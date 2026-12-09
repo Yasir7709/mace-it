@@ -71,6 +71,10 @@ struct ImageMetadata: Codable, Hashable {
     var workingSize: String? = nil
     /// Inpaint Pro: layers patched / unmatched, time, or why it fell back to Standard.
     var editReport: String? = nil
+    /// "Off (enough memory)" / "On (low memory)": what the VAE really did.
+    var tiledVAENote: String? = nil
+    /// "1 (speed LoRA)" when Repaint / Extend used CFG 1 for a speed LoRA.
+    var cfgNote: String? = nil
     /// Prompt helper ("Auto-improve my prompts"): what was typed and what the helper wrote.
     var originalPrompt: String? = nil
     var helperPrompt: String? = nil
