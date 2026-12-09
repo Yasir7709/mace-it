@@ -51,14 +51,13 @@
 	<string>Mace it AI can take a photo to use as the starting picture for an edit.</string>
 
 	<!-- "Use my PC": ComfyUI on the person's own PC (home Wi-Fi or Tailscale 100.x.x.x),
-	     plain http:// and ws:// to that address. -->
+	     plain http:// and ws:// to that address. Only NSAllowsArbitraryLoads: iOS ignores it when
+	     NSAllowsLocalNetworking or other ATS keys are also present. -->
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Mace it AI connects to ComfyUI on your own PC (on your Wi-Fi or Tailscale) to make pictures there.</string>
 	<key>NSAppTransportSecurity</key>
 	<dict>
 		<key>NSAllowsArbitraryLoads</key>
-		<true/>
-		<key>NSAllowsLocalNetworking</key>
 		<true/>
 	</dict>
 
