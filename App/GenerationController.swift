@@ -51,13 +51,13 @@ struct QueuedGeneration: Identifiable {
 /// this class lives on the main actor and only updates UI state.
 @MainActor
 final class GenerationController: ObservableObject {
-    @Published private(set) var isGenerating: Bool = false
-    @Published private(set) var jobs: [GenerationJob] = []
-    @Published private(set) var activePrompt: String = ""
-    @Published private(set) var activeInfo: String = ""
-    @Published private(set) var activeWidth: Int = 512
-    @Published private(set) var activeHeight: Int = 512
-    @Published private(set) var statusText: String = ""
+    @Published var isGenerating: Bool = false
+    @Published var jobs: [GenerationJob] = []
+    @Published var activePrompt: String = ""
+    @Published var activeInfo: String = ""
+    @Published var activeWidth: Int = 512
+    @Published var activeHeight: Int = 512
+    @Published var statusText: String = ""
     @Published var errorMessage: String?
     /// Short messages for a toast (e.g. the prompt was cut at 77 tokens).
     @Published var notice: String?
@@ -67,7 +67,7 @@ final class GenerationController: ObservableObject {
     private var engine: ImageGenerationEngine?
     private var engineKind: EngineKind?
     private var loadedModelPath: String?
-    private var runTask: Task<Void, Never>?
+    var runTask: Task<Void, Never>?
     /// Models that already made an image this session (their first run is slower).
     private var warmedModels: Set<String> = []
     private var preloadTask: Task<Void, Never>?
@@ -86,11 +86,11 @@ final class GenerationController: ObservableObject {
     /// Called before any image work (generation, upscale): the chat frees its model.
     var onWillUseGPU: (() -> Void)?
     /// Chat pictures: the tag of the image being made, and finished / failed results by tag.
-    @Published private(set) var activeTag: String?
+    @Published var activeTag: String?
     @Published var taggedResults: [String: GalleryItem] = [:]
     @Published var taggedFailures: [String: String] = [:]
-    private var activeCharacterName: String?
-    private var activePromptNotes: String?
+    var activeCharacterName: String?
+    var activePromptNotes: String?
     /// Edit / Extend: "Original W×H → made at X×Y" (Info).
     private var activeEditNote: String?
     /// Inpaint Pro preparation: 0…1 while it runs (nil = not preparing).
@@ -107,8 +107,8 @@ final class GenerationController: ObservableObject {
     private var activeCFGNote: String?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
-    private var activeStageNotes: String?
-    private var activeOriginalPrompt: String?
+    var activeStageNotes: String?
+    var activeOriginalPrompt: String?
 
     // MARK: Queue
 
@@ -117,7 +117,7 @@ final class GenerationController: ObservableObject {
     /// True while the app is in the background: the next job waits for the app to return.
     @Published private(set) var queuePaused = false
     static let maxQueue = 10
-    private weak var queueGallery: GalleryStore?
+    weak var queueGallery: GalleryStore?
     /// "Upscale" requests waiting for the current image to finish.
     @Published fileprivate(set) var pendingUpscales: [UpscaleRequest] = []
     /// Progress of the running upscale (nil when none runs).
@@ -238,7 +238,8 @@ final class GenerationController: ObservableObject {
                promptNotes: String? = nil,
                stageNotes: String? = nil,
                originalPrompt: String? = nil,
-               standardOnly: Bool = false) {
+               standardOnly: Bool = false,
+               route: EngineRoute? = nil) {
         guard !isGenerating else { return }
         activeTag = tag
         activeCharacterName = characterName
@@ -252,6 +253,14 @@ final class GenerationController: ObservableObject {
                 taggedFailures[t] = errorMessage ?? "The picture couldn't start."
                 activeTag = nil
             }
+        }
+        // "Use my PC" (Settings › Engine): ComfyUI on the person's PC makes it instead.
+        if routeToPC(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings, model: model,
+                     loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag,
+                     characterName: characterName, promptNotes: promptNotes, stageNotes: stageNotes,
+                     originalPrompt: originalPrompt, route: route) {
+            started = true
+            return
         }
         // The chat model and an image model are never in memory together.
         onWillUseGPU?()
@@ -993,7 +1002,7 @@ final class GenerationController: ObservableObject {
         return "Preparing model… (first run takes longer)"
     }
 
-    private func finish(unloadEngine: Bool) {
+    func finish(unloadEngine: Bool) {
         // The job ended normally (no crash): no crash note, normal edit sizes again.
         if UserDefaults.standard.bool(forKey: "edit.inProgress") {
             UserDefaults.standard.set(false, forKey: "edit.inProgress")

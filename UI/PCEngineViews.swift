@@ -1,0 +1,366 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// MARK: Settings › Engine
+
+/// Settings › Engine: This iPhone | My PC | Auto, the PC address with Test connection,
+/// the PC's models, the PC upscaler, custom workflows and the last PC error.
+struct EngineSettingsCard: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var modeBinding: Binding<PCLink.Mode> {
+        Binding(get: { pc.mode }, set: { (m: PCLink.Mode) in
+            Haptics.light()
+            withAnimation(appSpring) { pc.mode = m }
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ThemedSegmented(options: PCLink.Mode.allCases.map { (m: PCLink.Mode) -> (title: String, value: PCLink.Mode) in
+                (title: m.title, value: m)
+            }, selection: modeBinding)
+            Text(modeNote)
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if pc.mode != .phone {
+                PCAddressRow()
+                PCStatusLine()
+                PCListsSummary()
+                PCUpscalerRow()
+                CustomWorkflowsSection()
+                PCLastErrorRow()
+            }
+        }
+        .padding(SettingsStyle.cardPadding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(SettingsCardChrome())
+    }
+
+    private var modeNote: String {
+        switch pc.mode {
+        case .phone: return "Pictures are made on this iPhone."
+        case .pc: return "Pictures are made by ComfyUI on your PC (home Wi-Fi or Tailscale) and saved here."
+        case .auto: return "Uses your PC when it answers (checked when you tap Generate), otherwise this iPhone."
+        }
+    }
+}
+
+struct PCAddressRow: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        HStack(spacing: 8) {
+            TextField("", text: $pc.address, prompt: Text("PC address, e.g. 100.101.102.103:8188").foregroundColor(Theme.textTertiary))
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled(true)
+                .keyboardType(.URL)
+                .font(.system(size: 14))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 36)
+                .background(Capsule().fill(Color.white.opacity(0.08)))
+                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+            if pc.status == .checking {
+                ProgressView().tint(Theme.accent).frame(width: 60)
+            } else {
+                SmallPillButton(title: "Test", systemImage: "bolt.horizontal", filled: true) {
+                    UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                    Task { await pc.test() }
+                }
+            }
+        }
+    }
+}
+
+/// "Connected · AMD Radeon RX 5700 XT · 8.0 GB VRAM" or the reason it isn't.
+struct PCStatusLine: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        switch pc.status {
+        case .connected(let sys):
+            Label("Connected · \(sys.summary)", systemImage: "checkmark.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accentGradient)
+        case .failed(let why):
+            Label(why, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
+                .fixedSize(horizontal: false, vertical: true)
+        case .checking:
+            Text("Connecting…").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+        case .unknown:
+            Text("Start ComfyUI with --listen on your PC, then tap Test.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+        }
+    }
+}
+
+struct PCListsSummary: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        let l = pc.lists
+        if !l.checkpoints.isEmpty || !l.loras.isEmpty {
+            Text("On the PC: \(l.checkpoints.count) models · \(l.loras.count) LoRAs · \(l.upscalers.count) upscalers. Pick the PC model in the model menu.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Which PC upscale model "Upscale" uses.
+struct PCUpscalerRow: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var items: [ThemedMenuItem] {
+        pc.lists.upscalers.map { (name: String) -> ThemedMenuItem in
+            ThemedMenuItem(title: PCLink.displayName(name), systemImage: "desktopcomputer",
+                           selected: pc.effectiveUpscaler == name, action: { pc.upscaler = name })
+        }
+    }
+
+    var body: some View {
+        if !pc.lists.upscalers.isEmpty {
+            HStack(spacing: 8) {
+                Text("Upscaler on PC").font(Theme.body).foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 6)
+                ThemedMenu(items: items, title: "Upscaler on your PC", width: 280) {
+                    ThemedMenuLabel(text: pc.effectiveUpscaler.map { PCLink.displayName($0) } ?? "None")
+                }
+            }
+        }
+    }
+}
+
+/// Settings › Engine › Custom workflows: ComfyUI API-format .json files with
+/// {{prompt}}, {{negative}}, {{seed}}, {{width}}, {{height}}, {{steps}}, {{cfg}}, {{model}}.
+struct CustomWorkflowsSection: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+    @State private var importing = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            SettingsSectionTitle(text: "Custom workflows")
+            WorkflowRow(title: "Built-in", subtitle: "Checkpoint · LoRAs · KSampler (tested)", selected: pc.activeWorkflowID == nil,
+                        onSelect: { pc.activeWorkflowID = nil }, onDelete: nil)
+            ForEach(pc.workflows) { (w: CustomWorkflow) in
+                WorkflowRow(title: w.name, subtitle: "Imported API workflow · new pictures", selected: pc.activeWorkflowID == w.id,
+                            onSelect: { pc.activeWorkflowID = w.id },
+                            onDelete: { withAnimation(appSpring) { pc.deleteWorkflow(w) } })
+            }
+            HStack(spacing: 8) {
+                SmallPillButton(title: "Import .json", systemImage: "square.and.arrow.down", filled: false) { importing = true }
+                Spacer(minLength: 0)
+            }
+            Text("Export from ComfyUI with Workflow › Export (API). Use {{prompt}}, {{negative}}, {{seed}}, {{width}}, {{height}}, {{steps}}, {{cfg}} and {{model}} where the app's values go.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.json], allowsMultipleSelection: false) {
+            (result: Result<[URL], Error>) in
+            guard case .success(let urls) = result, let url = urls.first else { return }
+            if let problem = pc.importWorkflow(from: url) {
+                PopupCenter.shared.notice("Couldn't import the workflow", message: problem)
+            } else {
+                Haptics.light()
+            }
+        }
+    }
+}
+
+struct WorkflowRow: View {
+    let title: String
+    let subtitle: String
+    let selected: Bool
+    let onSelect: () -> Void
+    let onDelete: (() -> Void)?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: onSelect) {
+                HStack(spacing: 10) {
+                    LinkRadio(on: selected)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(title).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1)
+                        Text(subtitle).font(.system(size: 11)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                    }
+                    Spacer(minLength: 4)
+                }
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            if let delete = onDelete {
+                DownloadIconButton(systemImage: "trash", label: "Delete workflow", action: delete)
+            }
+        }
+        .frame(minHeight: 40)
+    }
+}
+
+/// The full text of the last PC error (tap to show).
+struct PCLastErrorRow: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+    @State private var open = false
+
+    var body: some View {
+        if let e = pc.lastError, !e.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                Button {
+                    withAnimation(appSpring) { open.toggle() }
+                } label: {
+                    HStack(spacing: 6) {
+                        Text("Last PC error").font(.system(size: 13, weight: .semibold))
+                        Image(systemName: open ? "chevron.up" : "chevron.down").font(.system(size: 10, weight: .bold))
+                        Spacer()
+                    }
+                    .foregroundStyle(Theme.textSecondary)
+                }
+                .buttonStyle(.plain)
+                if open {
+                    Text(e)
+                        .font(.system(size: 11).monospaced())
+                        .foregroundStyle(Theme.textTertiary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+}
+
+// MARK: Composer
+
+/// "PC" / "iPhone" on the Generate button (only when the PC can be used).
+struct RouteBadge: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        if pc.mode != .phone {
+            Text(pc.isActive ? "PC" : "iPhone")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 5)
+                .frame(height: 15)
+                .background(Capsule().fill(pc.isActive ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Color.black.opacity(0.75))))
+                .overlay(Capsule().stroke(Color.white.opacity(0.25), lineWidth: 0.5))
+                .fixedSize()
+                .offset(x: 6, y: -6)
+                .allowsHitTesting(false)
+                .accessibilityLabel(pc.isActive ? "Made on your PC" : "Made on this iPhone")
+        }
+    }
+}
+
+/// The LoRA chip when the PC makes the pictures: the PC's LoRA files.
+struct PCLoRAChipView: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        let active: Int = pc.enabledLoRAs.count
+        let rows: Int = max(1, pc.lists.loras.count)
+        ThemedPopover(width: 300, estimate: 48 + CGFloat(rows) * 52, label: {
+            PillLabel(text: active > 0 ? "PC LoRA · \(active)" : "PC LoRA",
+                      systemImage: "slider.horizontal.below.square.filled.and.square", highlighted: active > 0)
+                .fixedSize()
+        }) { (close: @escaping () -> Void) in
+            PCLoRAPopupContent()
+        }
+        .accessibilityLabel(active > 0 ? "\(active) PC LoRAs active" : "PC LoRAs")
+    }
+}
+
+struct PCLoRAPopupContent: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ThemedMenuHeader(text: "LoRAs on your PC", trailing: "\(pc.enabledLoRAs.count) on")
+            if pc.lists.loras.isEmpty {
+                LoRAPopupNote(text: "No LoRAs found on the PC (ComfyUI/models/loras). Tap Test in Settings › Engine to read them again.")
+            }
+            ForEach(pc.lists.loras, id: \.self) { (name: String) in
+                PCLoRARow(name: name)
+            }
+        }
+        .padding(6)
+    }
+}
+
+struct PCLoRARow: View {
+    let name: String
+    @ObservedObject private var pc: PCLink = PCLink.shared
+    @State private var weight: Double = 1.0
+
+    private var on: Bool { pc.loras[name] != nil }
+    private var speed: Bool { SpeedLoRAInfo.detect((name as NSString).lastPathComponent) != nil }
+
+    private var onBinding: Binding<Bool> {
+        Binding(get: { on }, set: { (v: Bool) in
+            Haptics.light()
+            withAnimation(appSpring) { pc.setLoRA(name, on: v) }
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(PCLink.displayName(name))
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.textPrimary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if speed { LoRATinyBadge(text: "Speed", highlighted: true) }
+                }
+                Spacer(minLength: 6)
+                Toggle("", isOn: onBinding)
+                    .labelsHidden()
+                    .tint(Theme.accent)
+                    .scaleEffect(0.8)
+                    .frame(width: 44)
+            }
+            if on {
+                LoRAPopupSlider(weight: $weight) { (w: Double) in pc.setLoRAWeight(name, w) }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .frame(minHeight: ThemedMenuLayout.rowHeight)
+        .background {
+            if on {
+                RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.white.opacity(0.06))
+            }
+        }
+        .onAppear { weight = min(2, max(0, pc.loras[name] ?? 1.0)) }
+    }
+}
+
+extension PCLink {
+    /// Model menu rows for the PC's models (the "PC" section).
+    func modelMenuItems() -> [ThemedMenuItem] {
+        guard mode != .phone else { return [] }
+        var items: [ThemedMenuItem] = [ThemedMenuItem.divider(),
+                                       ThemedMenuItem(title: "On my PC", subtitle: system?.gpu ?? "ComfyUI",
+                                                      systemImage: "desktopcomputer", disabled: true)]
+        if lists.checkpoints.isEmpty {
+            items.append(ThemedMenuItem(title: "No PC models yet", subtitle: "Settings › Engine › Test",
+                                        systemImage: "exclamationmark.triangle", disabled: true))
+        }
+        let current: String? = effectiveModel
+        for name in lists.checkpoints {
+            items.append(ThemedMenuItem(title: PCLink.displayName(name), subtitle: PCLink.isSDXLName(name) ? "SDXL · PC" : "SD 1.5 · PC",
+                                        systemImage: "desktopcomputer", selected: isActive && current == name,
+                                        action: { [weak self] in
+                self?.model = name
+                if self?.mode == .phone { self?.mode = .pc }
+            }))
+        }
+        return items
+    }
+}

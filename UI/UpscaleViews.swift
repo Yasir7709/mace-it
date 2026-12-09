@@ -97,6 +97,12 @@ enum UpscaleActions {
 
     static func start(_ item: GalleryItem, factor: Int, models: ModelStore, generator: GenerationController,
                       gallery: GalleryStore, app: AppState) {
+        // "Use my PC": the PC's upscale model when the PC makes the pictures.
+        if PCLink.shared.isActive && PCLink.shared.effectiveUpscaler != nil {
+            Haptics.light()
+            generator.upscaleOnPC(item, factor: factor, gallery: gallery)
+            return
+        }
         guard let upscaler = models.activeUpscaler else {
             app.showToast(noUpscalerNote)
             return
@@ -116,7 +122,7 @@ struct UpscaleContextButtons: View {
     @EnvironmentObject private var gallery: GalleryStore
 
     var body: some View {
-        if models.activeUpscaler == nil {
+        if models.activeUpscaler == nil && !(PCLink.shared.isActive && PCLink.shared.effectiveUpscaler != nil) {
             Button {
                 app.showToast(UpscaleActions.noUpscalerNote)
             } label: {

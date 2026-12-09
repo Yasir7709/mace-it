@@ -14,6 +14,7 @@ struct AdvancedSettings: View {
     @State private var openAbout = false
     @State private var openChat = false
     @State private var openModels = false
+    @State private var openEngine = false
 
     var body: some View {
         CollapsibleSection(title: "Generation", systemImage: "sparkles", open: $openGeneration) {
@@ -34,6 +35,10 @@ struct AdvancedSettings: View {
         }
         CollapsibleSection(title: "Storage", systemImage: "internaldrive", open: $openStorage) {
             StorageContent()
+        }
+        CollapsibleSection(title: "Engine", systemImage: "desktopcomputer", open: $openEngine) {
+            EngineSettingsCard()
+                .padding(.vertical, 6)
         }
         CollapsibleSection(title: "Models", systemImage: "key", open: $openModels) {
             ModelAccountsContent()

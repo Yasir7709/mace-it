@@ -1,0 +1,249 @@
+import Foundation
+
+/// Where pictures are made.
+enum EngineRoute {
+    case phone
+    case pc
+}
+
+/// A ComfyUI API workflow the person imported (Settings › Engine › Custom workflows).
+struct CustomWorkflow: Codable, Identifiable, Equatable {
+    var id: String
+    var name: String
+}
+
+/// "Use my PC": ComfyUI on the person's own PC (home Wi-Fi or Tailscale). Settings, the
+/// connection state (checked fast, cached for 30 s), the PC's model lists and choices.
+@MainActor
+final class PCLink: ObservableObject {
+    static let shared = PCLink()
+
+    enum Mode: String, CaseIterable {
+        case phone, pc, auto
+        var title: String {
+            switch self {
+            case .phone: return "This iPhone"
+            case .pc: return "My PC"
+            case .auto: return "Auto"
+            }
+        }
+    }
+
+    enum Status: Equatable {
+        case unknown
+        case checking
+        case connected(ComfySystem)
+        case failed(String)
+    }
+
+    @Published var mode: Mode {
+        didSet { UserDefaults.standard.set(mode.rawValue, forKey: "pc.mode") }
+    }
+    @Published var address: String {
+        didSet {
+            UserDefaults.standard.set(address, forKey: "pc.address")
+            if oldValue != address { status = .unknown; lastCheck = nil }
+        }
+    }
+    @Published private(set) var status: Status = .unknown
+    @Published private(set) var lastCheck: Date?
+    @Published private(set) var lists: ComfyLists
+    /// The PC model (checkpoint file name), remembered.
+    @Published var model: String? {
+        didSet { UserDefaults.standard.set(model, forKey: "pc.model") }
+    }
+    /// PC LoRAs that are on → weight.
+    @Published var loras: [String: Double] {
+        didSet { saveJSON(loras, key: "pc.loras") }
+    }
+    @Published var upscaler: String? {
+        didSet { UserDefaults.standard.set(upscaler, forKey: "pc.upscaler") }
+    }
+    /// The full text of the last PC error (shown in Settings › Engine).
+    @Published var lastError: String?
+    @Published private(set) var workflows: [CustomWorkflow]
+    /// The custom workflow used for new pictures (nil = the built-in one).
+    @Published var activeWorkflowID: String? {
+        didSet { UserDefaults.standard.set(activeWorkflowID, forKey: "pc.workflow") }
+    }
+
+    private init() {
+        let d = UserDefaults.standard
+        mode = Mode(rawValue: d.string(forKey: "pc.mode") ?? "") ?? .phone
+        address = d.string(forKey: "pc.address") ?? ""
+        model = d.string(forKey: "pc.model")
+        upscaler = d.string(forKey: "pc.upscaler")
+        activeWorkflowID = d.string(forKey: "pc.workflow")
+        lists = PCLink.loadJSON(ComfyLists.self, key: "pc.lists") ?? ComfyLists()
+        loras = PCLink.loadJSON([String: Double].self, key: "pc.loras") ?? [:]
+        workflows = PCLink.loadJSON([CustomWorkflow].self, key: "pc.workflows") ?? []
+    }
+
+    var client: ComfyClient? { ComfyClient(address: address) }
+
+    var system: ComfySystem? {
+        if case .connected(let s) = status { return s }
+        return nil
+    }
+
+    /// The engine the next picture will use (for the badge): PC in "My PC", or in Auto
+    /// when the PC answered last time.
+    var isActive: Bool {
+        switch mode {
+        case .phone: return false
+        case .pc: return true
+        case .auto: return system != nil
+        }
+    }
+
+    /// Auto: the cached answer when it's fresh (30 s), nil when it must be checked again.
+    var freshReachability: Bool? {
+        guard let t = lastCheck, Date().timeIntervalSince(t) < 30 else { return nil }
+        switch status {
+        case .connected: return true
+        case .failed: return false
+        default: return nil
+        }
+    }
+
+    /// The PC model to use: the remembered one if the PC still has it, else the first.
+    var effectiveModel: String? {
+        if let m = model, lists.checkpoints.isEmpty || lists.checkpoints.contains(m) { return m }
+        return lists.checkpoints.first
+    }
+
+    var enabledLoRAs: [(name: String, weight: Double)] {
+        loras.keys.sorted().compactMap { (k: String) -> (name: String, weight: Double)? in
+            guard lists.loras.isEmpty || lists.loras.contains(k), let w = loras[k] else { return nil }
+            return (k, w)
+        }
+    }
+
+    var effectiveUpscaler: String? {
+        if let u = upscaler, lists.upscalers.contains(u) { return u }
+        return lists.upscalers.first { $0.lowercased().contains("x4plus") } ?? lists.upscalers.first
+    }
+
+    // MARK: Checking
+
+    /// Test connection: GPU (GET /system_stats), then the model lists (GET /object_info).
+    @discardableResult
+    func test() async -> Bool {
+        guard let c = client else {
+            status = .failed("Add your PC's address first, e.g. 100.101.102.103:8188.")
+            lastCheck = Date()
+            return false
+        }
+        status = .checking
+        do {
+            let sys = try await c.systemStats()
+            status = .connected(sys)
+            lastCheck = Date()
+            if let l = try? await c.lists() {
+                lists = l
+                saveJSON(l, key: "pc.lists")
+            }
+            return true
+        } catch {
+            let e = error as? ComfyError
+            status = .failed(e?.message ?? ComfyError.unreachableMessage)
+            lastCheck = Date()
+            if let d = e?.details, !d.isEmpty { lastError = d }
+            return false
+        }
+    }
+
+    /// Fast check for Auto (uses the 30 s cache).
+    func checkReachable() async -> Bool {
+        if let fresh = freshReachability { return fresh }
+        return await test()
+    }
+
+    func markUnreachable(_ details: String) {
+        status = .failed(ComfyError.unreachableMessage)
+        lastCheck = Date()
+        lastError = details
+    }
+
+    // MARK: LoRAs
+
+    func setLoRA(_ name: String, on: Bool) {
+        if on { loras[name] = loras[name] ?? 1.0 } else { loras[name] = nil }
+    }
+
+    func setLoRAWeight(_ name: String, _ weight: Double) {
+        loras[name] = min(2, max(-1, (weight * 10).rounded() / 10))
+    }
+
+    /// A speed LoRA among the enabled ones (Hyper / Lightning / LCM / DMD / Turbo).
+    var speedLoRA: SpeedLoRAInfo? {
+        for l in enabledLoRAs {
+            if let s = SpeedLoRAInfo.detect((l.name as NSString).lastPathComponent) { return s }
+        }
+        return nil
+    }
+
+    /// SDXL or SD 1.5, from the PC model's name (SDXL unless it says 1.5).
+    static func isSDXLName(_ name: String) -> Bool {
+        let n = name.lowercased()
+        if n.contains("xl") || n.contains("pony") || n.contains("illustrious") || n.contains("noob") { return true }
+        if n.contains("1.5") || n.contains("sd15") || n.contains("v1-5") || n.contains("sd_15") || n.contains("1_5") { return false }
+        return true
+    }
+
+    // MARK: Custom workflows
+
+    private static var workflowFolder: URL {
+        let url = AppPaths.applicationSupport.appendingPathComponent("Workflows", isDirectory: true)
+        AppPaths.ensureDirectory(url)
+        return url
+    }
+
+    func workflowText(_ id: String) -> String? {
+        try? String(contentsOf: PCLink.workflowFolder.appendingPathComponent(id + ".json"), encoding: .utf8)
+    }
+
+    /// Imports a ComfyUI API-format .json; returns an error message or nil.
+    func importWorkflow(from url: URL) -> String? {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return "The file couldn't be read." }
+        do {
+            try ComfyWorkflow.validate(text)
+        } catch {
+            return error.localizedDescription
+        }
+        let id = UUID().uuidString
+        do {
+            try text.write(to: PCLink.workflowFolder.appendingPathComponent(id + ".json"), atomically: true, encoding: .utf8)
+        } catch {
+            return "Couldn't save it: \(error.localizedDescription)"
+        }
+        workflows.append(CustomWorkflow(id: id, name: url.deletingPathExtension().lastPathComponent))
+        saveJSON(workflows, key: "pc.workflows")
+        return nil
+    }
+
+    func deleteWorkflow(_ w: CustomWorkflow) {
+        try? FileManager.default.removeItem(at: PCLink.workflowFolder.appendingPathComponent(w.id + ".json"))
+        workflows.removeAll { $0.id == w.id }
+        if activeWorkflowID == w.id { activeWorkflowID = nil }
+        saveJSON(workflows, key: "pc.workflows")
+    }
+
+    var activeWorkflow: CustomWorkflow? {
+        guard let id = activeWorkflowID else { return nil }
+        return workflows.first { $0.id == id }
+    }
+
+    // MARK: Saving
+
+    private func saveJSON<T: Encodable>(_ value: T, key: String) {
+        if let d = try? JSONEncoder().encode(value) { UserDefaults.standard.set(d, forKey: key) }
+    }
+
+    private static func loadJSON<T: Decodable>(_ type: T.Type, key: String) -> T? {
+        guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? JSONDecoder().decode(type, from: d)
+    }
+}

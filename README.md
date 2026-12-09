@@ -970,3 +970,46 @@ character's seed, so chat pictures start from the same look.
     aesthetic, absurdres".
 - The Engine chip in Edit / Extend is hidden until Inpaint Pro is installed. Its card stays
   in Models › Editing.
+
+## Update: "Use my PC" (ComfyUI remote engine)
+
+- **Settings › Engine** (Simple and Advanced):
+  - Choose **This iPhone | My PC | Auto**. Auto uses the PC when it answers; the check
+    runs when you tap Generate and is cached for 30 s.
+  - **PC address** (e.g. `100.101.102.103:8188`; Tailscale or home Wi-Fi IP).
+  - **Test** reads the GPU (`/system_stats`) and the PC's model, LoRA, VAE and upscaler
+    lists (`/object_info`).
+  - Pick which upscaler on the PC to use.
+  - **Custom workflows** (API-format .json with `{{prompt}}`, `{{negative}}`, `{{seed}}`,
+    `{{width}}`, `{{height}}`, `{{steps}}`, `{{cfg}}`, `{{model}}`).
+  - **Last PC error** with the full text.
+- Info.plist: `NSLocalNetworkUsageDescription` and ATS `NSAllowsArbitraryLoads`, so
+  plain `http://` / `ws://` reaches Tailscale `100.x` addresses.
+- **Composer:**
+  - The model menu gets an "On my PC" section with the PC's checkpoints; the last one is
+    remembered.
+  - The LoRA chip shows the PC's LoRAs (toggle + weight; speed LoRAs detected like on
+    the iPhone).
+  - The Send button shows a small **PC / iPhone** badge.
+- **Generating:** the app builds the ComfyUI graph and sends it with `POST /prompt`:
+  - New pictures: CheckpointLoaderSimple → LoraLoader (chained) → CLIPSetLastLayer
+    (−CLIP skip) → 2× CLIPTextEncode → EmptyLatentImage (size table, ≤ ~1 MP) → KSampler
+    → VAEDecode → SaveImage.
+  - With a speed LoRA: its steps, CFG 1, `euler` + `sgm_uniform` (LCM: `lcm`). Without
+    one: your steps, CFG and sampler (mapped to ComfyUI names).
+  - Repaint / Extend: the picture and mask are uploaded (`/upload/image`), then
+    LoadImage → VAEEncode → SetLatentNoiseMask (LoadImageMask) with denoise = strength.
+    Extend uses the app's extended canvas with a feathered mask instead of
+    ImagePadForOutpaint. The original is pasted back outside the mask with the soft seam.
+  - Upscale: UpscaleModelLoader + ImageUpscaleWithModel.
+- **Progress:** comes over `ws://<address>/ws?clientId=…` ("PC is loading the model…",
+  "Sampling 5/8", and previews if ComfyUI sends them). The result is read from `/history`
+  and `/view` and saved to the Gallery. Info shows "My PC · GPU", the PC model, LoRAs,
+  steps, CFG, sampler · scheduler, seed, size, the time on the PC and the full prompts.
+- **Stop** sends `POST /interrupt`.
+- **Timeouts and errors:**
+  - Connecting times out after 5 s. A job is stopped only after 5 minutes with no message
+    from the PC.
+  - If the PC drops: a "PC disconnected" popup with **Retry on PC / Make on iPhone**.
+  - ComfyUI errors (missing model, out of memory) are shown in a popup, with the full
+    text in Settings › Engine.

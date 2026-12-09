@@ -613,7 +613,10 @@ struct MetadataSheet: View {
                 LabeledContent("Character", value: name)
             }
             LabeledContent("Model", value: m.modelName)
-            LabeledContent("Engine", value: m.engine.displayName)
+            LabeledContent("Engine", value: m.remoteEngine ?? m.engine.displayName)
+            if let t = m.remoteSeconds {
+                LabeledContent("Time on PC", value: String(format: "%.1f s (queue → done)", t))
+            }
             LabeledContent("Mode", value: m.mode.displayName)
             LabeledContent("Size", value: "\(m.width)×\(m.height)")
             LabeledContent("Steps", value: "\(m.steps)")
@@ -621,7 +624,7 @@ struct MetadataSheet: View {
                 LabeledContent("Steps run", value: run)
             }
             LabeledContent("CFG scale", value: m.cfgNote ?? GenerationController.format(m.cfgScale))
-            LabeledContent("Sampler", value: m.sampler.displayName)
+            LabeledContent("Sampler", value: m.remoteSampler ?? m.sampler.displayName)
             seedRow
             extraSettings
         }

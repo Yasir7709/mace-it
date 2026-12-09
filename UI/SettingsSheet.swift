@@ -142,6 +142,8 @@ struct SimpleSettings: View {
         ImageSettingsCard()
         SettingsSectionTitle(text: "General")
         GeneralSettingsCard(showHiresFix: true)
+        SettingsSectionTitle(text: "Engine")
+        EngineSettingsCard()
     }
 }
 

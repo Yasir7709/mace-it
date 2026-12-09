@@ -75,6 +75,12 @@ struct ImageMetadata: Codable, Hashable {
     var tiledVAENote: String? = nil
     /// "1 (speed LoRA)" when Repaint / Extend used CFG 1 for a speed LoRA.
     var cfgNote: String? = nil
+    /// Made on the person's PC: "My PC · AMD Radeon RX 5700 XT".
+    var remoteEngine: String? = nil
+    /// ComfyUI sampler / scheduler used on the PC ("euler · sgm_uniform").
+    var remoteSampler: String? = nil
+    /// Time on the PC from queued to done.
+    var remoteSeconds: Double? = nil
     /// Prompt helper ("Auto-improve my prompts"): what was typed and what the helper wrote.
     var originalPrompt: String? = nil
     var helperPrompt: String? = nil

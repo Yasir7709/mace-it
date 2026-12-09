@@ -275,6 +275,7 @@ private var tokenCounter: some View {
                     CircleIconButton(systemName: "arrow.up", size: 42, filled: true) {
                         send()
                     }
+                    .overlay(alignment: .topTrailing) { RouteBadge() }
                     .opacity(needsPhoto ? 0.4 : 1)
                     .accessibilityLabel("Add to queue")
                     .transition(.scale.combined(with: .opacity))
@@ -301,6 +302,7 @@ private var tokenCounter: some View {
             CircleIconButton(systemName: "arrow.up", size: 42, filled: true) {
                 send()
             }
+            .overlay(alignment: .topTrailing) { RouteBadge() }
             .opacity(needsPhoto ? 0.4 : 1)
             .accessibilityLabel("Send")
             .transition(.scale.combined(with: .opacity))
@@ -363,6 +365,7 @@ private var tokenCounter: some View {
 /// Frosted pills floating above the composer: the model menu, then every aspect
 /// ratio as its own pill (selected = solid white with black text).
 struct QuickChips: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var models: ModelStore
@@ -378,7 +381,11 @@ struct QuickChips: View {
                 HStack(spacing: 8) {
                     modelMenu
                     modelStatus
-                    LoRAChipView()
+                    if pc.isActive {
+                        PCLoRAChipView()
+                    } else {
+                        LoRAChipView()
+                    }
                     ImagesChipView()
                     AspectChipView()
                     if app.mode == .edit && models.selectedModel?.isSDXL == true {
@@ -477,6 +484,7 @@ struct QuickChips: View {
                 settingsStore.ensureSamplerSupported(by: model.engine)
             }))
         }
+        items.append(contentsOf: pc.modelMenuItems())
         items.append(ThemedMenuItem.divider())
         items.append(ThemedMenuItem(title: "Models & LoRAs…", systemImage: "square.stack.3d.up",
                                     action: { app.showModelsSheet = true }))
@@ -521,7 +529,8 @@ struct QuickChips: View {
 
     private var modelMenu: some View {
         ThemedMenu(items: modelItems, title: "Model", width: 280, arrowEdge: .bottom) {
-            PillLabel(text: models.activeModelName, systemImage: "cube", showsChevron: true, maxCharacters: 14)
+            PillLabel(text: pc.isActive ? (pc.effectiveModel.map { PCLink.displayName($0) } ?? "PC") : models.activeModelName,
+                      systemImage: pc.isActive ? "desktopcomputer" : "cube", showsChevron: true, maxCharacters: 14)
         }
         .accessibilityLabel("Model")
     }
