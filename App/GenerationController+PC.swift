@@ -131,16 +131,15 @@ extension GenerationController {
         var s = r.settings
         s.clamp()
         let xl = PCLink.isSDXLName(model)
-        var steps = s.steps
-        var cfg = s.cfgScale
-        var mapped = ComfyWorkflow.sampler(s.sampler)
+        // The person's own steps / CFG / sampler, exactly (a speed LoRA's preset is only
+        // the default set when it's turned on).
+        let steps = s.steps
+        let cfg = s.cfgScale
+        let mapped = ComfyWorkflow.sampler(s.sampler)
         var speedNote: String? = nil
         if let speed = pc.speedLoRA {
-            // Speed LoRA (Hyper / Lightning / DMD / Turbo / LCM): its own steps, CFG 1.
-            steps = speed.steps
-            cfg = 1.0
-            mapped = speed.kind == .lcm ? ("lcm", "sgm_uniform") : ("euler", "sgm_uniform")
-            speedNote = "\(speed.kind.label) speed LoRA: \(steps) steps · CFG 1 · \(mapped.name) · \(mapped.scheduler)"
+            speedNote = speed.matches(s) ? "\(speed.kind.label) speed LoRA · recommended settings"
+                : "\(speed.kind.label) speed LoRA · your settings (recommended: \(speed.steps) steps · CFG \(GenerationController.format(speed.cfg)) · \(speed.sampler.displayName))"
         }
         var width = s.width, height = s.height
         if xl && (min(width, height) < 512 || max(width, height) < 640) {

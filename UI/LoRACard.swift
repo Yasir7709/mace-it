@@ -158,7 +158,7 @@ struct LoRACard: View {
                          menu: menuButton, onDisabledTap: explainDisabled)
             LoRAPillRow(compat: compat, speed: lora.speed?.kind,
                         familyText: "\(lora.familyValue.displayName) LoRA",
-                        sizeText: AppPaths.formatBytes(lora.sizeBytes))
+                        sizeText: AppPaths.formatBytes(lora.sizeBytes), speedSteps: lora.speed?.steps)
             if expanded {
                 LoRAWeightRow(weight: $weight) { (w: Double) in models.setLoRAWeight(lora.id, w) }
                 fastSettingsRow
@@ -342,12 +342,13 @@ struct LoRAPillRow: View {
     let speed: SpeedLoRAKind?
     let familyText: String
     let sizeText: String
+    var speedSteps: Int? = nil
 
     var body: some View {
         FlowLayout(spacing: 6, lineSpacing: 5) {
             CompatibilityBadge(compat: compat)
             if let kind = speed {
-                SpeedBadge(kind: kind)
+                SpeedBadge(kind: kind, steps: speedSteps)
             }
             BadgePill(item: BadgeItem(text: familyText, color: nil))
             BadgePill(item: BadgeItem(text: sizeText, color: nil))

@@ -68,6 +68,7 @@ struct GenerationSettingsContent: View {
     var body: some View {
         let s = settingsStore.settings
         CompactSlider(title: "Steps", topic: .steps, value: stepsBinding, range: 1...50, step: 1, valueText: "\(s.steps)")
+        SpeedPresetHint()
         CompactSlider(title: "CFG", topic: .cfg, value: $settingsStore.settings.cfgScale, range: 1...20, step: 0.5,
                       valueText: GenerationController.format(s.cfgScale))
         SettingsHairline()

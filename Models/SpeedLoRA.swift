@@ -24,6 +24,17 @@ struct SpeedLoRAInfo: Equatable {
     let sampler: Sampler
     let weight: Double
 
+    /// ComfyUI-style scheduler of the preset ("sgm_uniform" for every speed LoRA).
+    var scheduler: String { "sgm_uniform" }
+
+    /// "Speed · 4 steps" (LoRA list badge).
+    var badge: String { "Speed · \(steps) steps" }
+
+    /// The settings already are this preset.
+    func matches(_ s: GenerationSettings) -> Bool {
+        s.steps == steps && abs(s.cfgScale - cfg) < 0.01 && s.sampler == sampler
+    }
+
     /// e.g. "4 steps · CFG 1 · Euler · Trailing"
     var summary: String {
         "\(steps) steps · CFG \(cfg == cfg.rounded() ? String(Int(cfg)) : String(format: "%.1f", cfg)) · \(sampler.displayName)"
@@ -65,9 +76,10 @@ struct SpeedLoRAInfo: Equatable {
         case .dmd2:
             return SpeedLoRAInfo(kind: k, steps: clamp(steps ?? 4), cfg: 1, sampler: .lcm, weight: weight)
         case .lcm:
-            return SpeedLoRAInfo(kind: k, steps: clamp(steps ?? 6), cfg: 1.5, sampler: .lcm, weight: weight)
+            return SpeedLoRAInfo(kind: k, steps: clamp(steps ?? 6), cfg: 1, sampler: .lcm, weight: weight)
         case .turbo:
-            return SpeedLoRAInfo(kind: k, steps: clamp(steps ?? 6), cfg: 2, sampler: .eulerATrailing, weight: weight)
+            // Other speed LoRAs: the Hyper 8-step preset (8 steps · CFG 1 · euler · sgm_uniform).
+            return SpeedLoRAInfo(kind: k, steps: clamp(steps ?? 8), cfg: 1, sampler: .eulerTrailing, weight: weight)
         }
     }
 

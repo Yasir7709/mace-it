@@ -170,8 +170,8 @@ struct LoRAPopupBadges: View {
 
     var body: some View {
         HStack(spacing: 5) {
-            if lora.speed != nil {
-                LoRATinyBadge(text: "Speed", highlighted: true)
+            if let sp = lora.speed {
+                LoRATinyBadge(text: sp.badge, highlighted: true)
             }
             LoRATinyBadge(text: AppPaths.formatBytes(lora.sizeBytes), highlighted: false)
         }

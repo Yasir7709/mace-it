@@ -295,16 +295,42 @@ struct PCLoRAPopupContent: View {
 struct PCLoRARow: View {
     let name: String
     @ObservedObject private var pc: PCLink = PCLink.shared
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var app: AppState
     @State private var weight: Double = 1.0
 
     private var on: Bool { pc.loras[name] != nil }
-    private var speed: Bool { SpeedLoRAInfo.detect((name as NSString).lastPathComponent) != nil }
+    private var preset: SpeedLoRAInfo? { SpeedLoRAInfo.detect((name as NSString).lastPathComponent) }
 
     private var onBinding: Binding<Bool> {
         Binding(get: { on }, set: { (v: Bool) in
             Haptics.light()
-            withAnimation(appSpring) { pc.setLoRA(name, on: v) }
+            withAnimation(appSpring) { toggle(v) }
         })
+    }
+
+    /// Speed LoRAs: one at a time; turning one on sets its preset once, turning it off
+    /// brings the person's previous settings back.
+    private func toggle(_ v: Bool) {
+        guard let sp = preset else {
+            pc.setLoRA(name, on: v)
+            return
+        }
+        if v {
+            let others: [String] = pc.loras.keys.filter { (k: String) -> Bool in
+                k != name && SpeedLoRAInfo.detect((k as NSString).lastPathComponent) != nil
+            }
+            for k in others { pc.setLoRA(k, on: false) }
+            if !others.isEmpty { app.showToast("Only one speed LoRA at a time: the other was turned off") }
+            pc.setLoRA(name, on: true)
+            FastSettings.usePC(name, info: sp, settings: settingsStore)
+            app.showToast("Speed LoRA on: \(sp.summary). You can change them; turning it off brings yours back.")
+        } else {
+            pc.setLoRA(name, on: false)
+            if FastSettings.restorePC(settings: settingsStore) {
+                app.showToast("Speed LoRA off: your previous settings are back")
+            }
+        }
     }
 
     var body: some View {
@@ -316,7 +342,7 @@ struct PCLoRARow: View {
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(1)
                         .truncationMode(.middle)
-                    if speed { LoRATinyBadge(text: "Speed", highlighted: true) }
+                    if let sp = preset { LoRATinyBadge(text: sp.badge, highlighted: true) }
                 }
                 Spacer(minLength: 6)
                 Toggle("", isOn: onBinding)
@@ -362,5 +388,41 @@ extension PCLink {
             }))
         }
         return items
+    }
+}
+
+// MARK: Speed LoRA preset hint (Settings › Generation, next to Steps)
+
+/// "Not the recommended speed settings" + "Reset to recommended", only when a speed LoRA is
+/// on and the steps / CFG / sampler differ from its preset. Nothing is changed by itself.
+struct SpeedPresetHint: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var preset: SpeedLoRAInfo? {
+        if pc.isActive { return pc.speedLoRA }
+        return models.activeEngine == .mlx ? models.activeSpeedLoRA?.speed : nil
+    }
+
+    var body: some View {
+        if let sp = preset, !sp.matches(settingsStore.settings) {
+            HStack(alignment: .center, spacing: 8) {
+                Text("Not the recommended speed settings (\(sp.summary))")
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.32))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 4)
+                SmallPillButton(title: "Reset to recommended", systemImage: "arrow.counterclockwise", filled: false) {
+                    Haptics.light()
+                    settingsStore.silently { (s: inout GenerationSettings) in
+                        s.steps = sp.steps
+                        s.cfgScale = sp.cfg
+                        s.sampler = sp.sampler
+                    }
+                }
+            }
+            .padding(.bottom, 6)
+        }
     }
 }

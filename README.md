@@ -1013,3 +1013,22 @@ character's seed, so chat pictures start from the same look.
   - If the PC drops: a "PC disconnected" popup with **Retry on PC / Make on iPhone**.
   - ComfyUI errors (missing model, out of memory) are shown in a popup, with the full
     text in Settings › Engine.
+
+## Update: speed LoRA presets are defaults, never forced
+
+- When you turn a speed LoRA on (iPhone LoRAs or the PC's), its preset is set once:
+  - DMD2: 4 steps · CFG 1 · LCM
+  - Hyper 8-step / 4-step: 8 / 4 steps · CFG 1 · Euler Trailing (sgm_uniform)
+  - Lightning 4/8-step: 4 / 8 steps · CFG 1 · Euler Trailing
+  - LCM: 6 steps · CFG 1 · LCM
+  - Other speed LoRAs: the Hyper 8-step preset
+- After that, your steps, CFG and sampler are used exactly, on the iPhone and the PC, for
+  Generate, Repaint and Extend. Edits no longer force CFG 1, and the PC no longer forces
+  the preset. Info shows the values really used (PC pictures also show whether they
+  match the recommended settings).
+- Settings › Generation shows "Not the recommended speed settings" with **Reset to
+  recommended** next to Steps when your values differ.
+- Only one speed LoRA can be on at a time: turning one on turns the other off, with a short
+  note.
+- Turning the speed LoRA off brings back your previous normal settings.
+- LoRA badges show the preset, e.g. "Speed · 4 steps".

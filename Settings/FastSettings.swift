@@ -33,7 +33,7 @@ enum FastSettings {
     static func use(_ lora: ImportedLoRA, settings: SettingsStore, models: ModelStore) {
         guard let info = lora.speed else { return }
         let current = settings.settings
-        if activeLoRAID == nil {
+        if activeLoRAID == nil && activePCLoRA == nil {
             let backup = Backup(steps: current.steps, cfg: current.cfgScale, sampler: current.sampler,
                                 hiresFix: current.hiresFix, qualityLevel: current.qualityLevel,
                                 presetName: current.presetName, loraWeight: lora.weight)
@@ -55,6 +55,56 @@ enum FastSettings {
         settings.currentSpeed = info
         if !lora.enabled { models.setLoRAEnabled(lora.id, true) }
         models.setLoRAWeight(lora.id, info.weight)
+    }
+
+    // MARK: PC speed LoRAs ("Use my PC": LoRA files on the PC)
+
+    private static let pcKey = "fastSettingsPCLoRA"
+
+    /// The PC speed LoRA whose preset is in use (file name), nil = none.
+    static var activePCLoRA: String? { UserDefaults.standard.string(forKey: pcKey) }
+
+    /// A PC speed LoRA was turned on: its preset once (the person's values are kept as
+    /// a backup and come back when it's turned off).
+    static func usePC(_ name: String, info: SpeedLoRAInfo, settings: SettingsStore) {
+        let current = settings.settings
+        if activePCLoRA == nil && activeLoRAID == nil {
+            let backup = Backup(steps: current.steps, cfg: current.cfgScale, sampler: current.sampler,
+                                hiresFix: current.hiresFix, qualityLevel: current.qualityLevel,
+                                presetName: current.presetName, loraWeight: 1.0)
+            if let data = try? JSONEncoder().encode(backup) {
+                UserDefaults.standard.set(data, forKey: backupKey)
+            }
+        }
+        UserDefaults.standard.set(name, forKey: pcKey)
+        settings.silently { (s: inout GenerationSettings) in
+            s.steps = info.steps
+            s.cfgScale = info.cfg
+            s.sampler = info.sampler
+            s.hiresFix = false
+            s.presetName = nil
+        }
+    }
+
+    /// The PC speed LoRA was turned off: the person's previous settings come back.
+    @discardableResult
+    static func restorePC(settings: SettingsStore) -> Bool {
+        guard activePCLoRA != nil else { return false }
+        UserDefaults.standard.removeObject(forKey: pcKey)
+        guard activeLoRAID == nil else { return false }
+        defer { UserDefaults.standard.removeObject(forKey: backupKey) }
+        guard let data = UserDefaults.standard.data(forKey: backupKey),
+              let b = try? JSONDecoder().decode(Backup.self, from: data) else { return false }
+        settings.silently { (s: inout GenerationSettings) in
+            s.steps = b.steps
+            s.cfgScale = b.cfg
+            s.sampler = b.sampler
+            s.hiresFix = b.hiresFix
+            s.qualityLevel = b.qualityLevel == .fast ? nil : b.qualityLevel
+            s.presetName = b.presetName
+            s.clamp()
+        }
+        return true
     }
 
     /// Called when the enabled LoRAs change. Returns true when settings were restored.

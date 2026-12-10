@@ -350,6 +350,22 @@ struct RootView: View {
 
     /// A speed LoRA was turned on or off: keep "Fast" in step and restore settings.
     private func speedLoRAsChanged() {
+        // Only ONE speed LoRA at a time: the one just turned on stays.
+        let speedOn: [ImportedLoRA] = models.enabledLoRAs.filter { (l: ImportedLoRA) -> Bool in l.speed != nil }
+        let current: UUID? = FastSettings.activeLoRAID
+        if speedOn.count > 1 {
+            let keep: ImportedLoRA = speedOn.first { $0.id != current } ?? speedOn[0]
+            for l in speedOn where l.id != keep.id { models.setLoRAEnabled(l.id, false) }
+            app.showToast("Only one speed LoRA at a time: “\(keep.displayName)” is on, the other was turned off")
+        }
+        // A speed LoRA was just turned on: its preset once (a default, then yours to change).
+        if let l = models.enabledLoRAs.first(where: { $0.speed != nil }), l.id != current,
+           models.activeEngine == .mlx, let sp = l.speed {
+            FastSettings.use(l, settings: settingsStore, models: models)
+            settingsStore.currentSpeed = sp
+            app.showToast("Speed LoRA on: \(sp.summary). You can change them; turning it off brings yours back.")
+            return
+        }
         settingsStore.currentSpeed = models.activeSpeedLoRA?.speed
         if FastSettings.restoreIfNeeded(settings: settingsStore, models: models) {
             app.showToast("Speed LoRA off: your previous settings are back")

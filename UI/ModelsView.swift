@@ -290,11 +290,13 @@ struct CompatibilityBadge: View {
 /// Yellow "⚡ Speed" badge for Lightning / Hyper-SD / DMD2 / LCM / Turbo LoRAs.
 struct SpeedBadge: View {
     let kind: SpeedLoRAKind
+    /// The preset's steps ("Speed · 4 steps").
+    var steps: Int? = nil
 
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: "bolt.fill").font(.system(size: 9, weight: .bold))
-            Text("Speed").font(.system(size: 10, weight: .bold))
+            Text(steps.map { "Speed · \($0) steps" } ?? "Speed").font(.system(size: 10, weight: .bold))
         }
         .padding(.horizontal, 6)
         .padding(.vertical, 2)

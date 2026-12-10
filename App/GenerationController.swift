@@ -321,13 +321,9 @@ final class GenerationController: ObservableObject {
             s.strength = ExtendTuning.strength
             s.steps = ExtendTuning.steps(s.steps, speedLoRA: kind == .mlx && loras.contains { $0.speed != nil })
         }
-        // Repaint / Extend with a speed LoRA (Hyper / Lightning / LCM / DMD / Turbo): CFG 1,
-        // one UNet pass per step instead of two, which is what the LoRA is made for.
         activeCFGNote = nil
-        if mode == .edit && mask != nil && inputImage != nil && kind == .mlx && loras.contains(where: { $0.speed != nil }) {
-            s.cfgScale = 1.0
-            activeCFGNote = "1 (speed LoRA)"
-        }
+        // (The speed LoRA's preset is only a default set when it's turned on; the
+        // person's own steps / CFG / sampler are always used as they are.)
         // SDXL (MLX): no hi-res fix (already high resolution) and SDXL-sized images.
         let isXL = model?.isSDXL == true
         if isXL && kind == .mlx {
