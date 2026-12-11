@@ -49,6 +49,11 @@ final class PCChatStats: @unchecked Sendable {
     }
 }
 
+/// Which chat model setting a PC model is picked for.
+enum PCChatRole: String {
+    case assistant, character, helper
+}
+
 /// What one request needs (crosses into the streaming task).
 struct PCChatRequest: Sendable {
     let base: URL
@@ -176,6 +181,44 @@ final class PCChat: ObservableObject {
         }
     }
 
+    // MARK: PC model per role (picked in Settings › Chat / the chat header)
+
+    /// The LM Studio model picked for this role (nil = an iPhone model is used).
+    func pcModel(for role: PCChatRole) -> String? {
+        UserDefaults.standard.string(forKey: "pcchat.role." + role.rawValue)
+    }
+
+    func choose(_ model: String?, for role: PCChatRole) {
+        UserDefaults.standard.set(model, forKey: "pcchat.role." + role.rawValue)
+        if model != nil { forceLocal = false }
+        objectWillChange.send()
+    }
+
+    /// This role's chats go to the PC (a PC model is picked, or the engine is My PC / Auto).
+    func usesPC(_ role: PCChatRole) -> Bool {
+        guard !forceLocal, baseURL != nil else { return false }
+        if pcModel(for: role) != nil { return true }
+        return role != .helper && isAvailable
+    }
+
+    /// The model used for the request being made (the role's pick, else the engine's).
+    var activeModel: String?
+
+    /// Where this role's message goes. A picked PC model always means the PC.
+    func decide(role: PCChatRole) async -> Route {
+        if forceLocal || baseURL == nil { activeModel = nil; return .phone }
+        if let m = pcModel(for: role) {
+            let fresh: Bool = lastCheck.map { Date().timeIntervalSince($0) < 30 } ?? false
+            var ok: Bool
+            if fresh, case .ok = status { ok = true } else if fresh, case .failed = status { ok = false } else { ok = await test() }
+            activeModel = m
+            return ok ? .pc : .unreachable
+        }
+        activeModel = nil
+        if role == .helper { return .phone }
+        return await decide()
+    }
+
     /// Where this message goes: the PC, the iPhone, or the PC was wanted but can't be reached.
     func decide() async -> Route {
         if forceLocal || PCLink.shared.mode == .phone || baseURL == nil { return .phone }
@@ -229,7 +272,7 @@ final class PCChat: ObservableObject {
 
     func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Double, topP: Double,
                      thinking: Bool) -> AsyncThrowingStream<String, Error> {
-        guard let base = baseURL, let m = effectiveModel else {
+        guard let base = baseURL, let m = activeModel ?? effectiveModel else {
             return AsyncThrowingStream { (c: AsyncThrowingStream<String, Error>.Continuation) in
                 c.finish(throwing: PCChatError.noModel)
             }

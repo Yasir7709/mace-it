@@ -3,53 +3,65 @@ import SwiftUI
 /// Settings › Chat: "Assistant model" and "Character model".
 struct ChatModelPickers: View {
     @ObservedObject private var chatModels: ChatModelStore = ChatModelStore.shared
+    @ObservedObject private var pcChat: PCChat = PCChat.shared
 
     private var assistantItems: [ThemedMenuItem] {
-        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Automatic", subtitle: "Qwen3.5 4B when installed",
-                                                      selected: chatModels.assistantRepo == nil,
-                                                      action: { chatModels.assistantRepo = nil })]
+        let onPC: Bool = pcChat.pcModel(for: .assistant) != nil
+        var items: [ThemedMenuItem] = pcChat.pcMenuItems(for: .assistant)
+        items.append(ThemedMenuItem(title: "Automatic", subtitle: "Qwen3.5 4B when installed",
+                                    selected: !onPC && chatModels.assistantRepo == nil,
+                                    action: { pcChat.choose(nil, for: .assistant); chatModels.assistantRepo = nil }))
         for m in chatModels.installed {
             items.append(ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
-                                        selected: chatModels.assistantRepo == m.repo,
-                                        action: { chatModels.clearUnsupported(m.repo); chatModels.assistantRepo = m.repo }))
+                                        selected: !onPC && chatModels.assistantRepo == m.repo,
+                                        action: { pcChat.choose(nil, for: .assistant); chatModels.clearUnsupported(m.repo); chatModels.assistantRepo = m.repo }))
         }
         return items
     }
 
     private var helperItems: [ThemedMenuItem] {
-        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Automatic", subtitle: "Smallest uncensored model (fastest)",
-                                                      selected: chatModels.helperRepo == nil,
-                                                      action: { chatModels.helperRepo = nil })]
+        let onPC: Bool = pcChat.pcModel(for: .helper) != nil
+        var items: [ThemedMenuItem] = pcChat.pcMenuItems(for: .helper)
+        items.append(ThemedMenuItem(title: "Automatic", subtitle: "Smallest uncensored model (fastest)",
+                                    selected: !onPC && chatModels.helperRepo == nil,
+                                    action: { pcChat.choose(nil, for: .helper); chatModels.helperRepo = nil }))
         for m in chatModels.installed {
             items.append(ThemedMenuItem(title: m.name, subtitle: AppPaths.formatBytes(m.sizeBytes) + (m.hasVision ? " · can see images" : ""),
-                                        selected: chatModels.helperRepo == m.repo,
-                                        action: { chatModels.clearUnsupported(m.repo); chatModels.helperRepo = m.repo }))
+                                        selected: !onPC && chatModels.helperRepo == m.repo,
+                                        action: { pcChat.choose(nil, for: .helper); chatModels.clearUnsupported(m.repo); chatModels.helperRepo = m.repo }))
         }
         return items
     }
 
     private var characterItems: [ThemedMenuItem] {
-        chatModels.installed.map { (m: InstalledChatModel) -> ThemedMenuItem in
-            ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
-                           selected: chatModels.activeModel?.repo == m.repo,
-                           action: { chatModels.clearUnsupported(m.repo); chatModels.selectedRepo = m.repo })
+        let onPC: Bool = pcChat.pcModel(for: .character) != nil
+        var items: [ThemedMenuItem] = pcChat.pcMenuItems(for: .character)
+        for m in chatModels.installed {
+            items.append(ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil,
+                                        selected: !onPC && chatModels.activeModel?.repo == m.repo,
+                                        action: { pcChat.choose(nil, for: .character); chatModels.clearUnsupported(m.repo); chatModels.selectedRepo = m.repo }))
         }
+        return items
+    }
+
+    private func label(_ role: PCChatRole, _ local: InstalledChatModel?) -> String {
+        pcChat.pcModel(for: role).map { "PC · " + $0 } ?? (local?.name ?? "None")
     }
 
     var body: some View {
         CompactRow(title: "Assistant model", topic: nil) {
             ThemedMenu(items: assistantItems, title: "Assistant model") {
-                ThemedMenuLabel(text: chatModels.assistantModel?.name ?? "None")
+                ThemedMenuLabel(text: label(.assistant, chatModels.assistantModel))
             }
         }
         CompactRow(title: "Prompt helper model", topic: nil) {
             ThemedMenu(items: helperItems, title: "Prompt helper model") {
-                ThemedMenuLabel(text: chatModels.helperModel?.name ?? "None")
+                ThemedMenuLabel(text: label(.helper, chatModels.helperModel))
             }
         }
         CompactRow(title: "Character model", topic: nil) {
             ThemedMenu(items: characterItems, title: "Character model") {
-                ThemedMenuLabel(text: chatModels.activeModel?.name ?? "None")
+                ThemedMenuLabel(text: label(.character, chatModels.activeModel))
             }
         }
         SettingsNote(text: "Characters default to a 4B abliterated model. 3B models are fast but weaker at roleplay.")

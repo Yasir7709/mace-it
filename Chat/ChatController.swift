@@ -59,7 +59,10 @@ final class ChatController: ObservableObject {
     private var engine: ChatEngine { ChatEngine.shared }
 
     /// The current chat model can't see attached images (no vision model yet).
-    var canSeeImages: Bool { PCChat.shared.isAvailable || currentChatModel?.hasVision == true }
+    var canSeeImages: Bool {
+        let role: PCChatRole = characters.currentCharacter?.isAssistantChat == true ? .assistant : .character
+        return PCChat.shared.usesPC(role) || currentChatModel?.hasVision == true
+    }
 
     /// The model of the open chat: the Assistant model or the character model.
     var currentChatModel: InstalledChatModel? {
@@ -140,7 +143,8 @@ final class ChatController: ObservableObject {
     /// After pictures are done, load the chat model again (only while the chat is open).
     private func reloadSoon() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self = self, self.isVisible, !self.isReplying, !self.engine.isLoaded, !PCChat.shared.isAvailable,
+            guard let self = self, self.isVisible, !self.isReplying, !self.engine.isLoaded,
+                  !PCChat.shared.usesPC(self.characters.currentCharacter?.isAssistantChat == true ? .assistant : .character),
                   let generator = self.generator, !generator.isGenerating, generator.queue.isEmpty,
                   generator.pendingUpscales.isEmpty, let model = self.currentChatModel else { return }
             Task { [weak self] in
@@ -340,8 +344,8 @@ final class ChatController: ObservableObject {
     /// prompt, and only when the app decided a picture is allowed.
     private func runReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture) }
-        // "Chat on my PC" (Settings › Engine): LM Studio answers, with the same prompts.
-        let route: PCChat.Route = await PCChat.shared.decide()
+        // "Chat on my PC" (a PC model picked, or Settings › Engine): LM Studio answers, with the same prompts.
+        let route: PCChat.Route = await PCChat.shared.decide(role: .character)
         if route == .unreachable {
             pcChatUnreachable(replyID: replyID)
             return
@@ -1124,7 +1128,7 @@ extension ChatController {
     /// Think; pictures only when clearly asked, with a prompt it writes itself.
     fileprivate func runAssistant(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture, assistant: true) }
-        let route: PCChat.Route = await PCChat.shared.decide()
+        let route: PCChat.Route = await PCChat.shared.decide(role: .assistant)
         if route == .unreachable {
             pcChatUnreachable(replyID: replyID)
             return
@@ -1434,7 +1438,7 @@ extension ChatController {
     func chatInfo(onPC: Bool, local: InstalledChatModel?, replyID: UUID) -> String? {
         var lines: [String] = []
         if onPC {
-            var line = "Engine: My PC (LM Studio) · \(PCChat.shared.effectiveModel ?? "?")"
+            var line = "Engine: My PC (LM Studio) · \(PCChat.shared.activeModel ?? PCChat.shared.effectiveModel ?? "?")"
             if let s = PCChat.shared.stats.text { line += " · " + s }
             lines.append(line)
             if photoBefore(replyID) != nil { lines.append("Image sent to model: yes (JPEG, ≤ 1024 px)") }
@@ -1472,16 +1476,25 @@ extension ChatController {
     /// photos): no thinking, temperature 0.3, ~200 tokens. The chat model is loaded through
     /// the memory manager and must be unloaded by the caller before images are made.
     fileprivate func helperRun(text: String, photo: URL?, choice: HelperStyle) async throws -> HelperResult {
-        let model: InstalledChatModel?
-        if photo != nil {
-            guard let v = visionModel else { throw PromptHelperError.noVision }
-            model = v
+        // A PC model picked for the Prompt helper: LM Studio writes it.
+        let route: PCChat.Route = await PCChat.shared.decide(role: .helper)
+        if route == .unreachable { throw PCChatError.unreachable("Prompt helper model") }
+        defer { if route == .pc && !isReplying { PCChat.shared.routing = false } }
+        if route == .pc {
+            helperStage = "Writing prompt…"
+            try await preparePCChat()
         } else {
-            model = chatModels.helperModel ?? chatModels.activeModel
+            let model: InstalledChatModel?
+            if photo != nil {
+                guard let v = visionModel else { throw PromptHelperError.noVision }
+                model = v
+            } else {
+                model = chatModels.helperModel ?? chatModels.activeModel
+            }
+            guard let m = model else { throw PromptHelperError.noModel }
+            helperStage = engine.loadedRepo == m.repo ? "Writing prompt…" : "Loading helper…"
+            try await ensureLoaded(m)
         }
-        guard let m = model else { throw PromptHelperError.noModel }
-        helperStage = engine.loadedRepo == m.repo ? "Writing prompt…" : "Loading helper…"
-        try await ensureLoaded(m)
         helperStage = "Writing prompt…"
         let imageModel: ImportedModel? = models?.selectedModel
         let style = PromptHelper.style(model: imageModel, choice: choice, text: text)
@@ -1542,6 +1555,7 @@ extension ChatController {
     /// automatically before any picture is made.
     func preloadPromptHelper() {
         guard !isReplying, !helperBusy, !preloadingHelper, let generator = generator, !generator.isGenerating,
+              PCChat.shared.pcModel(for: .helper) == nil,
               generator.queue.isEmpty, let m = chatModels.helperModel, engine.loadedRepo != m.repo,
               chatModels.verified.contains(m.repo) else { return }
         let free = ModelMemoryManager.freeBytes()

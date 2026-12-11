@@ -575,7 +575,7 @@ struct PCThinkChip: View {
     @ObservedObject private var pc: PCLink = PCLink.shared
 
     var body: some View {
-        if chat.isAvailable {
+        if chat.usesPC(assistant ? .assistant : .character) {
             let on: Bool = chat.think(conversation: store.currentConversationID, assistant: assistant)
             Button {
                 Haptics.light()
@@ -600,5 +600,65 @@ struct PCThinkChip: View {
             .buttonStyle(PressableStyle())
             .accessibilityLabel(on ? "Thinking on for this chat" : "Thinking off for this chat")
         }
+    }
+}
+
+// MARK: PC models in the chat model pickers
+
+extension PCChat {
+    /// "On my PC" rows (top of every chat model menu), selectable like iPhone models.
+    func pcMenuItems(for role: PCChatRole) -> [ThemedMenuItem] {
+        guard baseURL != nil, !models.isEmpty else { return [] }
+        let picked: String? = pcModel(for: role)
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "On my PC", subtitle: "LM Studio", systemImage: "desktopcomputer",
+                                                      disabled: true)]
+        for name in models {
+            items.append(ThemedMenuItem(title: name, subtitle: "PC · thinking and photos", systemImage: "desktopcomputer",
+                                        selected: picked == name,
+                                        action: { [weak self] in self?.choose(name, for: role) }))
+        }
+        items.append(ThemedMenuItem.divider())
+        items.append(ThemedMenuItem(title: "On this iPhone", systemImage: "iphone", disabled: true))
+        return items
+    }
+}
+
+/// Chat header: the model this chat uses (PC section first, then the iPhone models).
+struct ChatModelChip: View {
+    let assistant: Bool
+    @ObservedObject private var pcChat: PCChat = PCChat.shared
+    @ObservedObject private var chatModels: ChatModelStore = ChatModelStore.shared
+
+    private var role: PCChatRole { assistant ? .assistant : .character }
+
+    private var items: [ThemedMenuItem] {
+        let pcPick: String? = pcChat.pcModel(for: role)
+        var list: [ThemedMenuItem] = pcChat.pcMenuItems(for: role)
+        let current: InstalledChatModel? = assistant ? chatModels.assistantModel : chatModels.activeModel
+        for m in chatModels.installed {
+            list.append(ThemedMenuItem(title: m.name, subtitle: m.hasVision ? "Can see images" : nil, systemImage: "iphone",
+                                       selected: pcPick == nil && current?.repo == m.repo,
+                                       action: { pick(m) }))
+        }
+        return list
+    }
+
+    private func pick(_ m: InstalledChatModel) {
+        pcChat.choose(nil, for: role)
+        chatModels.clearUnsupported(m.repo)
+        if assistant { chatModels.assistantRepo = m.repo } else { chatModels.selectedRepo = m.repo }
+    }
+
+    private var label: String {
+        if let p = pcChat.pcModel(for: role) { return p }
+        return (assistant ? chatModels.assistantModel : chatModels.activeModel)?.name ?? "Model"
+    }
+
+    var body: some View {
+        ThemedMenu(items: items, title: assistant ? "Assistant model" : "Character model", width: 290) {
+            PillLabel(text: label, systemImage: pcChat.pcModel(for: role) != nil ? "desktopcomputer" : "iphone",
+                      showsChevron: true, maxCharacters: 12)
+        }
+        .accessibilityLabel("Chat model: \(label)")
     }
 }

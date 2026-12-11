@@ -20,7 +20,8 @@ struct ChatView: View {
             ChatHeader(onCreate: { editing = ChatCharacter.blank() },
                        onEdit: { (c: ChatCharacter) in editing = c },
                        onNewChat: { withAnimation(appSpring) { chat.newChat() } })
-            if chatModels.installed.isEmpty {
+            if chatModels.installed.isEmpty
+                && !PCChat.shared.usesPC(characters.currentCharacter?.isAssistantChat == true ? .assistant : .character) {
                 ChatModelBanner {
                     app.modelsShowChat = true
                     app.showModelsSheet = true
@@ -97,6 +98,7 @@ struct ChatHeader: View {
                 ChatCharacterLabel(character: characters.currentCharacter, vibe: characters.currentPersona?.vibe)
             }
             Spacer(minLength: 6)
+            ChatModelChip(assistant: characters.currentCharacter?.isAssistantChat == true)
             Button(action: onNewChat) {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 16, weight: .medium))
@@ -124,6 +126,8 @@ struct ChatCharacterLabel: View {
     private var statusText: String {
         if !chat.status.isEmpty { return chat.status }
         if chat.isReplying { return "typing…" }
+        let role: PCChatRole = character?.isAssistantChat == true ? .assistant : .character
+        if let pc = PCChat.shared.pcModel(for: role) { return "PC · " + pc }
         guard let m = chat.currentChatModel else { return "No chat model" }
         return engine.loadedRepo == m.repo ? "Online · \(m.name)" : m.name
     }
@@ -371,6 +375,9 @@ struct JumpToBottomButton: View {
 
 struct ChatEmptyState: View {
     let character: ChatCharacter?
+    @ObservedObject private var pcChat: PCChat = PCChat.shared
+
+    private var onPC: Bool { pcChat.usesPC(character?.isAssistantChat == true ? .assistant : .character) }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -378,7 +385,8 @@ struct ChatEmptyState: View {
             Text("Say hi to \(character?.name ?? "your character")")
                 .font(.system(size: 17, weight: .semibold))
                 .foregroundStyle(Theme.textPrimary)
-            Text("Everything runs on this iPhone. Ask for a selfie or a photo and a picture appears in the chat.")
+            Text(onPC ? "Runs on your PC. Ask for a selfie or a photo and a picture appears in the chat."
+                      : "Everything runs on this iPhone. Ask for a selfie or a photo and a picture appears in the chat.")
                 .font(.system(size: 13))
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.textTertiary)
