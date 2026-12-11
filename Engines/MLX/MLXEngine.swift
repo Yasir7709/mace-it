@@ -225,8 +225,8 @@ final class MLXEngine: ImageGenerationEngine, @unchecked Sendable {
                 // Grow the latent mask a little so the edit has room at its edges.
                 latentMask = MLXArray(lm.map { $0 > 0.02 ? Float(1) : Float(0) }, [1, lh, lw, 1]).asType(.float16)
                 // Soft (feathered) version for differential-diffusion blending.
-                if let soft = MLXImage.softLatentMask(mask, pixelWidth: width, pixelHeight: height,
-                                                      latentWidth: lw, latentHeight: lh) {
+                if let soft = MLXImage.samplerMask(mask, pixelWidth: width, pixelHeight: height,
+                                                      latentWidth: lw, latentHeight: lh, extend: request.isExtend) {
                     softMask = MLXArray(soft.map { max($0, 0) }, [1, lh, lw, 1]).asType(.float16)
                 }
             }

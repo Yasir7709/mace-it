@@ -111,6 +111,10 @@ final class GenerationController: ObservableObject {
     var pcRequest: PCRequest?
     var pcClient: ComfyClient?
     var pcAfterStop: PCAfterStop?
+    /// Extend: the canvas, mask and auto description of the running job (paste-back, Info).
+    var activeExtend: ExtendInfo?
+    /// Set by ChatController: a short tag description of a picture from a vision chat model.
+    var describeForExtend: ((UIImage) async -> String?)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
     var activeStageNotes: String?
@@ -245,6 +249,7 @@ final class GenerationController: ObservableObject {
                stageNotes: String? = nil,
                originalPrompt: String? = nil,
                standardOnly: Bool = false,
+               extendDescription: String? = nil,
                route: EngineRoute? = nil) {
         guard !isGenerating else { return }
         activeTag = tag
@@ -260,11 +265,32 @@ final class GenerationController: ObservableObject {
                 activeTag = nil
             }
         }
+        // Extend: first a short description of the ORIGINAL picture (person, clothing with
+        // colours, room, light) from a vision chat model (PC LM Studio or the iPhone), so the
+        // new area continues the same outfit and room.
+        if isExtend && mode == .edit && extendDescription == nil, let photo = inputImage, let m = mask?.cgImage,
+           let canvas = photo.cgImage, let describe = describeForExtend,
+           let original = ExtendSeam.originalCrop(canvas, mask: m) {
+            started = true
+            isGenerating = true
+            statusText = "Describing the picture…"
+            Task { [weak self] in
+                let d: String = await describe(UIImage(cgImage: original)) ?? ""
+                guard let self = self else { return }
+                self.isGenerating = false
+                self.statusText = ""
+                self.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings, model: model,
+                           loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag,
+                           characterName: characterName, promptNotes: promptNotes, stageNotes: stageNotes,
+                           originalPrompt: originalPrompt, standardOnly: standardOnly, extendDescription: d, route: route)
+            }
+            return
+        }
         // "Use my PC" (Settings › Engine): ComfyUI on the person's PC makes it instead.
         if routeToPC(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings, model: model,
                      loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag,
                      characterName: characterName, promptNotes: promptNotes, stageNotes: stageNotes,
-                     originalPrompt: originalPrompt, route: route) {
+                     originalPrompt: originalPrompt, extendDescription: extendDescription, route: route) {
             started = true
             return
         }
@@ -291,6 +317,13 @@ final class GenerationController: ObservableObject {
                 addGlobal = false
             }
             promptSettings.negativePrompt = EditPrompt.negative(user: settings.negativePrompt, model: model, prompt: styleText)
+            // Extend: framing that fits the new canvas, same outfit / room, the description,
+            // and no text, logos or ghosting.
+            if isExtend, let m = mask?.cgImage {
+                enginePrompt = ExtendPrompt.adjust(enginePrompt, mask: m, description: extendDescription)
+                promptSettings.negativePrompt = PromptHelper.mergeTags(promptSettings.negativePrompt,
+                                                                       extra: PromptHelper.tags(ExtendPrompt.negative))
+            }
         }
         let built: BuiltPrompt = PromptBuilder.engine(prompt: enginePrompt, hiddenSuffix: engineSuffix, settings: promptSettings,
                                                       addGlobalPositive: addGlobal)
@@ -329,6 +362,11 @@ final class GenerationController: ObservableObject {
         if isExtend && mode == .edit && mask != nil {
             s.strength = ExtendTuning.strength
             s.steps = ExtendTuning.steps(s.steps, speedLoRA: kind == .mlx && loras.contains { $0.speed != nil })
+            // Extend with a speed LoRA on its preset: 10 steps · CFG 1.5, so the negative works.
+            if kind == .mlx, let sp = loras.first(where: { $0.speed != nil })?.speed, sp.matches(s) {
+                s.steps = ExtendSeam.speedSteps
+                s.cfgScale = ExtendSeam.speedCFG
+            }
         }
         activeCFGNote = nil
         // (The speed LoRA's preset is only a default set when it's turned on; the
@@ -445,6 +483,9 @@ final class GenerationController: ObservableObject {
         }
         // Painted area and hi-res fix are MLX features.
         let maskImage: CGImage? = (kind == .mlx && input != nil) ? (paddedMask ?? editMask) : nil
+        activeExtend = (isExtend && mode == .edit && maskImage != nil)
+            ? ExtendInfo(canvas: inputImage?.cgImage, mask: mask?.cgImage, description: extendDescription, strength: s.strength)
+            : nil
         if maskImage == nil { region = nil }
         // Repaint / Extend on an SDXL MLX model: Inpaint Pro when it's installed and chosen.
         activeEditReport = nil
@@ -797,6 +838,7 @@ final class GenerationController: ObservableObject {
             }
             if let note = activeCFGNote { stageLines.append("CFG " + note) }
             if let t = vaeTiled { stageLines.append(t ? "Tiled VAE: On (low memory)" : "Tiled VAE: Off (enough memory)") }
+            if let x = activeExtend { stageLines.append(contentsOf: x.lines) }
             let stageText: String = stageLines.joined(separator: "\n")
             // Capped edits: upscale back to the full canvas size (high-quality resample).
             if let t = activeUpscaleTarget {
@@ -805,6 +847,10 @@ final class GenerationController: ObservableObject {
             // Region edits: back onto the full canvas through the soft mask.
             if let r = region {
                 finished = finished.map { (img: CGImage) -> CGImage in r.paste(img) ?? img }
+            }
+            // Extend: the original pixels exactly as they were (pixel-perfect paste-back).
+            if let x = activeExtend, let c = x.canvas, let m = x.mask {
+                finished = finished.map { (img: CGImage) -> CGImage in ExtendSeam.pasteBack(img, canvas: c, mask: m) ?? img }
             }
             for (n, image) in finished.enumerated() {
                 let jobIndex = n < group.count ? group[n] : group[group.count - 1]

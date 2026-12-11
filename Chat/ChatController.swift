@@ -50,6 +50,9 @@ final class ChatController: ObservableObject {
     /// "Loading helper…" / "Writing prompt…" (shown on the composer).
     @Published private(set) var helperStage: String = ""
     fileprivate var preloadingHelper = false
+    /// True while a vision chat model describes a picture for an Extend (the picture job is
+    /// waiting for it, so the chat model must not wait for the picture).
+    var describingForImage = false
     fileprivate var helperTask: Task<Void, Never>?
     /// Changes when an avatar is added to a character's last-4 list (the editor refreshes).
     @Published private(set) var avatarHistoryVersion: Int = 0
@@ -82,6 +85,9 @@ final class ChatController: ObservableObject {
         self.settingsStore = settings
         self.gallery = gallery
         generator.onWillUseGPU = { [weak self] in self?.releaseForImage() }
+        generator.describeForExtend = { [weak self] (image: UIImage) async -> String? in
+            await self?.describeForExtend(image)
+        }
         ModelMemoryManager.shared.generator = generator
         ModelMemoryManager.shared.unloadChat = { [weak self] in self?.releaseForImage() }
         markCrashedJob()
@@ -159,7 +165,7 @@ final class ChatController: ObservableObject {
     /// model), then loads this chat model.
     private func ensureLoaded(_ model: InstalledChatModel) async throws {
         if engine.isLoaded && engine.loadedRepo == model.repo { return }
-        while generator?.isGenerating == true {
+        while generator?.isGenerating == true && !describingForImage {
             status = "Waiting for the picture to finish…"
             try await Task.sleep(nanoseconds: 400_000_000)
         }
@@ -1410,7 +1416,7 @@ extension ChatController {
     /// Chat on the PC: wait for a picture to finish, then (right after a picture) ComfyUI
     /// frees the GPU before the chat model loads. Only one is in the 8 GB at a time.
     func preparePCChat() async throws {
-        while generator?.isGenerating == true {
+        while generator?.isGenerating == true && !describingForImage {
             status = "Waiting for the picture to finish…"
             try await Task.sleep(nanoseconds: 400_000_000)
         }
@@ -1439,6 +1445,50 @@ extension ChatController {
     }
 
     /// Info under a reply: engine, model, speed (PC) and whether the photo was seen.
+    /// Extend: a short tag description of the ORIGINAL picture (person, clothing with
+    /// colours, room, lighting) from the PC LM Studio model or the iPhone vision model.
+    /// nil when no vision model is available or it fails.
+    func describeForExtend(_ image: UIImage) async -> String? {
+        guard !isReplying, let data = image.jpegData(compressionQuality: 0.9) else { return nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("extend-\(UUID().uuidString).jpg")
+        guard (try? data.write(to: url)) != nil else { return nil }
+        describingForImage = true
+        defer {
+            describingForImage = false
+            PCChat.shared.routing = false
+            try? FileManager.default.removeItem(at: url)
+        }
+        let pc = PCChat.shared
+        var onPC = false
+        if pc.baseURL != nil && (pc.usesPC(.assistant) || pc.usesPC(.character) || pc.pcModel(for: .helper) != nil) {
+            let role: PCChatRole = pc.pcModel(for: .helper) != nil ? .helper : (pc.usesPC(.assistant) ? .assistant : .character)
+            onPC = await pc.decide(role: role) == .pc
+        }
+        do {
+            if onPC {
+                try await preparePCChat()
+            } else {
+                guard let v = visionModel else { return nil }
+                try await ensureLoaded(v)
+            }
+            let turns: [ChatTurn] = [
+                ChatTurn(role: .system, content: "You describe photos as short English tags for an image model."),
+                ChatTurn(role: .user,
+                         content: "Describe this picture as comma-separated tags (at most 25): the person (gender, hair), clothing with colours, the background / room, the lighting. Only the tags, one line.",
+                         images: [url])
+            ]
+            let raw = try await collect(turns: turns, maxTokens: 90, temperature: 0.2, liveID: nil)
+            var text = ChatPrompts.stripThinking(raw).replacingOccurrences(of: "\n", with: " ")
+            for prefix in ["POSITIVE:", "Tags:", "tags:"] where text.hasPrefix(prefix) { text = String(text.dropFirst(prefix.count)) }
+            text = text.trimmingCharacters(in: CharacterSet(charactersIn: " .\"'`"))
+            if !onPC { engine.unload() }
+            return text.isEmpty ? nil : String(text.prefix(320))
+        } catch {
+            if !onPC { engine.unload() }
+            return nil
+        }
+    }
+
     /// PC reply that ended while still thinking: a note with "Retry without thinking".
     func markRanOut(_ replyID: UUID, onPC: Bool) {
         let ran: Bool = onPC && PCChat.shared.stats.ranOut

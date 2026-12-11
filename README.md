@@ -1096,3 +1096,24 @@ character's seed, so chat pictures start from the same look.
    - Illustrious / WAI-NSFW / NoobAI / NovaAnime: `masterpiece, best quality, amazing
      quality, very aesthetic, absurdres` at the start, plus its negative list.
    - Realistic models are unchanged. Tags you already typed are never added twice.
+
+## Update: Extend quality (no ghosting, same outfit and room)
+
+- **Pixel-perfect original:**
+  - The model gets the new area plus only a narrow 40 px band of the original as context
+    (band ≈ 40 % of the new area's strength); there's no wide fade.
+  - Afterwards every original pixel is pasted back exactly (iPhone and PC).
+- **Prompt by direction:**
+  - Framing words that contradict the new canvas are removed (portrait, head and
+    shoulders, close-up, upper body, cropped, face focus).
+  - The matching framing is added: down → cowboy shot (full body when the new area is
+    large), up → upper body, sides → wide shot.
+  - "same outfit, same clothes, consistent clothing, same background, same room" is added.
+- **Auto description:** before an Extend, a vision chat model (the PC's LM Studio model or
+  the iPhone vision model) describes the ORIGINAL picture as short tags (person, clothing
+  colours, room, lighting). They go into the prompt and show in Info › Final prompt.
+- **Speed LoRA on its preset:** Extend uses 10 steps · CFG 1.5. The negative gets "text,
+  logo, letters, watermark, signature, extra objects, duplicate, ghosting, transparent
+  clothing".
+- **Info:** seam width, denoise in the new area and the seam band, and the auto
+  description.

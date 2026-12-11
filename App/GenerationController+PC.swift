@@ -22,6 +22,8 @@ struct PCRequest {
     var promptNotes: String?
     var stageNotes: String?
     var originalPrompt: String?
+    /// Extend: the auto description of the original picture ("" = none).
+    var extendDescription: String? = nil
 }
 
 /// What the PC will be asked to do (worked out on the iPhone, before sending).
@@ -148,7 +150,7 @@ extension GenerationController {
                    settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA],
                    gallery: GalleryStore, hiddenSuffix: String?, isExtend: Bool, tag: String?,
                    characterName: String?, promptNotes: String?, stageNotes: String?,
-                   originalPrompt: String?, route: EngineRoute?) -> Bool {
+                   originalPrompt: String?, extendDescription: String? = nil, route: EngineRoute?) -> Bool {
         let pc = PCLink.shared
         var usePC = false
         switch route {
@@ -171,7 +173,8 @@ extension GenerationController {
                         self.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings,
                                    model: model, loras: loras, gallery: gallery, hiddenSuffix: hiddenSuffix,
                                    isExtend: isExtend, tag: tag, characterName: characterName, promptNotes: promptNotes,
-                                   stageNotes: stageNotes, originalPrompt: originalPrompt, route: ok ? .pc : .phone)
+                                   stageNotes: stageNotes, originalPrompt: originalPrompt,
+                                   extendDescription: extendDescription, route: ok ? .pc : .phone)
                     }
                     return true
                 }
@@ -181,14 +184,23 @@ extension GenerationController {
         guard usePC else { return false }
         let text = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return false }
-        let built: BuiltPrompt = PromptBuilder.engine(prompt: text, hiddenSuffix: hiddenSuffix, settings: settings,
+        // Extend: framing for the new canvas, same outfit / room, the auto description, and
+        // no text, logos or ghosting.
+        var pcText: String = text
+        var pcSettings: GenerationSettings = settings
+        if isExtend && mode == .edit, let m = mask?.cgImage {
+            pcText = ExtendPrompt.adjust(text, mask: m, description: extendDescription)
+            pcSettings.negativePrompt = PromptHelper.mergeTags(settings.negativePrompt, extra: PromptHelper.tags(ExtendPrompt.negative))
+        }
+        let built: BuiltPrompt = PromptBuilder.engine(prompt: pcText, hiddenSuffix: hiddenSuffix, settings: pcSettings,
                                                       addGlobalPositive: tag == nil)
         let tagged = QualityTags.apply(positive: built.positive, negative: built.negative, name: pc.effectiveModel ?? "")
         let request = PCRequest(prompt: prompt, text: text, positive: tagged.positive, negative: tagged.negative,
                                 mode: mode, input: mode == .edit ? inputImage : nil, mask: mode == .edit ? mask : nil,
                                 settings: settings, model: model, loras: loras, gallery: gallery,
                                 hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag, characterName: characterName,
-                                promptNotes: promptNotes, stageNotes: stageNotes, originalPrompt: originalPrompt)
+                                promptNotes: promptNotes, stageNotes: stageNotes, originalPrompt: originalPrompt,
+                                extendDescription: extendDescription)
         startOnPC(request)
         return true
     }
@@ -200,8 +212,13 @@ extension GenerationController {
         let xl = PCLink.isSDXLName(model)
         // The person's own steps / CFG / sampler, exactly (a speed LoRA's preset is only
         // the default set when it's turned on).
-        let steps = s.steps
-        let cfg = s.cfgScale
+        var steps = s.steps
+        var cfg = s.cfgScale
+        // Extend with a speed LoRA on its preset: 10 steps · CFG 1.5 so the negative works.
+        if r.isExtend && r.input != nil, let sp = pc.speedLoRA, sp.matches(s) {
+            steps = ExtendSeam.speedSteps
+            cfg = ExtendSeam.speedCFG
+        }
         let mapped = ComfyWorkflow.sampler(s.sampler)
         var speedNote: String? = nil
         if let speed = pc.speedLoRA {
@@ -229,8 +246,10 @@ extension GenerationController {
             imagePNG = EditPadding.resample(photo, width: width, height: height).flatMap { PCImages.png($0) }
             if let m = r.mask?.cgImage {
                 canvasMask = m
-                let sigma: Double = r.isExtend ? 0.02 * Double(min(width, height)) : 0
-                maskPNG = PCImages.mask(m, width: width, height: height, sigma: sigma).flatMap { PCImages.png($0) }
+                // Extend: the new area + a narrow band of the original at a lower strength.
+                let maskImage: CGImage? = r.isExtend ? ExtendSeam.maskImage(m, width: width, height: height)
+                    : PCImages.mask(m, width: width, height: height, sigma: 0)
+                maskPNG = maskImage.flatMap { PCImages.png($0) }
             }
             denoise = r.isExtend ? ExtendTuning.strength : min(1, max(0.05, s.strength))
         } else {
@@ -366,7 +385,8 @@ extension GenerationController {
             throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
         }
         if let canvas = plan.canvas, let mask = plan.canvasMask {
-            cg = PCImages.pasteBack(cg, canvas: canvas, mask: mask) ?? cg
+            // Extend: original pixels exactly as they were; Repaint: the soft seam.
+            cg = (r.isExtend ? ExtendSeam.pasteBack(cg, canvas: canvas, mask: mask) : PCImages.pasteBack(cg, canvas: canvas, mask: mask)) ?? cg
         } else if let canvas = plan.canvas {
             cg = EditPadding.resample(cg, width: canvas.width, height: canvas.height) ?? cg
         }
@@ -514,7 +534,7 @@ extension GenerationController {
         start(prompt: r.prompt, mode: r.mode, inputImage: r.input, mask: r.mask, settings: r.settings,
               model: r.model, loras: r.loras, gallery: r.gallery, hiddenSuffix: r.hiddenSuffix, isExtend: r.isExtend,
               tag: r.tag, characterName: r.characterName, promptNotes: r.promptNotes, stageNotes: r.stageNotes,
-              originalPrompt: r.originalPrompt, route: route)
+              originalPrompt: r.originalPrompt, extendDescription: r.extendDescription, route: route)
     }
 
     /// Info for a PC picture: engine and GPU, PC model, LoRAs, steps, CFG, sampler /
@@ -556,6 +576,10 @@ extension GenerationController {
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if let note = plan.speedNote { lines.append(note) }
+        if r.isExtend && r.mask != nil {
+            let x = ExtendInfo(canvas: nil, mask: nil, description: r.extendDescription, strength: spec.denoise)
+            lines.append(contentsOf: x.lines)
+        }
         m.stageTimes = lines.joined(separator: "\n")
         return m
     }
