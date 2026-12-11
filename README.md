@@ -1117,3 +1117,18 @@ character's seed, so chat pictures start from the same look.
   clothing".
 - **Info:** seam width, denoise in the new area and the seam band, and the auto
   description.
+
+## Update: Extend fix on My PC (full context, soft join)
+
+- **Full context:** the whole canvas is sent (scaled, never cropped). The mask is the new
+  area plus a 48 px overlap into the original, and InpaintModelConditioning (noise_mask
+  on) lets the model see all of the original.
+- **Pre-fill:** the new area gets the stretched edge, strongly blurred, before encoding.
+- **Colour match:** the new area's mean and contrast per channel are matched to the
+  original on the overlap band.
+- **Soft paste-back:** a 48 px feathered join. Outside that band the original pixels are
+  unchanged.
+- **Extend quality** (in the Extend editor): Fast = CFG 1 · 8 steps with a speed LoRA
+  (default); Best = CFG 1.5 · 10 steps (about 2× slower).
+- **Info:** context size, overlap, feather, pre-fill, colour match, denoise, Fast/Best and the
+  auto description.

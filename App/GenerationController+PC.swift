@@ -243,11 +243,19 @@ extension GenerationController {
             // The PC prepares once per picture size: use the nearest standard size (the
             // result is scaled back to the exact size and pasted with the soft seam).
             (width, height) = PCImages.nearestTableSize(width: cappedWork.0, height: cappedWork.1, sdxl: xl)
-            imagePNG = EditPadding.resample(photo, width: width, height: height).flatMap { PCImages.png($0) }
+            // The WHOLE canvas is sent (scaled, never cropped), so the model sees all of the
+            // original as context. Extend: the new area is pre-filled with the stretched edge,
+            // strongly blurred, so colours and light continue.
+            var sent: CGImage? = EditPadding.resample(photo, width: width, height: height)
+            if r.isExtend, let m = r.mask?.cgImage, let s0 = sent {
+                sent = ExtendBlend.prefill(s0, mask: m) ?? s0
+            }
+            imagePNG = sent.flatMap { PCImages.png($0) }
             if let m = r.mask?.cgImage {
                 canvasMask = m
-                // Extend: the new area + a narrow band of the original at a lower strength.
-                let maskImage: CGImage? = r.isExtend ? ExtendSeam.maskImage(m, width: width, height: height)
+                // Extend: the new area + a 48 px overlap into the original (scaled to the size sent).
+                let overlap: Int = max(8, Int((Double(ExtendBlend.overlapPx) * Double(width) / Double(max(1, photo.width))).rounded()))
+                let maskImage: CGImage? = r.isExtend ? ExtendBlend.overlapMask(m, width: width, height: height, overlap: overlap)
                     : PCImages.mask(m, width: width, height: height, sigma: 0)
                 maskPNG = maskImage.flatMap { PCImages.png($0) }
             }
@@ -258,7 +266,8 @@ extension GenerationController {
         let seed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         let spec = ComfyJobSpec(model: model, loras: pc.enabledLoRAs, positive: r.positive, negative: r.negative,
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
-                                scheduler: mapped.scheduler, seed: seed, clipSkip: max(1, s.clipSkip), denoise: denoise)
+                                scheduler: mapped.scheduler, seed: seed, clipSkip: max(1, s.clipSkip), denoise: denoise,
+                                inpaintConditioning: r.isExtend && r.mask != nil)
         let workflow: CustomWorkflow? = r.input == nil ? pc.activeWorkflow : nil
         return PCPlan(spec: spec, count: max(1, min(4, s.batchSize)), baseSeed: seed,
                       workflowText: workflow.flatMap { pc.workflowText($0.id) }, workflowName: workflow?.name,
@@ -384,15 +393,25 @@ extension GenerationController {
         guard let picture = UIImage(data: original), var cg = picture.cgImage else {
             throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
         }
+        var colourMatched: Bool? = nil
         if let canvas = plan.canvas, let mask = plan.canvasMask {
-            // Extend: original pixels exactly as they were; Repaint: the soft seam.
-            cg = (r.isExtend ? ExtendSeam.pasteBack(cg, canvas: canvas, mask: mask) : PCImages.pasteBack(cg, canvas: canvas, mask: mask)) ?? cg
+            if r.isExtend {
+                // Extend: colour match on the overlap, then a 48 px feathered join; the
+                // original is exactly unchanged outside that band.
+                if let blended = ExtendBlend.paste(cg, canvas: canvas, mask: mask) {
+                    cg = blended.0
+                    colourMatched = blended.1
+                }
+            } else {
+                cg = PCImages.pasteBack(cg, canvas: canvas, mask: mask) ?? cg
+            }
         } else if let canvas = plan.canvas {
             cg = EditPadding.resample(cg, width: canvas.width, height: canvas.height) ?? cg
         }
         var t = timing
         t.originalDone = Date()
-        let metadata = pcMetadata(r, plan: plan, spec: spec, image: cg, seconds: t.finished.timeIntervalSince(t.sent), timing: t)
+        let metadata = pcMetadata(r, plan: plan, spec: spec, image: cg, seconds: t.finished.timeIntervalSince(t.sent), timing: t,
+                                  colourMatched: colourMatched)
         let saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
         if let tag = r.tag, taggedResults[tag] == nil { taggedResults[tag] = saved }
         if let i = index, i < jobs.count {
@@ -540,7 +559,7 @@ extension GenerationController {
     /// Info for a PC picture: engine and GPU, PC model, LoRAs, steps, CFG, sampler /
     /// scheduler, seed, size, time on the PC, the full prompts.
     func pcMetadata(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, image: CGImage, seconds: Double,
-                    timing: PCTiming? = nil) -> ImageMetadata {
+                    timing: PCTiming? = nil, colourMatched: Bool? = nil) -> ImageMetadata {
         let edit = r.input != nil
         var m = ImageMetadata(prompt: r.text, negativePrompt: r.settings.negativePrompt, width: image.width, height: image.height,
                               steps: spec.steps, cfgScale: spec.cfg, sampler: r.settings.sampler, seed: spec.seed,
@@ -577,8 +596,13 @@ extension GenerationController {
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if let note = plan.speedNote { lines.append(note) }
         if r.isExtend && r.mask != nil {
-            let x = ExtendInfo(canvas: nil, mask: nil, description: r.extendDescription, strength: spec.denoise)
-            lines.append(contentsOf: x.lines)
+            lines.append("Extend context sent: whole canvas \(spec.width)×\(spec.height) (InpaintModelConditioning)")
+            lines.append("Mask: new area + \(ExtendBlend.overlapPx) px overlap · feather \(ExtendBlend.featherPx) px")
+            lines.append("Pre-fill: stretched edge, strongly blurred")
+            lines.append("Colour match: " + ((colourMatched ?? false) ? "on" : "off"))
+            lines.append(String(format: "Denoise: %.0f%%", spec.denoise * 100))
+            lines.append("Extend quality: \(ExtendQuality.current.title)" + (ExtendQuality.current == .best ? " (CFG 1.5 · 10 steps)" : " (CFG 1 · 8 steps)"))
+            if let d = r.extendDescription, !d.isEmpty { lines.append("Auto description: " + d) }
         }
         m.stageTimes = lines.joined(separator: "\n")
         return m

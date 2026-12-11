@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import UIKit
+import CoreImage
 
 /// Extend without ghosting: the model works on the new area plus a NARROW band of the
 /// original (at a lower strength) as context, and the original pixels are pasted back
@@ -110,7 +111,7 @@ enum ExtendSeam {
         return makeImage(original, width: w, height: h)
     }
 
-    private static func rgba(_ image: CGImage, width w: Int, height h: Int) -> [UInt8]? {
+    static func rgba(_ image: CGImage, width w: Int, height h: Int) -> [UInt8]? {
         var bytes = [UInt8](repeating: 0, count: w * h * 4)
         let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let ok: Bool = bytes.withUnsafeMutableBytes { (buf: UnsafeMutableRawBufferPointer) -> Bool in
@@ -123,7 +124,7 @@ enum ExtendSeam {
         return ok ? bytes : nil
     }
 
-    private static func makeImage(_ bytes: [UInt8], width w: Int, height h: Int) -> CGImage? {
+    static func makeImage(_ bytes: [UInt8], width w: Int, height h: Int) -> CGImage? {
         let space = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let provider = CGDataProvider(data: Data(bytes) as CFData) else { return nil }
         return CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: space,
@@ -213,8 +214,9 @@ extension MLXImage {
 
 extension ExtendSeam {
     /// Extend with a speed LoRA on its preset: a little more, so the negative prompt works.
-    static let speedSteps: Int = 10
-    static let speedCFG: Double = 1.5
+    /// Extend with a speed LoRA on its preset: Fast (default) or Best ("Extend quality").
+    static var speedSteps: Int { ExtendQuality.current == .best ? 10 : 8 }
+    static var speedCFG: Double { ExtendQuality.current == .best ? 1.5 : 1.0 }
 }
 
 /// The running Extend job: for the pixel-perfect paste-back and Info.
@@ -237,5 +239,114 @@ struct ExtendInfo {
             out.append("Auto description: none (no vision chat model available)")
         }
         return out
+    }
+}
+
+/// "Extend quality" (with a speed LoRA): Fast = CFG 1 · 8 steps (default), Best = CFG 1.5 ·
+/// 10 steps (about 2× slower, the negative prompt works better).
+enum ExtendQuality: String, CaseIterable {
+    case fast, best
+
+    static let key = "extend.quality"
+
+    static var current: ExtendQuality {
+        get { ExtendQuality(rawValue: UserDefaults.standard.string(forKey: key) ?? "") ?? .fast }
+        set { UserDefaults.standard.set(newValue.rawValue, forKey: key) }
+    }
+
+    var title: String { self == .fast ? "Fast" : "Best" }
+}
+
+// MARK: Full-context Extend (My PC)
+
+/// Extend on the PC: the WHOLE canvas as context, the new area + a 48 px overlap as the
+/// mask, a blurred stretched-edge pre-fill, colour match on the overlap and a 48 px
+/// feathered paste-back (the original stays exactly as it was outside the band).
+enum ExtendBlend {
+    /// Overlap into the original and feather width, in canvas pixels.
+    static let overlapPx: Int = 48
+    static let featherPx: Int = 48
+
+    /// Mask at width × height: the new area + `overlap` px of the original next to it.
+    static func overlapMask(_ mask: CGImage, width: Int, height: Int, overlap: Int) -> CGImage? {
+        guard let inside = ExtendSeam.newArea(mask, width: width, height: height) else { return nil }
+        let dist = ExtendSeam.distance(to: inside, width: width, height: height)
+        let o = Float(max(4, overlap))
+        let values: [Float] = (0..<(width * height)).map { (i: Int) -> Float in (inside[i] || dist[i] <= o) ? 1 : 0 }
+        return MLXImage.grayImage(values: values, width: width, height: height)
+    }
+
+    /// Pre-fill: the new area gets the canvas's stretched edge, strongly blurred (no flat
+    /// grey / black / noise), so colours and light carry on. The original is untouched.
+    static func prefill(_ canvas: CGImage, mask: CGImage) -> CGImage? {
+        let w = canvas.width, h = canvas.height
+        guard let inside = ExtendSeam.newArea(mask, width: w, height: h),
+              var bytes = ExtendSeam.rgba(canvas, width: w, height: h) else { return nil }
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        let sigma = 0.04 * Double(min(w, h))
+        let blurred = CIImage(cgImage: canvas).clampedToExtent().applyingGaussianBlur(sigma: sigma).cropped(to: rect)
+        guard let bcg = CIContext(options: nil).createCGImage(blurred, from: rect),
+              let b = ExtendSeam.rgba(bcg, width: w, height: h) else { return nil }
+        for i in 0..<(w * h) where inside[i] {
+            let p = i * 4
+            bytes[p] = b[p]; bytes[p + 1] = b[p + 1]; bytes[p + 2] = b[p + 2]; bytes[p + 3] = 255
+        }
+        return ExtendSeam.makeImage(bytes, width: w, height: h)
+    }
+
+    /// Colour match + feathered paste-back at the canvas size. Returns the picture and
+    /// whether the colour match was applied.
+    static func paste(_ result: CGImage, canvas: CGImage, mask: CGImage) -> (CGImage, Bool)? {
+        let w = canvas.width, h = canvas.height
+        guard w > 0, h > 0, let scaled = EditPadding.resample(result, width: w, height: h),
+              let inside = ExtendSeam.newArea(mask, width: w, height: h),
+              var original = ExtendSeam.rgba(canvas, width: w, height: h),
+              var gen = ExtendSeam.rgba(scaled, width: w, height: h) else { return nil }
+        let dist = ExtendSeam.distance(to: inside, width: w, height: h)
+        let feather = Float(featherPx)
+        // Colour match on the overlap band (original side, within the feather width).
+        var so: [Double] = [0, 0, 0], sg: [Double] = [0, 0, 0]
+        var qo: [Double] = [0, 0, 0], qg: [Double] = [0, 0, 0]
+        var n: Double = 0
+        for i in 0..<(w * h) where !inside[i] && dist[i] <= feather {
+            let p = i * 4
+            for c in 0..<3 {
+                let a = Double(original[p + c]), g = Double(gen[p + c])
+                so[c] += a; sg[c] += g; qo[c] += a * a; qg[c] += g * g
+            }
+            n += 1
+        }
+        var matched = false
+        if n > 200 {
+            var scale: [Double] = [1, 1, 1], shift: [Double] = [0, 0, 0]
+            for c in 0..<3 {
+                let mo = so[c] / n, mg = sg[c] / n
+                let sdo = max(1, (qo[c] / n - mo * mo).squareRoot()), sdg = max(1, (qg[c] / n - mg * mg).squareRoot())
+                scale[c] = min(1.4, max(0.7, sdo / sdg))
+                shift[c] = mo - mg * scale[c]
+            }
+            for i in 0..<(w * h) where inside[i] || dist[i] <= feather {
+                let p = i * 4
+                for c in 0..<3 {
+                    let v = Double(gen[p + c]) * scale[c] + shift[c]
+                    gen[p + c] = UInt8(max(0, min(255, v.rounded())))
+                }
+            }
+            matched = true
+        }
+        // Feathered join: new picture fully in the new area, fading to the original over
+        // `feather` px of the original; beyond that the original is exactly unchanged.
+        for i in 0..<(w * h) {
+            let a: Float = inside[i] ? 1 : (dist[i] < feather ? 1 - dist[i] / feather : 0)
+            guard a > 0 else { continue }
+            let p = i * 4
+            for c in 0..<3 {
+                let v = Float(original[p + c]) * (1 - a) + Float(gen[p + c]) * a
+                original[p + c] = UInt8(max(0, min(255, v.rounded())))
+            }
+            original[p + 3] = 255
+        }
+        guard let out = ExtendSeam.makeImage(original, width: w, height: h) else { return nil }
+        return (out, matched)
     }
 }

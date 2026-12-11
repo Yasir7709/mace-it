@@ -127,6 +127,7 @@ struct ExtendEditor: View {
                                         selection: $place)
                     }
 
+                    ExtendQualityRow()
                     if editing.installed {
                         HStack(spacing: 8) {
                             Text("Engine")
@@ -289,5 +290,37 @@ enum ExtendCanvas {
         let soft = CIImage(cgImage: maskCG).clampedToExtent().applyingGaussianBlur(sigma: Double(overlap) / 2).cropped(to: full)
         guard let softCG = context.createCGImage(soft, from: full) else { return nil }
         return (canvas, UIImage(cgImage: softCG))
+    }
+}
+
+/// "Extend quality" with a speed LoRA: Fast (CFG 1 · 8 steps, default) or Best (CFG 1.5 ·
+/// 10 steps, about 2× slower).
+struct ExtendQualityRow: View {
+    @State private var quality: ExtendQuality = ExtendQuality.current
+
+    private var binding: Binding<ExtendQuality> {
+        Binding(get: { quality }, set: { (q: ExtendQuality) in
+            Haptics.light()
+            quality = q
+            ExtendQuality.current = q
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("Extend quality")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textSecondary)
+                ThemedSegmented(options: [(title: "Fast", value: ExtendQuality.fast), (title: "Best", value: ExtendQuality.best)],
+                                selection: binding, width: 160)
+                Spacer(minLength: 0)
+            }
+            if quality == .best {
+                Text("About 2× slower (CFG 1.5 · 10 steps with a speed LoRA)")
+                    .font(Theme.caption)
+                    .foregroundStyle(Theme.textTertiary)
+            }
+        }
     }
 }

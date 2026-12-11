@@ -19,6 +19,9 @@ struct ComfyJobSpec {
     /// Uploaded picture + mask (Repaint / Extend), as LoadImage names.
     var imageName: String? = nil
     var maskName: String? = nil
+    /// Extend: InpaintModelConditioning (the whole picture as context) instead of
+    /// VAEEncode + SetLatentNoiseMask.
+    var inpaintConditioning: Bool = false
 }
 
 /// Builds ComfyUI API-format graphs ({"id": {"class_type", "inputs"}}) in code.
@@ -86,6 +89,16 @@ enum ComfyWorkflow {
         b.graph["20"] = ["class_type": "LoadImage", "inputs": ["image": j.imageName ?? ""]]
         b.graph["22"] = ["class_type": "VAEEncode", "inputs": ["pixels": link("20", 0), "vae": b.vae] as [String: Any]]
         var latent: [Any] = link("22", 0)
+        if let m = j.maskName, j.inpaintConditioning {
+            b.graph["21"] = ["class_type": "LoadImageMask", "inputs": ["image": m, "channel": "red"]]
+            b.graph["24"] = ["class_type": "InpaintModelConditioning",
+                             "inputs": ["positive": b.positive, "negative": b.negative, "vae": b.vae,
+                                        "pixels": link("20", 0), "mask": link("21", 0), "noise_mask": true] as [String: Any]]
+            b.graph.removeValue(forKey: "22")
+            sampleAndSave(&b.graph, j, model: b.model, positive: link("24", 0), negative: link("24", 1),
+                          latent: link("24", 2), vae: b.vae)
+            return b.graph
+        }
         if let m = j.maskName {
             b.graph["21"] = ["class_type": "LoadImageMask", "inputs": ["image": m, "channel": "red"]]
             b.graph["23"] = ["class_type": "SetLatentNoiseMask", "inputs": ["samples": link("22", 0), "mask": link("21", 0)] as [String: Any]]
