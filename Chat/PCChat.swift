@@ -1,0 +1,391 @@
+import Foundation
+import UIKit
+
+/// Why a PC chat request failed.
+enum PCChatError: LocalizedError {
+    case unreachable(String)
+    case unauthorized
+    case server(String)
+    case noModel
+
+    var errorDescription: String? {
+        switch self {
+        case .unreachable(let d): return "PC chat not reachable — is the PC on, LM Studio's server running and Tailscale on? (\(d))"
+        case .unauthorized: return "Wrong or missing API key (Settings › Engine › Chat server API key)."
+        case .server(let m): return "LM Studio: \(m)"
+        case .noModel: return "Pick a PC chat model in Models › Chat models (tap Test in Settings › Engine first)."
+        }
+    }
+}
+
+/// Speed numbers of the last PC reply (written by the stream, read on the main actor).
+final class PCChatStats: @unchecked Sendable {
+    private let lock = NSLock()
+    private var firstToken: Double?
+    private var tokens = 0
+    private var seconds: Double = 0
+    private var thinking: Double?
+
+    func reset() {
+        lock.lock(); defer { lock.unlock() }
+        firstToken = nil; tokens = 0; seconds = 0; thinking = nil
+    }
+
+    func record(firstToken f: Double?, tokens t: Int, seconds s: Double, thinking th: Double?) {
+        lock.lock(); defer { lock.unlock() }
+        firstToken = f; tokens = t; seconds = s; thinking = th
+    }
+
+    /// "48.2 tok/s · first token 0.8 s · thinking 3.1 s"
+    var text: String? {
+        lock.lock(); defer { lock.unlock() }
+        guard tokens > 0 else { return nil }
+        var parts: [String] = []
+        let gen = max(0.001, seconds - (firstToken ?? 0))
+        parts.append(String(format: "%.1f tok/s", Double(tokens) / gen))
+        if let f = firstToken { parts.append(String(format: "first token %.1f s", f)) }
+        if let t = thinking { parts.append(String(format: "thinking %.1f s", t)) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+/// What one request needs (crosses into the streaming task).
+struct PCChatRequest: Sendable {
+    let base: URL
+    let key: String?
+    let model: String
+    let turns: [ChatTurn]
+    let maxTokens: Int
+    let temperature: Double
+    let topP: Double
+    let thinking: Bool
+    let firstTokenTimeout: TimeInterval
+}
+
+/// "Chat on my PC": LM Studio's OpenAI-compatible server (e.g. http://100.x.x.x:1234),
+/// used for chat when Settings › Engine is My PC (or Auto and it answers).
+@MainActor
+final class PCChat: ObservableObject {
+    static let shared = PCChat()
+
+    enum Status: Equatable {
+        case unknown
+        case checking
+        case ok([String])
+        case failed(String)
+    }
+
+    enum Route {
+        case phone, pc, unreachable
+    }
+
+    static let keyName = "pcchat.key"
+    static let defaultServer = "http://100.93.241.125:1234"
+
+    @Published var server: String {
+        didSet {
+            UserDefaults.standard.set(server, forKey: "pcchat.server")
+            if oldValue != server { status = .unknown; lastCheck = nil }
+        }
+    }
+    @Published private(set) var status: Status = .unknown
+    @Published private(set) var models: [String]
+    @Published var model: String? {
+        didSet { UserDefaults.standard.set(model, forKey: "pcchat.model") }
+    }
+    /// "Use iPhone model" was tapped: chat stays on the iPhone this session.
+    @Published var forceLocal = false
+    /// True while a chat reply should go to the PC (set per message by ChatController).
+    var routing = false
+    /// GPU swapping (8 GB): what ran last on the PC.
+    var chatRanSinceImage = false
+    var imageRanSinceChat = false
+    private var lastCheck: Date?
+    private var lastSuccess: Date?
+    let stats = PCChatStats()
+
+    private init() {
+        let d = UserDefaults.standard
+        server = d.string(forKey: "pcchat.server") ?? PCChat.defaultServer
+        model = d.string(forKey: "pcchat.model")
+        models = d.stringArray(forKey: "pcchat.models") ?? []
+    }
+
+    var apiKey: String? { Keychain.get(PCChat.keyName) }
+
+    var baseURL: URL? {
+        var t = server.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return nil }
+        if !t.lowercased().hasPrefix("http") { t = "http://" + t }
+        while t.hasSuffix("/") { t.removeLast() }
+        if t.hasSuffix("/v1") { t = String(t.dropLast(3)) }
+        return URL(string: t)
+    }
+
+    var effectiveModel: String? {
+        if let m = model, models.isEmpty || models.contains(m) { return m }
+        return models.first
+    }
+
+    /// The PC is the chat engine right now (for the UI: vision, no local loading).
+    var isAvailable: Bool {
+        guard !forceLocal, effectiveModel != nil, baseURL != nil else { return false }
+        switch PCLink.shared.mode {
+        case .phone: return false
+        case .pc: return true
+        case .auto:
+            if case .ok = status { return true }
+            return false
+        }
+    }
+
+    // MARK: Checking
+
+    /// Test: GET /v1/models with the API key.
+    @discardableResult
+    func test() async -> Bool {
+        guard let base = baseURL else {
+            status = .failed("Add the chat server address first.")
+            return false
+        }
+        status = .checking
+        var request = URLRequest(url: base.appendingPathComponent("v1/models"), timeoutInterval: 5)
+        if let k = apiKey { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            lastCheck = Date()
+            if code == 401 || code == 403 {
+                status = .failed("Wrong or missing API key")
+                return false
+            }
+            guard code == 200, let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                  let list = obj["data"] as? [[String: Any]] else {
+                status = .failed("The chat server answered with error \(code).")
+                return false
+            }
+            let ids: [String] = list.compactMap { $0["id"] as? String }.filter { !$0.lowercased().contains("embed") }
+            models = ids
+            UserDefaults.standard.set(ids, forKey: "pcchat.models")
+            status = .ok(ids)
+            return true
+        } catch {
+            lastCheck = Date()
+            status = .failed("PC chat not reachable — is LM Studio's server on and Tailscale connected?")
+            return false
+        }
+    }
+
+    /// Where this message goes: the PC, the iPhone, or the PC was wanted but can't be reached.
+    func decide() async -> Route {
+        if forceLocal || PCLink.shared.mode == .phone || baseURL == nil { return .phone }
+        let fresh: Bool = lastCheck.map { Date().timeIntervalSince($0) < 30 } ?? false
+        var ok: Bool
+        if fresh, case .ok = status { ok = true } else if fresh, case .failed = status { ok = false } else { ok = await test() }
+        if ok && effectiveModel == nil { ok = false }
+        if ok { return .pc }
+        return PCLink.shared.mode == .pc ? .unreachable : .phone
+    }
+
+    // MARK: GPU swapping (8 GB VRAM shared with ComfyUI)
+
+    /// Before a chat message right after a picture: ComfyUI frees its models.
+    func prepareForChat() async {
+        guard imageRanSinceChat, let comfy = PCLink.shared.client else { return }
+        imageRanSinceChat = false
+        let body = try? JSONSerialization.data(withJSONObject: ["unload_models": true, "free_memory": true])
+        _ = try? await comfy.data("/free", method: "POST", body: body, contentType: "application/json", timeout: 10)
+    }
+
+    /// Before a picture on the PC: LM Studio unloads the chat model (if it can; otherwise
+    /// its own idle unload does it).
+    func unloadForPicture() async {
+        guard chatRanSinceImage, let base = baseURL, let m = effectiveModel else { return }
+        chatRanSinceImage = false
+        var request = URLRequest(url: base.appendingPathComponent("api/v1/models/unload"), timeoutInterval: 10)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let k = apiKey { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: ["instance_id": m])
+        _ = try? await URLSession.shared.data(for: request)
+    }
+
+    // MARK: Think toggle (per chat)
+
+    func think(conversation: UUID?, assistant: Bool) -> Bool {
+        guard let id = conversation else { return assistant }
+        let key = "pcchat.think." + id.uuidString
+        if UserDefaults.standard.object(forKey: key) == nil { return assistant }
+        return UserDefaults.standard.bool(forKey: key)
+    }
+
+    func setThink(_ on: Bool, conversation: UUID?) {
+        guard let id = conversation else { return }
+        UserDefaults.standard.set(on, forKey: "pcchat.think." + id.uuidString)
+        objectWillChange.send()
+    }
+
+    // MARK: Streaming
+
+    func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Double, topP: Double,
+                     thinking: Bool) -> AsyncThrowingStream<String, Error> {
+        guard let base = baseURL, let m = effectiveModel else {
+            return AsyncThrowingStream { (c: AsyncThrowingStream<String, Error>.Continuation) in
+                c.finish(throwing: PCChatError.noModel)
+            }
+        }
+        // 10 s to the first token when the model was just used, 90 s when it may be loading.
+        let warm: Bool = lastSuccess.map { Date().timeIntervalSince($0) < 240 } ?? false
+        let request = PCChatRequest(base: base, key: apiKey, model: m, turns: turns, maxTokens: maxTokens,
+                                    temperature: temperature, topP: topP, thinking: thinking,
+                                    firstTokenTimeout: warm ? 10 : 90)
+        chatRanSinceImage = true
+        lastSuccess = Date()
+        stats.reset()
+        return PCChat.stream(request, stats: stats)
+    }
+
+    nonisolated static func stream(_ r: PCChatRequest, stats: PCChatStats) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { (continuation: AsyncThrowingStream<String, Error>.Continuation) in
+            let task = Task {
+                do {
+                    try await run(r, stats: stats) { (text: String) in continuation.yield(text) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { @Sendable _ in task.cancel() }
+        }
+    }
+
+    nonisolated static func body(_ r: PCChatRequest) -> [String: Any] {
+        var messages: [[String: Any]] = []
+        let lastUser: Int? = r.turns.lastIndex { $0.role == .user }
+        for (i, t) in r.turns.enumerated() {
+            let role: String
+            switch t.role {
+            case .system: role = "system"
+            case .user: role = "user"
+            case .assistant: role = "assistant"
+            }
+            var text = t.content
+            // Qwen's no-think switch on the latest message.
+            if i == lastUser && !r.thinking { text += " /no_think" }
+            // Only the current message's photos (base64 JPEG, at most 1024 px).
+            let photos: [String] = i == lastUser ? t.images.compactMap { jpegDataURL($0) } : []
+            if photos.isEmpty {
+                messages.append(["role": role, "content": text])
+            } else {
+                var parts: [[String: Any]] = [["type": "text", "text": text]]
+                for p in photos { parts.append(["type": "image_url", "image_url": ["url": p]]) }
+                messages.append(["role": role, "content": parts])
+            }
+        }
+        return ["model": r.model, "messages": messages, "stream": true, "max_tokens": r.maxTokens,
+                "temperature": r.temperature, "top_p": r.topP,
+                "chat_template_kwargs": ["enable_thinking": r.thinking],
+                "stream_options": ["include_usage": true]]
+    }
+
+    nonisolated static func jpegDataURL(_ url: URL) -> String? {
+        guard let image = UIImage(contentsOfFile: url.path) else { return nil }
+        let longest = max(image.size.width, image.size.height)
+        var final = image
+        if longest > 1024 {
+            let k = 1024 / longest
+            let size = CGSize(width: (image.size.width * k).rounded(), height: (image.size.height * k).rounded())
+            let format = UIGraphicsImageRendererFormat()
+            format.scale = 1
+            final = UIGraphicsImageRenderer(size: size, format: format).image { (_: UIGraphicsImageRendererContext) in
+                image.draw(in: CGRect(origin: .zero, size: size))
+            }
+        }
+        guard let data = final.jpegData(compressionQuality: 0.85) else { return nil }
+        return "data:image/jpeg;base64," + data.base64EncodedString()
+    }
+
+    /// SSE: "data: {choices:[{delta:{reasoning_content, content}}]}". The reasoning is sent
+    /// wrapped in <think>…</think>, so the app shows it in the "Thought" row, never in the reply.
+    nonisolated static func run(_ r: PCChatRequest, stats: PCChatStats, yield: (String) -> Void) async throws {
+        var request = URLRequest(url: r.base.appendingPathComponent("v1/chat/completions"), timeoutInterval: r.firstTokenTimeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        if let k = r.key { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body(r))
+        let started = Date()
+        let bytes: URLSession.AsyncBytes
+        let response: URLResponse
+        do {
+            (bytes, response) = try await URLSession.shared.bytes(for: request)
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch {
+            throw PCChatError.unreachable(error.localizedDescription)
+        }
+        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+        if code == 401 || code == 403 { throw PCChatError.unauthorized }
+        guard code == 200 else {
+            var text = ""
+            for try await line in bytes.lines { text += line; if text.count > 600 { break } }
+            throw PCChatError.server("error \(code) \(text.prefix(300))")
+        }
+        var inThinking = false
+        var firstToken: Double? = nil
+        var thinkStart: Date? = nil
+        var thinkSeconds: Double? = nil
+        var tokens = 0
+        var usageTokens: Int? = nil
+        do {
+            for try await line in bytes.lines {
+                if Task.isCancelled { break }
+                guard line.hasPrefix("data:") else { continue }
+                let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                if payload == "[DONE]" { break }
+                guard let d = payload.data(using: .utf8),
+                      let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { continue }
+                if let usage = obj["usage"] as? [String: Any], let n = (usage["completion_tokens"] as? NSNumber)?.intValue {
+                    usageTokens = n
+                }
+                if let err = obj["error"] {
+                    throw PCChatError.server(String(describing: err).prefix(300).description)
+                }
+                guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first,
+                      let delta = first["delta"] as? [String: Any] else { continue }
+                let reasoning: String = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
+                let content: String = (delta["content"] as? String) ?? ""
+                if !reasoning.isEmpty {
+                    if firstToken == nil { firstToken = Date().timeIntervalSince(started) }
+                    if !inThinking {
+                        inThinking = true
+                        thinkStart = Date()
+                        yield("<think>")
+                    }
+                    tokens += 1
+                    yield(reasoning)
+                }
+                if !content.isEmpty {
+                    if firstToken == nil { firstToken = Date().timeIntervalSince(started) }
+                    if inThinking {
+                        inThinking = false
+                        thinkSeconds = thinkStart.map { Date().timeIntervalSince($0) }
+                        yield("</think>")
+                    }
+                    tokens += 1
+                    yield(content)
+                }
+            }
+        } catch let e as URLError where e.code == .cancelled {
+            throw CancellationError()
+        } catch let e as URLError {
+            throw PCChatError.unreachable(e.localizedDescription)
+        }
+        if inThinking {
+            thinkSeconds = thinkStart.map { Date().timeIntervalSince($0) }
+            yield("</think>")
+        }
+        stats.record(firstToken: firstToken, tokens: usageTokens ?? tokens, seconds: Date().timeIntervalSince(started),
+                     thinking: thinkSeconds)
+    }
+}

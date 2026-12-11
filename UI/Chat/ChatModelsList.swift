@@ -43,6 +43,7 @@ struct ChatModelsList: View {
                 AddFromLinkCard()
                     .modifier(CardListRow())
             }
+            PCChatModelsSection()
             Section {
                 ForEach(store.installed) { (m: InstalledChatModel) in
                     InstalledChatModelCard(model: m, selected: store.activeModel?.repo == m.repo)

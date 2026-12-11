@@ -30,6 +30,7 @@ struct EngineSettingsCard: View {
                 PCListsSummary()
                 PCUpscalerRow()
                 CustomWorkflowsSection()
+                PCChatSettingsSection()
                 PCLastErrorRow()
             }
         }
@@ -423,6 +424,181 @@ struct SpeedPresetHint: View {
                 }
             }
             .padding(.bottom, 6)
+        }
+    }
+}
+
+// MARK: Chat on my PC (LM Studio)
+
+/// Settings › Engine › Chat server: address, API key (Keychain) and Test (GET /v1/models).
+struct PCChatSettingsSection: View {
+    @ObservedObject private var chat: PCChat = PCChat.shared
+    @State private var keyText: String = ""
+    @State private var keySaved: Bool = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SettingsSectionTitle(text: "Chat on my PC (LM Studio)")
+            HStack(spacing: 8) {
+                TextField("", text: $chat.server, prompt: Text("Chat server, e.g. http://100.x.x.x:1234").foregroundColor(Theme.textTertiary))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .keyboardType(.URL)
+                    .modifier(PCFieldStyle())
+                if chat.status == .checking {
+                    ProgressView().tint(Theme.accent).frame(width: 60)
+                } else {
+                    SmallPillButton(title: "Test", systemImage: "bolt.horizontal", filled: true) {
+                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        Task { await chat.test() }
+                    }
+                }
+            }
+            HStack(spacing: 8) {
+                SecureField("", text: $keyText, prompt: Text(keySaved ? "API key saved · paste a new one to replace" : "Chat server API key")
+                    .foregroundColor(Theme.textTertiary))
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled(true)
+                    .modifier(PCFieldStyle())
+                if !keyText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    SmallPillButton(title: "Save", systemImage: "checkmark", filled: true) {
+                        Keychain.set(PCChat.keyName, keyText)
+                        keyText = ""
+                        keySaved = Keychain.get(PCChat.keyName) != nil
+                        Haptics.light()
+                    }
+                } else if keySaved {
+                    SmallPillButton(title: "Remove", systemImage: "trash", filled: false) {
+                        Keychain.set(PCChat.keyName, nil)
+                        keySaved = false
+                    }
+                }
+            }
+            PCChatStatusLine()
+        }
+        .onAppear { keySaved = Keychain.get(PCChat.keyName) != nil }
+    }
+}
+
+struct PCFieldStyle: ViewModifier {
+    func body(content: Content) -> some View {
+        content
+            .font(.system(size: 14))
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background(Capsule().fill(Color.white.opacity(0.08)))
+            .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+    }
+}
+
+struct PCChatStatusLine: View {
+    @ObservedObject private var chat: PCChat = PCChat.shared
+
+    var body: some View {
+        switch chat.status {
+        case .ok(let names):
+            Label(names.isEmpty ? "Connected · no models loaded in LM Studio" : "Connected · " + names.joined(separator: ", "),
+                  systemImage: "checkmark.circle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Theme.accentGradient)
+                .fixedSize(horizontal: false, vertical: true)
+        case .failed(let why):
+            Label(why, systemImage: "exclamationmark.triangle.fill")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(Color(red: 1.0, green: 0.75, blue: 0.3))
+                .fixedSize(horizontal: false, vertical: true)
+        case .checking:
+            Text("Connecting…").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+        case .unknown:
+            Text("Start LM Studio's server on your PC, then tap Test. Chat uses it when the engine is My PC (or Auto and it answers).")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// Models › Chat models: the LM Studio models on the PC (PC icon, radio, remembered).
+struct PCChatModelsSection: View {
+    @ObservedObject private var chat: PCChat = PCChat.shared
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        if pc.mode != .phone {
+            Section {
+                if chat.models.isEmpty {
+                    EmptyRow(icon: "desktopcomputer", text: "No PC chat models yet. Settings › Engine › Chat server › Test.")
+                }
+                ForEach(chat.models, id: \.self) { (name: String) in
+                    PCChatModelRow(name: name, selected: chat.effectiveModel == name)
+                        .modifier(CardListRow())
+                        .onTapGesture {
+                            Haptics.light()
+                            withAnimation(appSpring) { chat.model = name }
+                        }
+                }
+            } header: {
+                Text("On my PC")
+            } footer: {
+                Text("Used for chat when the engine is My PC (or Auto and the PC answers). Thinking and photos work too.")
+            }
+        }
+    }
+}
+
+struct PCChatModelRow: View {
+    let name: String
+    let selected: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "desktopcomputer")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.textSecondary))
+            VStack(alignment: .leading, spacing: 2) {
+                Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.white).lineLimit(2)
+                Text("LM Studio · PC").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+            }
+            Spacer(minLength: 6)
+            LinkRadio(on: selected)
+        }
+        .modifier(CardChrome(selected: selected))
+    }
+}
+
+/// Composer chip (PC chat only): this chat's Think toggle (characters off, Assistant on).
+struct PCThinkChip: View {
+    let assistant: Bool
+    @ObservedObject private var chat: PCChat = PCChat.shared
+    @ObservedObject private var store: CharacterStore = CharacterStore.shared
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        if chat.isAvailable {
+            let on: Bool = chat.think(conversation: store.currentConversationID, assistant: assistant)
+            Button {
+                Haptics.light()
+                chat.setThink(!on, conversation: store.currentConversationID)
+            } label: {
+                HStack(spacing: 3) {
+                    Image(systemName: on ? "brain.head.profile.fill" : "brain.head.profile")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text("Think").font(.system(size: 12, weight: .semibold)).lineLimit(1).fixedSize()
+                }
+                .foregroundStyle(on ? Color.white : Theme.textSecondary)
+                .padding(.horizontal, 9)
+                .frame(height: 36)
+                .background {
+                    if on {
+                        Capsule().fill(Theme.accentGradient).opacity(0.85)
+                    } else {
+                        Capsule().fill(Color.white.opacity(0.1))
+                    }
+                }
+            }
+            .buttonStyle(PressableStyle())
+            .accessibilityLabel(on ? "Thinking on for this chat" : "Thinking off for this chat")
         }
     }
 }

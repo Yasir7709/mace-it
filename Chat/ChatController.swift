@@ -59,7 +59,7 @@ final class ChatController: ObservableObject {
     private var engine: ChatEngine { ChatEngine.shared }
 
     /// The current chat model can't see attached images (no vision model yet).
-    var canSeeImages: Bool { currentChatModel?.hasVision == true }
+    var canSeeImages: Bool { PCChat.shared.isAvailable || currentChatModel?.hasVision == true }
 
     /// The model of the open chat: the Assistant model or the character model.
     var currentChatModel: InstalledChatModel? {
@@ -140,7 +140,7 @@ final class ChatController: ObservableObject {
     /// After pictures are done, load the chat model again (only while the chat is open).
     private func reloadSoon() {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self = self, self.isVisible, !self.isReplying, !self.engine.isLoaded,
+            guard let self = self, self.isVisible, !self.isReplying, !self.engine.isLoaded, !PCChat.shared.isAvailable,
                   let generator = self.generator, !generator.isGenerating, generator.queue.isEmpty,
                   generator.pendingUpscales.isEmpty, let model = self.currentChatModel else { return }
             Task { [weak self] in
@@ -340,20 +340,33 @@ final class ChatController: ObservableObject {
     /// prompt, and only when the app decided a picture is allowed.
     private func runReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture) }
-        guard let model = chatModels.activeModel else {
+        // "Chat on my PC" (Settings › Engine): LM Studio answers, with the same prompts.
+        let route: PCChat.Route = await PCChat.shared.decide()
+        if route == .unreachable {
+            pcChatUnreachable(replyID: replyID)
+            return
+        }
+        let onPC: Bool = route == .pc
+        let local: InstalledChatModel? = chatModels.activeModel
+        if !onPC && local == nil {
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.text = "To chat, download a chat model first: ☰ › Models › Chat models."
             }
             return
         }
-        if photoBefore(replyID) != nil && !model.hasVision {
+        if photoBefore(replyID) != nil && !onPC && local?.hasVision != true {
             refuseBlindPhoto(replyID: replyID)
             return
         }
         do {
-            try await ensureLoaded(model)
+            if onPC {
+                try await preparePCChat()
+            } else if let model = local {
+                try await ensureLoaded(model)
+            }
             if Task.isCancelled { return }
             status = ""
+            let think: Bool = onPC && PCChat.shared.think(conversation: conversation(containing: replyID)?.id, assistant: false)
             let started = Date()
             // A photo's text is only a short caption. Roleplay, a story, "describe" or an
             // intimate turn may be longer (~120 words Fast, ~250 Detailed).
@@ -365,8 +378,10 @@ final class ChatController: ObservableObject {
             // Reply language: decided by the app from the latest message (or an explicit request).
             base = ChatController.appending("\n\n" + replyLanguage(before: replyID).reminder, toLastUserIn: base)
             // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
-            var text: String = try await replyText(turns: base, maxTokens: maxTokens, liveID: wantsPicture ? nil : replyID)
-            if let info = engine.lastImageInfo.text {
+            var text: String = try await replyText(turns: base, maxTokens: think ? maxTokens + 1500 : maxTokens,
+                                                   liveID: wantsPicture ? nil : replyID, thinking: think)
+            let info: String? = chatInfo(onPC: onPC, local: local, replyID: replyID)
+            if let info = info {
                 characters.update(replyID) { (e: inout ChatEntry) in e.replyInfo = info }
             }
             if ChatController.needsRetry(text, name: character.name) && !Task.isCancelled {
@@ -444,8 +459,8 @@ final class ChatController: ObservableObject {
     }
 
     /// Streams a reply and returns only what may be shown (no thinking, tags or brackets).
-    private func replyText(turns: [ChatTurn], maxTokens: Int, liveID: UUID?) async throws -> String {
-        let raw = try await collect(turns: turns, maxTokens: maxTokens, temperature: nil, liveID: liveID)
+    private func replyText(turns: [ChatTurn], maxTokens: Int, liveID: UUID?, thinking: Bool = false) async throws -> String {
+        let raw = try await collect(turns: turns, maxTokens: maxTokens, temperature: nil, liveID: liveID, thinking: thinking)
         let text = ChatPrompts.visibleText(raw)
         // Stopped by the token limit: never a half word or half sentence.
         return lastHitLimit ? ChatPrompts.endAtSentence(text) : text
@@ -497,12 +512,17 @@ final class ChatController: ObservableObject {
 
     /// Streams text. With `liveID` it appears as it's written (prompt-like text is never
     /// shown; the typing dots stay instead). Stops a loop such as "لا||||||||" and trims it.
-    private func collect(turns: [ChatTurn], maxTokens: Int, temperature: Float?, liveID: UUID?) async throws -> String {
+    private func collect(turns: [ChatTurn], maxTokens: Int, temperature: Float?, liveID: UUID?,
+                         thinking: Bool = false) async throws -> String {
         var raw = ""
         var loopGuard = RepetitionGuard(limit: ChatSettingsStore.shared.settings.repeatStopLimit)
         var pieces = 0
         lastHitLimit = false
-        for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature) {
+        let started = Date()
+        var thinkEnd: Date? = nil
+        for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature,
+                                                  thinking: thinking) {
+            if thinkEnd == nil && piece.contains("</think>") { thinkEnd = Date() }
             raw += piece
             pieces += 1
             // Unreadable output in the first ~40 tokens: stop and never show it.
@@ -522,6 +542,17 @@ final class ChatController: ObservableObject {
             if Task.isCancelled { break }
         }
         if liveID != nil && pieces <= 40 && GarbageDetector.isGarbage(raw) { throw ChatEngineError.garbage }
+        // PC thinking (reasoning_content): shown in the "Thought for Xs" row, never in the reply.
+        if let id = liveID, raw.contains("<think>") {
+            let split = ChatPrompts.splitThinking(raw, thinkingOn: true, finished: true)
+            if let thought = split.thinking, !thought.isEmpty {
+                let seconds: Double = (thinkEnd ?? Date()).timeIntervalSince(started)
+                characters.update(id) { (e: inout ChatEntry) in
+                    e.thinking = thought
+                    e.thinkSeconds = seconds
+                }
+            }
+        }
         // Stopped by the token limit (not by the model): the end may be a half sentence.
         lastHitLimit = pieces >= maxTokens - 1
         return raw
@@ -552,6 +583,7 @@ final class ChatController: ObservableObject {
         writingID = nil
         status = ""
         replyTask = nil
+        PCChat.shared.routing = false
     }
 
     /// The messages before this reply (last 20), plus the chat's memory notes. Pictures are
@@ -1092,24 +1124,35 @@ extension ChatController {
     /// Think; pictures only when clearly asked, with a prompt it writes itself.
     fileprivate func runAssistant(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture, assistant: true) }
-        guard let model = chatModels.model(assistant: true) else {
+        let route: PCChat.Route = await PCChat.shared.decide()
+        if route == .unreachable {
+            pcChatUnreachable(replyID: replyID)
+            return
+        }
+        let onPC: Bool = route == .pc
+        let local: InstalledChatModel? = chatModels.model(assistant: true)
+        if !onPC && local == nil {
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.text = "To chat, download a chat model first: ☰ › Models › Chat models."
             }
             return
         }
         let photo: URL? = photoBefore(replyID)
-        if photo != nil && !model.hasVision {
+        if photo != nil && !onPC && local?.hasVision != true {
             refuseBlindPhoto(replyID: replyID)
             return
         }
         do {
             // "Turn this into a prompt" with a photo: the Prompt helper's format, no thinking.
-            if let p = photo, PromptHelper.asksForPrompt(userText) {
+            if !onPC, let p = photo, PromptHelper.asksForPrompt(userText) {
                 try await assistantPhotoPrompt(userText: userText, photo: p, replyID: replyID)
                 return
             }
-            try await ensureLoaded(model)
+            if onPC {
+                try await preparePCChat()
+            } else if let model = local {
+                try await ensureLoaded(model)
+            }
             if Task.isCancelled { return }
             status = ""
             if wantsPicture {
@@ -1128,8 +1171,9 @@ extension ChatController {
                                                  toLastUserIn: turns)
             }
             turns = ChatController.appending("\n\n" + replyLanguage(before: replyID).reminder, toLastUserIn: turns)
-            let result = try await assistantAnswer(turns: turns, mode: mode, replyID: replyID)
-            let imageInfo: String? = engine.lastImageInfo.text
+            let pcThink: Bool? = onPC ? PCChat.shared.think(conversation: conversation(containing: replyID)?.id, assistant: true) : nil
+            let result = try await assistantAnswer(turns: turns, mode: mode, replyID: replyID, think: pcThink)
+            let imageInfo: String? = chatInfo(onPC: onPC, local: local, replyID: replyID)
             let seconds = Date().timeIntervalSince(started)
             let answer: String = casual ? ChatPrompts.plainText(result.answer) : result.answer
             characters.update(replyID) { (e: inout ChatEntry) in
@@ -1158,9 +1202,10 @@ extension ChatController {
 
     /// Streams the answer (Think: the thinking first, shown in its own row). Thinking is
     /// capped; at the cap the model is asked to answer now.
-    fileprivate func assistantAnswer(turns: [ChatTurn], mode: AssistantMode,
-                                     replyID: UUID) async throws -> (answer: String, thinking: String?, thinkSeconds: Double?) {
-        let thinkingOn: Bool = mode == .think
+    fileprivate func assistantAnswer(turns: [ChatTurn], mode: AssistantMode, replyID: UUID,
+                                     think: Bool? = nil) async throws -> (answer: String, thinking: String?, thinkSeconds: Double?) {
+        // On the PC the chat's Think toggle decides; on the iPhone the Assistant mode.
+        let thinkingOn: Bool = think ?? (mode == .think)
         let settings: ChatGenerationSettings = AssistantSettings.generation
         let maxTokens: Int = thinkingOn ? AssistantMode.thinkingCap + mode.answerTokens : mode.answerTokens
         var raw = ""
@@ -1354,6 +1399,52 @@ enum PromptHelperError: LocalizedError {
 }
 
 extension ChatController {
+    /// Chat on the PC: wait for a picture to finish, then (right after a picture) ComfyUI
+    /// frees the GPU before the chat model loads. Only one is in the 8 GB at a time.
+    func preparePCChat() async throws {
+        while generator?.isGenerating == true {
+            status = "Waiting for the picture to finish…"
+            try await Task.sleep(nanoseconds: 400_000_000)
+        }
+        if PCChat.shared.imageRanSinceChat {
+            status = "Switching to chat model…"
+            await PCChat.shared.prepareForChat()
+        }
+        status = ""
+        PCChat.shared.routing = true
+    }
+
+    /// The PC chat server can't be reached (engine is My PC): one tap to use the iPhone.
+    func pcChatUnreachable(replyID: UUID) {
+        characters.update(replyID) { (e: inout ChatEntry) in
+            e.text = "⚠️ PC chat not reachable."
+            if e.imageStatus == .queued { e.imageStatus = nil; e.imageNote = nil }
+        }
+        PopupCenter.shared.choice("PC chat not reachable",
+                                  message: "Is the PC on, LM Studio's server running and Tailscale connected?",
+                                  confirmTitle: "Use iPhone model", cancelTitle: "Cancel",
+                                  onConfirm: { [weak self] in
+            guard let self = self else { return }
+            PCChat.shared.forceLocal = true
+            if let found = self.characters.entry(tag: replyID.uuidString) { self.regenerate(found.entry) }
+        }, onCancel: {})
+    }
+
+    /// Info under a reply: engine, model, speed (PC) and whether the photo was seen.
+    func chatInfo(onPC: Bool, local: InstalledChatModel?, replyID: UUID) -> String? {
+        var lines: [String] = []
+        if onPC {
+            var line = "Engine: My PC (LM Studio) · \(PCChat.shared.effectiveModel ?? "?")"
+            if let s = PCChat.shared.stats.text { line += " · " + s }
+            lines.append(line)
+            if photoBefore(replyID) != nil { lines.append("Image sent to model: yes (JPEG, ≤ 1024 px)") }
+        } else {
+            if let m = local { lines.append("Engine: iPhone · \(m.name)") }
+            if let image = engine.lastImageInfo.text { lines.append(image) }
+        }
+        return lines.isEmpty ? nil : lines.joined(separator: "\n")
+    }
+
     /// The user message right before this reply had a photo (its file URL).
     func photoBefore(_ replyID: UUID) -> URL? {
         let entries: [ChatEntry] = conversationEntries(containing: replyID)

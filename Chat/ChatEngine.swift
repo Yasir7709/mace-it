@@ -449,6 +449,14 @@ final class ChatEngine: ObservableObject {
     func replyStream(turns: [ChatTurn], maxTokens: Int, temperature: Float? = nil,
                      reuseCache: Bool = true, thinking: Bool = false,
                      settings override: ChatGenerationSettings? = nil) -> AsyncThrowingStream<String, Error> {
+        // "Chat on my PC": LM Studio on the person's PC answers instead (same prompts).
+        if PCChat.shared.routing {
+            var s = override ?? ChatSettingsStore.shared.settings
+            if let t = temperature { s.temperature = Double(t) }
+            lastImageInfo.reset(expected: false)
+            return PCChat.shared.replyStream(turns: ChatEngine.normalized(turns, systemInUser: false), maxTokens: maxTokens,
+                                             temperature: s.temperature, topP: s.topP, thinking: thinking)
+        }
         guard let container = container else {
             return AsyncThrowingStream { (c: AsyncThrowingStream<String, Error>.Continuation) in
                 c.finish(throwing: ChatEngineError.notLoaded)

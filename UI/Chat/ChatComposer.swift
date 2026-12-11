@@ -32,6 +32,7 @@ struct ChatComposer: View {
             HStack(alignment: .center, spacing: 8) {
                 ChatAttachMenu(onPhotos: { showPhotos = true }, onFiles: { showFiles = true })
                 ChatPhotoChip(on: chat.photoMode) { chat.photoMode.toggle() }
+                PCThinkChip(assistant: CharacterStore.shared.currentCharacter?.isAssistantChat == true)
                 ChatModePill()
                 Spacer(minLength: 4)
                 ChatSendButton(replying: chat.isReplying, enabled: canSend) {

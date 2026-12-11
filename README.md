@@ -1032,3 +1032,30 @@ character's seed, so chat pictures start from the same look.
   note.
 - Turning the speed LoRA off brings back your previous normal settings.
 - LoRA badges show the preset, e.g. "Speed · 4 steps".
+
+## Update: chat on my PC (LM Studio)
+
+- **Settings › Engine › Chat on my PC:**
+  - Chat server (default `http://100.93.241.125:1234`).
+  - API key, saved in the Keychain and sent as `Authorization: Bearer …` on every request.
+  - **Test** (`GET /v1/models`; a 401 shows "Wrong or missing API key").
+- **Models › Chat models › On my PC:** the LM Studio models (PC icon); the last one picked
+  is remembered.
+- **When the chat goes to the PC:** when the engine is My PC, or Auto and the server
+  answers, every chat call (replies, Assistant, picture prompts, memory, suggestions) goes
+  to `POST /v1/chat/completions` with `stream: true`. The system prompts, characters,
+  language rules, pictures, Stop, edit/regenerate and history all stay the same.
+- **Thinking:**
+  - `reasoning_content` is shown in the "Thought for Xs" row, never in the reply.
+  - A **Think** chip in the chat composer turns it on or off per chat (characters off,
+    Assistant on). Off sends Qwen's `/no_think` and `enable_thinking: false`.
+- **Photos:** the current message's photo is sent as a base64 JPEG (≤ 1024 px).
+- **8 GB GPU:**
+  - Before a picture on the PC, LM Studio's chat model is unloaded
+    (`POST /api/v1/models/unload`; otherwise its idle unload).
+  - Before a chat right after a picture, ComfyUI frees its models (`POST /free`).
+  - The status shows "Switching to image model…" / "Switching to chat model…".
+- **Not reachable** (engine My PC): a "PC chat not reachable" popup with **Use iPhone
+  model** (one tap, the reply is made again on the iPhone).
+- **Timeouts:** 10 s to the first token when the model was just used, 90 s otherwise.
+- **Info under a reply:** the engine, the model, tok/s, time to first token and thinking time.

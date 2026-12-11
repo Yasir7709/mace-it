@@ -213,6 +213,11 @@ extension GenerationController {
     func runOnPC(_ r: PCRequest, client: ComfyClient, plan: PCPlan) async {
         var spec = plan.spec
         do {
+            // 8 GB GPU: the PC chat model (LM Studio) goes out before the image model loads.
+            if PCChat.shared.chatRanSinceImage {
+                statusText = "Switching to image model…"
+                await PCChat.shared.unloadForPicture()
+            }
             if let image = plan.imagePNG {
                 statusText = "Sending the picture to your PC…"
                 let stem = "maceit-" + String(UUID().uuidString.prefix(8)).lowercased()
@@ -234,6 +239,7 @@ extension GenerationController {
                     Task { @MainActor in self?.pcEvent(event, index: index) }
                 }
                 let seconds = Date().timeIntervalSince(started)
+                PCChat.shared.imageRanSinceChat = true
                 guard let data = datas.first, let picture = UIImage(data: data), var cg = picture.cgImage else {
                     throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
                 }
