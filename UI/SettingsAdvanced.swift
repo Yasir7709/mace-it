@@ -80,6 +80,7 @@ struct GenerationSettingsContent: View {
         SettingsHairline()
         PositivePromptRow()
         AutoImproveRow()
+        AutoQualityTagsRow()
         SettingsHairline()
         NegativePromptRow()
     }

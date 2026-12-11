@@ -105,6 +105,12 @@ final class GenerationController: ObservableObject {
     private var activeEditReport: String?
     /// Repaint / Extend with a speed LoRA: "1 (speed LoRA)" (Info › CFG scale).
     private var activeCFGNote: String?
+    /// "Use my PC": the stuck-job card (watchdog), the running PC request and what to do
+    /// after it was stopped from that card.
+    @Published var pcStuck: PCStuck?
+    var pcRequest: PCRequest?
+    var pcClient: ComfyClient?
+    var pcAfterStop: PCAfterStop?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
     var activeStageNotes: String?
@@ -288,8 +294,11 @@ final class GenerationController: ObservableObject {
         }
         let built: BuiltPrompt = PromptBuilder.engine(prompt: enginePrompt, hiddenSuffix: engineSuffix, settings: promptSettings,
                                                       addGlobalPositive: addGlobal)
-        let engineText: String = built.positive
-        let engineNegative: String = built.negative
+        // Auto quality tags for the model family (Pony / Illustrious-NoobAI), Settings › Generation.
+        let tagged = QualityTags.apply(positive: built.positive, negative: built.negative,
+                                       name: (model?.displayName ?? "") + " " + (model?.name ?? ""), style: model?.sdxlStyle)
+        let engineText: String = tagged.positive
+        let engineNegative: String = tagged.negative
 
         var s = settings
         s.clamp()

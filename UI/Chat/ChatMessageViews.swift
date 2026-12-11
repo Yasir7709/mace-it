@@ -127,8 +127,17 @@ struct AssistantMessageView: View {
 
     private var characterBody: some View {
         VStack(alignment: .leading, spacing: 8) {
+            // PC thinking: only in the collapsible "Thought for Xs" row, never in the reply.
+            if let thought = entry.thinking, !thought.isEmpty {
+                ThoughtRow(thinking: thought, seconds: entry.thinkSeconds, live: false)
+                    .padding(.leading, 36)
+            }
             if showBubble {
                 AssistantBubble(text: entry.text, writing: writing, character: character)
+            }
+            if !writing && entry.note == PCChat.ranOutNote {
+                RanOutOfThinkingNote(entry: entry)
+                    .padding(.leading, 36)
             }
             if entry.imageStatus != nil {
                 ChatImagineCard(entry: entry)
@@ -167,6 +176,9 @@ struct AssistantAnswerView: View {
             }
             if hasText {
                 MarkdownView(text: entry.text)
+            }
+            if !writing && entry.note == PCChat.ranOutNote {
+                RanOutOfThinkingNote(entry: entry)
             }
             if entry.imageStatus != nil {
                 ChatImagineCard(entry: entry)
@@ -460,5 +472,29 @@ struct ChatAttachmentViewer: View {
                 .padding(.top, 8)
         }
         .preferredColorScheme(.dark)
+    }
+}
+
+/// "Ran out of space while thinking" + one tap "Retry without thinking" (PC chat).
+struct RanOutOfThinkingNote: View {
+    let entry: ChatEntry
+    @EnvironmentObject private var chat: ChatController
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Label(PCChat.ranOutNote, systemImage: "brain.head.profile")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.32))
+                .lineLimit(2)
+            Spacer(minLength: 4)
+            SmallPillButton(title: "Retry without thinking", systemImage: "arrow.clockwise", filled: true) {
+                Haptics.light()
+                chat.retryWithoutThinking(entry)
+            }
+            .disabled(chat.isReplying)
+        }
+        .padding(10)
+        .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
     }
 }

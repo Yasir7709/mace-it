@@ -370,7 +370,8 @@ final class ChatController: ObservableObject {
             }
             if Task.isCancelled { return }
             status = ""
-            let think: Bool = onPC && PCChat.shared.think(conversation: conversation(containing: replyID)?.id, assistant: false)
+            let skipThink: Bool = PCChat.shared.takeSkipThink()
+            let think: Bool = onPC && !skipThink && PCChat.shared.think(conversation: conversation(containing: replyID)?.id, assistant: false)
             let started = Date()
             // A photo's text is only a short caption. Roleplay, a story, "describe" or an
             // intimate turn may be longer (~120 words Fast, ~250 Detailed).
@@ -384,7 +385,8 @@ final class ChatController: ObservableObject {
             // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
             var text: String = try await replyText(turns: base, maxTokens: think ? maxTokens + 1500 : maxTokens,
                                                    liveID: wantsPicture ? nil : replyID, thinking: think)
-            let info: String? = chatInfo(onPC: onPC, local: local, replyID: replyID)
+            let info: String? = chatInfo(onPC: onPC, local: local, replyID: replyID, thinking: think)
+            markRanOut(replyID, onPC: onPC)
             if let info = info {
                 characters.update(replyID) { (e: inout ChatEntry) in e.replyInfo = info }
             }
@@ -1175,9 +1177,11 @@ extension ChatController {
                                                  toLastUserIn: turns)
             }
             turns = ChatController.appending("\n\n" + replyLanguage(before: replyID).reminder, toLastUserIn: turns)
-            let pcThink: Bool? = onPC ? PCChat.shared.think(conversation: conversation(containing: replyID)?.id, assistant: true) : nil
+            let skipThink: Bool = PCChat.shared.takeSkipThink()
+            let pcThink: Bool? = onPC ? (!skipThink && PCChat.shared.think(conversation: conversation(containing: replyID)?.id, assistant: true)) : nil
             let result = try await assistantAnswer(turns: turns, mode: mode, replyID: replyID, think: pcThink)
-            let imageInfo: String? = chatInfo(onPC: onPC, local: local, replyID: replyID)
+            let imageInfo: String? = chatInfo(onPC: onPC, local: local, replyID: replyID, thinking: pcThink ?? false)
+            markRanOut(replyID, onPC: onPC)
             let seconds = Date().timeIntervalSince(started)
             let answer: String = casual ? ChatPrompts.plainText(result.answer) : result.answer
             characters.update(replyID) { (e: inout ChatEntry) in
@@ -1435,10 +1439,27 @@ extension ChatController {
     }
 
     /// Info under a reply: engine, model, speed (PC) and whether the photo was seen.
-    func chatInfo(onPC: Bool, local: InstalledChatModel?, replyID: UUID) -> String? {
+    /// PC reply that ended while still thinking: a note with "Retry without thinking".
+    func markRanOut(_ replyID: UUID, onPC: Bool) {
+        let ran: Bool = onPC && PCChat.shared.stats.ranOut
+        characters.update(replyID) { (e: inout ChatEntry) in
+            if ran { e.note = PCChat.ranOutNote } else if e.note == PCChat.ranOutNote { e.note = nil }
+        }
+    }
+
+    /// "Retry without thinking" under a reply that ran out of space while thinking.
+    func retryWithoutThinking(_ entry: ChatEntry) {
+        guard !isReplying else { return }
+        characters.update(entry.id) { (e: inout ChatEntry) in e.note = nil }
+        PCChat.shared.skipThinkOnce = true
+        if let fresh = characters.entry(tag: entry.tag)?.entry { regenerate(fresh) } else { regenerate(entry) }
+    }
+
+    func chatInfo(onPC: Bool, local: InstalledChatModel?, replyID: UUID, thinking: Bool = false) -> String? {
         var lines: [String] = []
         if onPC {
             var line = "Engine: My PC (LM Studio) · \(PCChat.shared.activeModel ?? PCChat.shared.effectiveModel ?? "?")"
+            line += " · Thinking: " + (thinking ? "on" : "off")
             if let s = PCChat.shared.stats.text { line += " · " + s }
             lines.append(line)
             if photoBefore(replyID) != nil { lines.append("Image sent to model: yes (JPEG, ≤ 1024 px)") }

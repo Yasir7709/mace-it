@@ -150,6 +150,7 @@ struct GeneratingSection: View {
                     .lineLimit(4)
             }
 
+            PCStuckCard()
             let jobs = generator.visibleJobs
             // Two columns like the feed; 3–4 images wrap onto a second row.
             LazyVGrid(columns: [GridItem(.flexible(), spacing: 8, alignment: .top),

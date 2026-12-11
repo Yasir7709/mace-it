@@ -29,6 +29,7 @@ struct EngineSettingsCard: View {
                 PCStatusLine()
                 PCListsSummary()
                 PCUpscalerRow()
+                PCPreviewRow()
                 CustomWorkflowsSection()
                 PCChatSettingsSection()
                 PCLastErrorRow()
@@ -660,5 +661,74 @@ struct ChatModelChip: View {
                       showsChevron: true, maxCharacters: 12)
         }
         .accessibilityLabel("Chat model: \(label)")
+    }
+}
+
+// MARK: Watchdog card + Live preview setting
+
+/// "Your PC seems stuck" on the running PC job: Make on iPhone / Restart ComfyUI / Keep waiting.
+struct PCStuckCard: View {
+    @EnvironmentObject private var generator: GenerationController
+
+    var body: some View {
+        if let s = generator.pcStuck {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Your PC seems stuck", systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(Color(red: 1.0, green: 0.78, blue: 0.32))
+                Text("No message from ComfyUI for \(Int(s.seconds)) s · last: \(s.lastStatus)")
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.textSecondary)
+                    .lineLimit(2)
+                PCStuckButtons()
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(.ultraThinMaterial))
+            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Theme.border, lineWidth: 1))
+            .transition(.scale(scale: 0.95).combined(with: .opacity))
+        }
+    }
+}
+
+struct PCStuckButtons: View {
+    @EnvironmentObject private var generator: GenerationController
+
+    var body: some View {
+        FlowLayout(spacing: 6, lineSpacing: 6) {
+            SmallPillButton(title: "Make on iPhone", systemImage: "iphone", filled: true) {
+                Haptics.light()
+                generator.pcStuckMakeOnIPhone()
+            }
+            SmallPillButton(title: "Restart ComfyUI", systemImage: "arrow.clockwise", filled: false) {
+                Haptics.light()
+                generator.pcStuckRestart()
+            }
+            SmallPillButton(title: "Keep waiting", systemImage: "hourglass", filled: false) {
+                generator.pcStuckKeepWaiting()
+            }
+        }
+    }
+}
+
+/// Settings › Engine › Live preview from PC: On / Off / Auto.
+struct PCPreviewRow: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var binding: Binding<PCLink.PreviewMode> {
+        Binding(get: { pc.previewMode }, set: { (m: PCLink.PreviewMode) in pc.previewMode = m })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Live preview from PC").font(Theme.body).foregroundStyle(Theme.textPrimary)
+            ThemedSegmented(options: PCLink.PreviewMode.allCases.map { (m: PCLink.PreviewMode) -> (title: String, value: PCLink.PreviewMode) in
+                (title: m.title, value: m)
+            }, selection: binding)
+            Text("Auto: off on cellular or Tailscale (faster away from home), on on home Wi-Fi. Finished pictures are always the full-quality original.")
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }

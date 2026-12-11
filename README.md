@@ -1059,3 +1059,40 @@ character's seed, so chat pictures start from the same look.
   model** (one tap, the reply is made again on the iPhone).
 - **Timeouts:** 10 s to the first token when the model was just used, 90 s otherwise.
 - **Info under a reply:** the engine, the model, tok/s, time to first token and thinking time.
+
+## Update: My PC improvements
+
+1. **Chat thinking:**
+   - The Think toggle sends `enable_thinking` true or false (off also adds `/no_think` to
+     the system prompt).
+   - Think on uses at least 4096 tokens.
+   - A reply that ends while still thinking (finish_reason "length", or reasoning but no
+     answer) gets the note "Ran out of space while thinking" with **Retry without
+     thinking**.
+   - Character replies also show the collapsible "Thought for Xs" row.
+   - Info shows Thinking on/off, thinking time, tokens and tok/s.
+2. **Watchdog:**
+   - No message from ComfyUI for 90 s (180 s before the first step) shows the card "Your
+     PC seems stuck" with three choices:
+     - **Make on iPhone:** interrupts the job, removes it from the queue, and makes the
+       same job with the same seed on the iPhone.
+     - **Restart ComfyUI:** `/api/manager/reboot`, then waits for `/system_stats` for up
+       to 2 min and retries on the PC.
+     - **Keep waiting:** checks again after 90 s.
+   - Every stuck event is logged in Settings › Engine › Last PC error.
+3. **Full quality:**
+   - The end of a job is noticed at once from the WebSocket.
+   - A quick webp/jpeg preview is shown while the ORIGINAL PNG downloads (3 retries,
+     otherwise "Full quality not downloaded — Retry"). Only the original is saved and
+     used everywhere.
+   - **Live preview from PC:** On / Off / Auto (off on cellular or Tailscale).
+   - Info shows Sent → started → finished → preview shown → original downloaded, and the
+     connection.
+4. **Edit sizes on My PC:** Repaint and Extend on the PC use the nearest standard size
+   (SDXL table incl. Fast sizes). The result is scaled back and pasted at full resolution.
+5. **Auto quality tags** (Settings › Generation, on by default):
+   - Pony: `score_9, score_8_up, score_7_up` at the start, `score_4, score_5, score_6`
+     in the negative.
+   - Illustrious / WAI-NSFW / NoobAI / NovaAnime: `masterpiece, best quality, amazing
+     quality, very aesthetic, absurdres` at the start, plus its negative list.
+   - Realistic models are unchanged. Tags you already typed are never added twice.

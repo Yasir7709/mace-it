@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /// What went wrong talking to ComfyUI on the person's PC.
 struct ComfyError: LocalizedError {
@@ -43,25 +44,89 @@ struct ComfyLists: Codable, Equatable {
 
 /// Live events of one ComfyUI job.
 enum ComfyEvent {
-    case queued
+    /// Queued on the PC (its prompt id).
+    case queued(String)
     case started
     case progress(step: Int, total: Int)
     /// A preview image (JPEG / PNG bytes) when ComfyUI sends previews.
     case preview(Data)
+    /// No message from the PC for a long time (watchdog): prompt id, last status, idle seconds.
+    case stuck(promptID: String, lastStatus: String, idle: Double)
 }
 
-/// Thread-safe "last time the PC said something".
+/// One output picture on the PC (for /view).
+struct ComfyFile: Sendable {
+    let filename: String
+    let subfolder: String
+    let type: String
+}
+
+/// A finished PC job: its pictures and when it started / finished on the PC.
+struct ComfyRunResult: Sendable {
+    let promptID: String
+    let files: [ComfyFile]
+    let sent: Date
+    let started: Date?
+    let finished: Date
+}
+
+/// Thread-safe "last time the PC said something", what it said, and the done signal.
 final class ComfyActivity: @unchecked Sendable {
     private let lock = NSLock()
     private var last = Date()
+    private var status = "queued"
+    private var sampling = false
+    private var startedAt: Date?
+    private var done = false
 
-    func touch() {
-        lock.lock(); last = Date(); lock.unlock()
+    func touch(_ text: String? = nil) {
+        lock.lock(); defer { lock.unlock() }
+        last = Date()
+        if let t = text { status = t }
+    }
+
+    func markStarted() {
+        lock.lock(); defer { lock.unlock() }
+        if startedAt == nil { startedAt = Date() }
+    }
+
+    func markSampling() {
+        lock.lock(); defer { lock.unlock() }
+        sampling = true
+        if startedAt == nil { startedAt = Date() }
+    }
+
+    func markDone() {
+        lock.lock(); defer { lock.unlock() }
+        done = true
+    }
+
+    /// Returns true once after the WebSocket said the job is done.
+    func takeDone() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        let d = done
+        done = false
+        return d
     }
 
     var idleSeconds: Double {
         lock.lock(); defer { lock.unlock() }
         return Date().timeIntervalSince(last)
+    }
+
+    var lastStatus: String {
+        lock.lock(); defer { lock.unlock() }
+        return status
+    }
+
+    var hasSampled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return sampling
+    }
+
+    var started: Date? {
+        lock.lock(); defer { lock.unlock() }
+        return startedAt
     }
 }
 
@@ -259,10 +324,20 @@ struct ComfyClient: Sendable {
         _ = try? await data("/interrupt", method: "POST", body: Data(), contentType: "application/json", timeout: 5)
     }
 
-    /// Queues the graph and waits for it: live progress / previews over the WebSocket,
-    /// completion and errors from /history (polled), images from /view. Gives up after
-    /// 5 minutes without any message from the PC.
+    /// Queues the graph and waits for it (old API): the original pictures.
     func run(_ graph: [String: Any], onEvent: @escaping @Sendable (ComfyEvent) -> Void) async throws -> [Data] {
+        let result = try await runJob(graph, previews: true, onEvent: onEvent)
+        var out: [Data] = []
+        for f in result.files { out.append(try await ComfyClient.original(self, f)) }
+        return out
+    }
+
+    /// Queues the graph and waits for it. Live progress / previews over the WebSocket; the
+    /// end is noticed at once from its "executing (node = null)" / "executed" message (the
+    /// /history poll every 2 s is only a fallback). Watchdog: no message for 90 s (180 s
+    /// before the first sampling step) → `.stuck` (then again every 90 s); it keeps waiting.
+    func runJob(_ graph: [String: Any], previews: Bool,
+                onEvent: @escaping @Sendable (ComfyEvent) -> Void) async throws -> ComfyRunResult {
         let clientID = UUID().uuidString
         let activity = ComfyActivity()
         var socket: URLSessionWebSocketTask? = nil
@@ -272,45 +347,133 @@ struct ComfyClient: Sendable {
             socket = task
         }
         defer { socket?.cancel(with: .goingAway, reason: nil) }
+        let sent = Date()
         let promptID = try await queue(graph, clientID: clientID)
-        activity.touch()
-        onEvent(.queued)
+        activity.touch("queued")
+        onEvent(.queued(promptID))
         let listener: Task<Void, Never>? = socket.map { (task: URLSessionWebSocketTask) -> Task<Void, Never> in
             Task {
                 while !Task.isCancelled {
                     guard let message = try? await task.receive() else { return }
-                    activity.touch()
-                    ComfyClient.handle(message, promptID: promptID, onEvent: onEvent)
+                    ComfyClient.handle(message, promptID: promptID, previews: previews, activity: activity, onEvent: onEvent)
                 }
             }
         }
         defer { listener?.cancel() }
         var failures = 0
+        var ticks = 0
+        var nextStuck: Double = 0
         while true {
-            try await Task.sleep(nanoseconds: 1_000_000_000)
-            do {
-                if let entry = try await historyEntry(promptID) {
+            try await Task.sleep(nanoseconds: 250_000_000)
+            ticks += 1
+            let signalled = activity.takeDone()
+            if signalled || ticks % 8 == 0 {
+                do {
+                    if let entry = try await historyEntry(promptID) {
+                        failures = 0
+                        let status = (entry["status"] as? [String: Any]) ?? [:]
+                        if (status["status_str"] as? String) == "error" {
+                            let text = ComfyClient.executionError(status)
+                            throw ComfyError(kind: .comfy, message: text.short, details: text.full)
+                        }
+                        let outputs = (entry["outputs"] as? [String: Any]) ?? [:]
+                        let done = (status["completed"] as? Bool) == true || (!outputs.isEmpty && status.isEmpty)
+                        if done {
+                            let files = ComfyClient.files(outputs)
+                            guard !files.isEmpty else {
+                                throw ComfyError(kind: .comfy, message: "The job finished but no picture came back (does the workflow have a SaveImage node?).")
+                            }
+                            return ComfyRunResult(promptID: promptID, files: files, sent: sent, started: activity.started, finished: Date())
+                        }
+                    }
                     failures = 0
-                    let status = (entry["status"] as? [String: Any]) ?? [:]
-                    if (status["status_str"] as? String) == "error" {
-                        let text = ComfyClient.executionError(status)
-                        throw ComfyError(kind: .comfy, message: text.short, details: text.full)
-                    }
-                    let outputs = (entry["outputs"] as? [String: Any]) ?? [:]
-                    let done = (status["completed"] as? Bool) == true || (!outputs.isEmpty && status.isEmpty)
-                    if done {
-                        return try await downloadImages(outputs)
-                    }
+                } catch let e as ComfyError where e.kind == .unreachable {
+                    failures += 1
+                    if failures >= 5 { throw e }
                 }
-                failures = 0
-            } catch let e as ComfyError where e.kind == .unreachable {
-                failures += 1
-                if failures >= 5 { throw e }
             }
-            if activity.idleSeconds > 300 {
-                throw ComfyError(kind: .timeout, message: "The PC didn't answer for 5 minutes, so the job was stopped.")
+            // Watchdog.
+            let idle = activity.idleSeconds
+            let limit: Double = (activity.hasSampled ? 90 : 180) + nextStuck
+            if idle > limit {
+                onEvent(.stuck(promptID: promptID, lastStatus: activity.lastStatus, idle: idle))
+                nextStuck += 90
+            } else if idle < 5 {
+                nextStuck = 0
+            }
+            if idle > 900 {
+                throw ComfyError(kind: .timeout, message: "The PC didn't answer for 15 minutes, so the job was stopped.")
             }
         }
+    }
+
+    static func files(_ outputs: [String: Any]) -> [ComfyFile] {
+        var all: [ComfyFile] = []
+        for key in outputs.keys.sorted() {
+            guard let o = outputs[key] as? [String: Any], let images = o["images"] as? [[String: Any]] else { continue }
+            for f in images {
+                guard let name = f["filename"] as? String else { continue }
+                all.append(ComfyFile(filename: name, subfolder: (f["subfolder"] as? String) ?? "", type: (f["type"] as? String) ?? "output"))
+            }
+        }
+        let saved = all.filter { $0.type == "output" }
+        return saved.isEmpty ? all : saved
+    }
+
+    /// GET /view: the original PNG (preview nil) or a compressed quick preview ("webp;90").
+    func download(_ f: ComfyFile, preview: String? = nil, timeout: TimeInterval = 60) async throws -> Data {
+        var query: [URLQueryItem] = [URLQueryItem(name: "filename", value: f.filename),
+                                     URLQueryItem(name: "subfolder", value: f.subfolder),
+                                     URLQueryItem(name: "type", value: f.type)]
+        if let p = preview { query.append(URLQueryItem(name: "preview", value: p)) }
+        let (d, status) = try await data("/view", query: query, timeout: timeout)
+        guard status == 200, !d.isEmpty else {
+            throw ComfyError(kind: .bad, message: "The picture couldn't be downloaded (error \(status)).")
+        }
+        return d
+    }
+
+    /// The original full-quality picture, tried up to 4 times (1 + 3 retries).
+    static func original(_ client: ComfyClient, _ f: ComfyFile) async throws -> Data {
+        var lastError: Error = ComfyError(kind: .bad, message: "The full-quality picture couldn't be downloaded.")
+        for attempt in 0..<4 {
+            if attempt > 0 { try await Task.sleep(nanoseconds: UInt64(attempt) * 1_000_000_000) }
+            do {
+                let d = try await client.download(f, preview: nil, timeout: 90)
+                if UIImage(data: d) != nil { return d }
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                lastError = error
+            }
+        }
+        throw lastError
+    }
+
+    /// Takes a stuck job out of the queue (POST /queue {"delete": [id]}).
+    func deleteFromQueue(_ id: String) async {
+        let body = try? JSONSerialization.data(withJSONObject: ["delete": [id]])
+        _ = try? await data("/queue", method: "POST", body: body, contentType: "application/json", timeout: 5)
+    }
+
+    /// ComfyUI-Manager's restart (POST, then GET as older versions use). True if accepted.
+    func reboot() async -> Bool {
+        if let (_, s) = try? await data("/api/manager/reboot", method: "POST", body: Data(), timeout: 8), (200...299).contains(s) {
+            return true
+        }
+        if let (_, s) = try? await data("/api/manager/reboot", timeout: 8), (200...299).contains(s) { return true }
+        return false
+    }
+
+    /// Waits until GET /system_stats answers again (after a restart), up to `seconds`.
+    func waitUntilUp(seconds: Double) async -> Bool {
+        let start = Date()
+        try? await Task.sleep(nanoseconds: 4_000_000_000)
+        while Date().timeIntervalSince(start) < seconds {
+            if (try? await systemStats()) != nil { return true }
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+        }
+        return false
     }
 
     private func historyEntry(_ id: String) async throws -> [String: Any]? {
@@ -356,26 +519,37 @@ struct ComfyClient: Sendable {
     }
 
     /// One WebSocket message → progress / preview events for our prompt.
-    static func handle(_ message: URLSessionWebSocketTask.Message, promptID: String, onEvent: (ComfyEvent) -> Void) {
+    static func handle(_ message: URLSessionWebSocketTask.Message, promptID: String, previews: Bool,
+                       activity: ComfyActivity, onEvent: (ComfyEvent) -> Void) {
         switch message {
         case .string(let text):
             guard let d = text.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
-                  let type = obj["type"] as? String else { return }
+                  let type = obj["type"] as? String else { activity.touch(); return }
             let data = (obj["data"] as? [String: Any]) ?? [:]
-            if let p = data["prompt_id"] as? String, p != promptID { return }
+            if let p = data["prompt_id"] as? String, p != promptID { activity.touch(); return }
+            let node: String = (data["node"] as? String) ?? ""
+            activity.touch(node.isEmpty ? type : "\(type) (node \(node))")
             switch type {
             case "execution_start":
+                activity.markStarted()
                 onEvent(.started)
             case "progress":
+                activity.markSampling()
                 let v = (data["value"] as? NSNumber)?.intValue ?? 0
                 let m = (data["max"] as? NSNumber)?.intValue ?? 0
                 if m > 0 { onEvent(.progress(step: v, total: m)) }
+            case "executing":
+                // node = null: the whole job is done.
+                if data["node"] is NSNull || (data.keys.contains("node") && data["node"] == nil) { activity.markDone() }
+            case "executed", "execution_success", "execution_error", "execution_interrupted":
+                activity.markDone()
             default:
                 break
             }
         case .data(let d):
+            activity.touch()
             // Binary preview: 4 bytes event type (1 = preview image), 4 bytes format, image.
-            guard d.count > 8 else { return }
+            guard previews, d.count > 8 else { return }
             let b = [UInt8](d.prefix(4))
             let type = (UInt32(b[0]) << 24) | (UInt32(b[1]) << 16) | (UInt32(b[2]) << 8) | UInt32(b[3])
             if type == 1 { onEvent(.preview(d.subdata(in: (d.startIndex + 8)..<d.endIndex))) }

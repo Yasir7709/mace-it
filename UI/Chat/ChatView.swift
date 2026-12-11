@@ -32,6 +32,8 @@ struct ChatView: View {
             ChatMessagesList(entries: characters.currentEntries,
                              character: characters.currentCharacter,
                              conversationID: characters.currentConversationID)
+            PCStuckCard()
+                .padding(.horizontal, 12)
             ChatComposer(characterName: characters.currentCharacter?.name ?? "")
         }
         .background(Color.black)

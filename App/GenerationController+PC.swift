@@ -45,8 +45,56 @@ struct PCPlan {
     }
 }
 
+/// The watchdog's card: the PC said nothing for a long time.
+struct PCStuck: Equatable {
+    let promptID: String
+    let lastStatus: String
+    let seconds: Double
+    let seed: UInt32
+}
+
+/// What to do after a stuck job was stopped from the card.
+enum PCAfterStop {
+    case phone(seed: UInt32)
+    case restart(seed: UInt32)
+}
+
+/// Sent → started on PC → finished on PC → preview shown → original downloaded (Info).
+struct PCTiming {
+    var sent: Date
+    var started: Date?
+    var finished: Date
+    var previewShown: Date?
+    var originalDone: Date? = nil
+    var connection: String
+
+    var lines: [String] {
+        var out: [String] = []
+        if let s = started {
+            out.append(String(format: "Sent → started on PC: %.1f s", s.timeIntervalSince(sent)))
+            out.append(String(format: "Started → finished on PC: %.1f s", finished.timeIntervalSince(s)))
+        } else {
+            out.append(String(format: "Sent → finished on PC: %.1f s", finished.timeIntervalSince(sent)))
+        }
+        if let p = previewShown { out.append(String(format: "Finished → preview shown: %.1f s", p.timeIntervalSince(finished))) }
+        if let o = originalDone { out.append(String(format: "Finished → original downloaded: %.1f s", o.timeIntervalSince(finished))) }
+        out.append("Connection: \(connection)")
+        return out
+    }
+}
+
 /// Pictures for the PC: scaled uploads, soft masks and pasting the original back.
 enum PCImages {
+    /// The compressed quick preview (webp;90, else jpeg;90). Only shown, never saved.
+    static func quickPreview(_ client: ComfyClient, _ file: ComfyFile) async -> UIImage? {
+        for format in ["webp;90", "jpeg;90"] {
+            if let d = try? await client.download(file, preview: format, timeout: 20), let image = UIImage(data: d) {
+                return image
+            }
+        }
+        return nil
+    }
+
     static func png(_ image: CGImage) -> Data? { UIImage(cgImage: image).pngData() }
 
     /// The mask at width × height, softened a little (Extend: feathered edge).
@@ -63,6 +111,24 @@ enum PCImages {
         guard let scaled = EditPadding.resample(result, width: canvas.width, height: canvas.height) else { return nil }
         return MLXImage.composite(generated: scaled, original: canvas, mask: mask,
                                   feather: max(4, 0.012 * Double(min(canvas.width, canvas.height))))
+    }
+
+    /// The standard size (SDXL: 1024×1024, 832×1216, 1216×832, 768×1344, 1344×768 and the
+    /// Fast sizes) closest in shape, then in area, to width × height.
+    static func nearestTableSize(width: Int, height: Int, sdxl: Bool) -> (Int, Int) {
+        let ratio = Double(max(1, width)) / Double(max(1, height))
+        let area = Double(max(1, width * height))
+        let choices: [SizeChoice] = SizeTable.choices(sdxl: sdxl)
+        let best: SizeChoice? = choices.min { (a: SizeChoice, b: SizeChoice) -> Bool in
+            score(a, ratio: ratio, area: area) < score(b, ratio: ratio, area: area)
+        }
+        guard let c = best else { return (width, height) }
+        return (c.width, c.height)
+    }
+
+    private static func score(_ c: SizeChoice, ratio: Double, area: Double) -> Double {
+        let r = Double(c.width) / Double(max(1, c.height))
+        return abs(log(r / ratio)) * 10 + abs(log(Double(c.width * c.height) / area))
     }
 
     /// Size within the model's best area (~1 MP SDXL, ~0.6 MP SD 1.5), multiples of 64.
@@ -117,7 +183,8 @@ extension GenerationController {
         guard !text.isEmpty else { return false }
         let built: BuiltPrompt = PromptBuilder.engine(prompt: text, hiddenSuffix: hiddenSuffix, settings: settings,
                                                       addGlobalPositive: tag == nil)
-        let request = PCRequest(prompt: prompt, text: text, positive: built.positive, negative: built.negative,
+        let tagged = QualityTags.apply(positive: built.positive, negative: built.negative, name: pc.effectiveModel ?? "")
+        let request = PCRequest(prompt: prompt, text: text, positive: tagged.positive, negative: tagged.negative,
                                 mode: mode, input: mode == .edit ? inputImage : nil, mask: mode == .edit ? mask : nil,
                                 settings: settings, model: model, loras: loras, gallery: gallery,
                                 hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag, characterName: characterName,
@@ -155,7 +222,10 @@ extension GenerationController {
         if let photo = r.input?.cgImage {
             canvas = photo
             let work = EditSizing.working(for: CGSize(width: photo.width, height: photo.height), sdxl: xl, lowMemory: false)
-            (width, height) = PCImages.capped(width: work.0, height: work.1, sdxl: xl)
+            let cappedWork = PCImages.capped(width: work.0, height: work.1, sdxl: xl)
+            // The PC prepares once per picture size: use the nearest standard size (the
+            // result is scaled back to the exact size and pasted with the soft seam).
+            (width, height) = PCImages.nearestTableSize(width: cappedWork.0, height: cappedWork.1, sdxl: xl)
             imagePNG = EditPadding.resample(photo, width: width, height: height).flatMap { PCImages.png($0) }
             if let m = r.mask?.cgImage {
                 canvasMask = m
@@ -212,6 +282,10 @@ extension GenerationController {
 
     func runOnPC(_ r: PCRequest, client: ComfyClient, plan: PCPlan) async {
         var spec = plan.spec
+        pcRequest = r
+        pcClient = client
+        pcAfterStop = nil
+        pcStuck = nil
         do {
             // 8 GB GPU: the PC chat model (LM Studio) goes out before the image model loads.
             if PCChat.shared.chatRanSinceImage {
@@ -226,6 +300,7 @@ extension GenerationController {
                     spec.maskName = try await client.upload(png: mask, name: stem + "-mask.png")
                 }
             }
+            let previews: Bool = PCLink.shared.previewsEnabled
             for i in jobs.indices {
                 if Task.isCancelled { break }
                 jobs[i].state = .running
@@ -233,30 +308,37 @@ extension GenerationController {
                 spec.seed = jobs[i].seed
                 statusText = "PC is loading the model…"
                 let graph: [String: Any] = try plan.graph(spec)
-                let started = Date()
                 let index: Int = i
-                let datas: [Data] = try await client.run(graph) { [weak self] (event: ComfyEvent) in
+                let result: ComfyRunResult = try await client.runJob(graph, previews: previews) { [weak self] (event: ComfyEvent) in
                     Task { @MainActor in self?.pcEvent(event, index: index) }
                 }
-                let seconds = Date().timeIntervalSince(started)
+                pcStuck = nil
                 PCChat.shared.imageRanSinceChat = true
-                guard let data = datas.first, let picture = UIImage(data: data), var cg = picture.cgImage else {
-                    throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
+                guard let file = result.files.first else { throw ComfyError(kind: .bad, message: "No picture came back.") }
+                // Quick compressed preview at once; the ORIGINAL PNG downloads at the same time
+                // and is the only thing that is saved.
+                statusText = "Loading full quality…"
+                async let originalData: Data = ComfyClient.original(client, file)
+                var previewShown: Date? = nil
+                if let quick = await PCImages.quickPreview(client, file) {
+                    if index < jobs.count { jobs[index].preview = quick }
+                    previewShown = Date()
                 }
-                if let canvas = plan.canvas, let mask = plan.canvasMask {
-                    cg = PCImages.pasteBack(cg, canvas: canvas, mask: mask) ?? cg
-                } else if let canvas = plan.canvas {
-                    cg = EditPadding.resample(cg, width: canvas.width, height: canvas.height) ?? cg
+                let timing = PCTiming(sent: result.sent, started: result.started, finished: result.finished,
+                                      previewShown: previewShown, connection: PCLink.shared.connectionLabel)
+                let original: Data
+                do {
+                    original = try await originalData
+                } catch is CancellationError {
+                    throw CancellationError()
+                } catch {
+                    offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
+                    continue
                 }
-                let metadata = pcMetadata(r, plan: plan, spec: spec, image: cg, seconds: seconds)
-                let saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
-                if let t = activeTag, taggedResults[t] == nil { taggedResults[t] = saved }
-                if i < jobs.count {
-                    withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { jobs[i].state = .done }
-                }
+                try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: index)
             }
         } catch let e as ComfyError {
-            if Task.isCancelled {
+            if Task.isCancelled || pcAfterStop != nil {
                 Task.detached { await client.interrupt() }
             } else {
                 handlePCError(e, r)
@@ -264,28 +346,146 @@ extension GenerationController {
         } catch is CancellationError {
             Task.detached { await client.interrupt() }
         } catch {
-            if Task.isCancelled {
+            if Task.isCancelled || pcAfterStop != nil {
                 Task.detached { await client.interrupt() }
             } else {
                 handlePCError(ComfyError(kind: .bad, message: error.localizedDescription), r)
             }
         }
+        pcStuck = nil
+        let after: PCAfterStop? = pcAfterStop
+        pcAfterStop = nil
         finish(unloadEngine: false)
+        if let a = after { await continueAfterStuck(a, r: r, client: client) }
+    }
+
+    /// The original PNG → (pasted back for edits) → Gallery with the full Info.
+    func savePCPicture(_ original: Data, r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, timing: PCTiming,
+                       index: Int?) async throws {
+        guard let picture = UIImage(data: original), var cg = picture.cgImage else {
+            throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
+        }
+        if let canvas = plan.canvas, let mask = plan.canvasMask {
+            cg = PCImages.pasteBack(cg, canvas: canvas, mask: mask) ?? cg
+        } else if let canvas = plan.canvas {
+            cg = EditPadding.resample(cg, width: canvas.width, height: canvas.height) ?? cg
+        }
+        var t = timing
+        t.originalDone = Date()
+        let metadata = pcMetadata(r, plan: plan, spec: spec, image: cg, seconds: t.finished.timeIntervalSince(t.sent), timing: t)
+        let saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
+        if let tag = r.tag, taggedResults[tag] == nil { taggedResults[tag] = saved }
+        if let i = index, i < jobs.count {
+            jobs[i].preview = UIImage(cgImage: cg)
+            withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { jobs[i].state = .done }
+        }
+    }
+
+    /// The original couldn't be downloaded (3 retries): never keep the preview; one tap Retry.
+    func offerFullQualityRetry(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, file: ComfyFile,
+                               client: ComfyClient, timing: PCTiming) {
+        PCLink.shared.logPC("Full quality not downloaded: \(file.filename)")
+        PopupCenter.shared.choice("Full quality not downloaded",
+                                  message: "The picture was made on your PC, but the full-quality file didn't arrive. The preview isn't kept.",
+                                  confirmTitle: "Retry", cancelTitle: "Cancel",
+                                  onConfirm: { [weak self] in
+            Task { @MainActor [weak self] in
+                guard let self = self else { return }
+                do {
+                    let data = try await ComfyClient.original(client, file)
+                    try await self.savePCPicture(data, r: r, plan: plan, spec: spec, timing: timing, index: nil)
+                    Haptics.light()
+                } catch {
+                    self.offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
+                }
+            }
+        }, onCancel: {})
     }
 
     /// Live progress from the PC: "PC is loading the model…" until the first step, then
-    /// "Sampling 5/8" with the preview when ComfyUI sends one.
+    /// "Sampling 5/8" with the preview when ComfyUI sends one. The watchdog's card.
     func pcEvent(_ event: ComfyEvent, index: Int) {
         guard isGenerating, index < jobs.count else { return }
         switch event {
-        case .queued, .started:
+        case .queued(let id):
+            pcStuck = nil
+            _ = id
+            if jobs[index].step == 0 { statusText = "PC is loading the model…" }
+        case .started:
             if jobs[index].step == 0 { statusText = "PC is loading the model…" }
         case .progress(let step, let total):
+            pcStuck = nil
             jobs[index].step = step
             jobs[index].total = total
             statusText = "Sampling \(step)/\(total)"
         case .preview(let data):
             if let image = UIImage(data: data) { jobs[index].preview = image }
+        case .stuck(let id, let last, let idle):
+            pcStuck = PCStuck(promptID: id, lastStatus: last, seconds: idle, seed: jobs[index].seed)
+            PCLink.shared.logPC("PC seems stuck: no message for \(Int(idle)) s · last status: \(last) · job \(id)")
+        }
+    }
+
+    // MARK: Watchdog actions ("Your PC seems stuck")
+
+    func pcStuckKeepWaiting() {
+        withAnimation(appSpring) { pcStuck = nil }
+    }
+
+    /// Stop it on the PC (interrupt + remove from the queue), then the same job on the iPhone.
+    func pcStuckMakeOnIPhone() {
+        guard let s = pcStuck, let client = pcClient else { return }
+        pcAfterStop = .phone(seed: s.seed)
+        withAnimation(appSpring) { pcStuck = nil }
+        let id = s.promptID
+        Task.detached {
+            await client.interrupt()
+            await client.deleteFromQueue(id)
+        }
+        runTask?.cancel()
+    }
+
+    /// ComfyUI-Manager restart, wait until it answers again, then retry on the PC.
+    func pcStuckRestart() {
+        guard let s = pcStuck, let client = pcClient else { return }
+        withAnimation(appSpring) { pcStuck = nil }
+        Task { [weak self] in
+            let ok: Bool = await client.reboot()
+            guard let self = self else { return }
+            if ok {
+                PCLink.shared.logPC("Restart ComfyUI requested (job \(s.promptID))")
+                self.statusText = "Restarting ComfyUI on your PC…"
+                self.pcAfterStop = .restart(seed: s.seed)
+                self.runTask?.cancel()
+            } else {
+                PCLink.shared.logPC("Restart ComfyUI refused or not available (job \(s.promptID))")
+                PopupCenter.shared.notice("Couldn't restart remotely",
+                                          message: "Couldn't restart remotely — restart ComfyUI on the PC.")
+            }
+        }
+    }
+
+    private func continueAfterStuck(_ after: PCAfterStop, r: PCRequest, client: ComfyClient) async {
+        switch after {
+        case .phone(let seed):
+            var again = r
+            again.settings.seed = Int(seed)
+            retry(again, route: .phone)
+        case .restart(let seed):
+            isGenerating = true
+            statusText = "Restarting ComfyUI on your PC…"
+            let up: Bool = await client.waitUntilUp(seconds: 120)
+            isGenerating = false
+            statusText = ""
+            if up {
+                var again = r
+                again.settings.seed = Int(seed)
+                retry(again, route: .pc)
+            } else {
+                PCLink.shared.logPC("ComfyUI didn't come back within 2 minutes")
+                PopupCenter.shared.notice("ComfyUI didn't come back",
+                                          message: "Couldn't restart remotely — restart ComfyUI on the PC.")
+            }
         }
     }
 
@@ -319,7 +519,8 @@ extension GenerationController {
 
     /// Info for a PC picture: engine and GPU, PC model, LoRAs, steps, CFG, sampler /
     /// scheduler, seed, size, time on the PC, the full prompts.
-    func pcMetadata(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, image: CGImage, seconds: Double) -> ImageMetadata {
+    func pcMetadata(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, image: CGImage, seconds: Double,
+                    timing: PCTiming? = nil) -> ImageMetadata {
         let edit = r.input != nil
         var m = ImageMetadata(prompt: r.text, negativePrompt: r.settings.negativePrompt, width: image.width, height: image.height,
                               steps: spec.steps, cfgScale: spec.cfg, sampler: r.settings.sampler, seed: spec.seed,
@@ -351,6 +552,7 @@ extension GenerationController {
         var lines: [String] = []
         if let chat = r.stageNotes { lines.append(chat) }
         lines.append(String(format: "Time on PC (queue → done): %.1f s", seconds))
+        if let t = timing { lines.append(contentsOf: t.lines) }
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if let note = plan.speedNote { lines.append(note) }

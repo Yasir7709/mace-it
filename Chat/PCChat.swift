@@ -25,15 +25,22 @@ final class PCChatStats: @unchecked Sendable {
     private var tokens = 0
     private var seconds: Double = 0
     private var thinking: Double?
+    private var outOfSpace = false
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        firstToken = nil; tokens = 0; seconds = 0; thinking = nil
+        firstToken = nil; tokens = 0; seconds = 0; thinking = nil; outOfSpace = false
     }
 
-    func record(firstToken f: Double?, tokens t: Int, seconds s: Double, thinking th: Double?) {
+    func record(firstToken f: Double?, tokens t: Int, seconds s: Double, thinking th: Double?, ranOut: Bool = false) {
         lock.lock(); defer { lock.unlock() }
-        firstToken = f; tokens = t; seconds = s; thinking = th
+        firstToken = f; tokens = t; seconds = s; thinking = th; outOfSpace = ranOut
+    }
+
+    /// The reply ended while still thinking (token limit, or reasoning but no answer).
+    var ranOut: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return outOfSpace
     }
 
     /// "48.2 tok/s · first token 0.8 s · thinking 3.1 s"
@@ -42,6 +49,7 @@ final class PCChatStats: @unchecked Sendable {
         guard tokens > 0 else { return nil }
         var parts: [String] = []
         let gen = max(0.001, seconds - (firstToken ?? 0))
+        parts.append("\(tokens) tokens")
         parts.append(String(format: "%.1f tok/s", Double(tokens) / gen))
         if let f = firstToken { parts.append(String(format: "first token %.1f s", f)) }
         if let t = thinking { parts.append(String(format: "thinking %.1f s", t)) }
@@ -102,6 +110,15 @@ final class PCChat: ObservableObject {
     @Published var forceLocal = false
     /// True while a chat reply should go to the PC (set per message by ChatController).
     var routing = false
+    /// "Retry without thinking": the next reply of this chat doesn't think.
+    var skipThinkOnce = false
+    static let ranOutNote = "Ran out of space while thinking"
+
+    func takeSkipThink() -> Bool {
+        let s = skipThinkOnce
+        skipThinkOnce = false
+        return s
+    }
     /// GPU swapping (8 GB): what ran last on the PC.
     var chatRanSinceImage = false
     var imageRanSinceChat = false
@@ -279,7 +296,9 @@ final class PCChat: ObservableObject {
         }
         // 10 s to the first token when the model was just used, 90 s when it may be loading.
         let warm: Bool = lastSuccess.map { Date().timeIntervalSince($0) < 240 } ?? false
-        let request = PCChatRequest(base: base, key: apiKey, model: m, turns: turns, maxTokens: maxTokens,
+        // Thinking needs room: at least 4096 tokens so it can't use up the whole budget.
+        let request = PCChatRequest(base: base, key: apiKey, model: m, turns: turns,
+                                    maxTokens: thinking ? max(4096, maxTokens) : maxTokens,
                                     temperature: temperature, topP: topP, thinking: thinking,
                                     firstTokenTimeout: warm ? 10 : 90)
         chatRanSinceImage = true
@@ -305,6 +324,9 @@ final class PCChat: ObservableObject {
     nonisolated static func body(_ r: PCChatRequest) -> [String: Any] {
         var messages: [[String: Any]] = []
         let lastUser: Int? = r.turns.lastIndex { $0.role == .user }
+        // Thinking off: "/no_think" in the system prompt as a backup to enable_thinking: false.
+        let firstSystem: Int? = r.turns.firstIndex { $0.role == .system }
+        let noThinkAt: Int? = r.thinking ? nil : (firstSystem ?? lastUser)
         for (i, t) in r.turns.enumerated() {
             let role: String
             switch t.role {
@@ -314,7 +336,7 @@ final class PCChat: ObservableObject {
             }
             var text = t.content
             // Qwen's no-think switch on the latest message.
-            if i == lastUser && !r.thinking { text += " /no_think" }
+            if i == noThinkAt { text += "\n\n/no_think" }
             // Only the current message's photos (base64 JPEG, at most 1024 px).
             let photos: [String] = i == lastUser ? t.images.compactMap { jpegDataURL($0) } : []
             if photos.isEmpty {
@@ -380,6 +402,10 @@ final class PCChat: ObservableObject {
         var thinkSeconds: Double? = nil
         var tokens = 0
         var usageTokens: Int? = nil
+        var finishReason: String? = nil
+        var contentTokens = 0
+        var answerText = ""
+        var reasoningTokens = 0
         do {
             for try await line in bytes.lines {
                 if Task.isCancelled { break }
@@ -394,8 +420,9 @@ final class PCChat: ObservableObject {
                 if let err = obj["error"] {
                     throw PCChatError.server(String(describing: err).prefix(300).description)
                 }
-                guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first,
-                      let delta = first["delta"] as? [String: Any] else { continue }
+                guard let choices = obj["choices"] as? [[String: Any]], let first = choices.first else { continue }
+                if let f = first["finish_reason"] as? String { finishReason = f }
+                guard let delta = first["delta"] as? [String: Any] else { continue }
                 let reasoning: String = (delta["reasoning_content"] as? String) ?? (delta["reasoning"] as? String) ?? ""
                 let content: String = (delta["content"] as? String) ?? ""
                 if !reasoning.isEmpty {
@@ -406,6 +433,7 @@ final class PCChat: ObservableObject {
                         yield("<think>")
                     }
                     tokens += 1
+                    reasoningTokens += 1
                     yield(reasoning)
                 }
                 if !content.isEmpty {
@@ -416,6 +444,8 @@ final class PCChat: ObservableObject {
                         yield("</think>")
                     }
                     tokens += 1
+                    contentTokens += 1
+                    if answerText.count < 200_000 { answerText += content }
                     yield(content)
                 }
             }
@@ -424,11 +454,14 @@ final class PCChat: ObservableObject {
         } catch let e as URLError {
             throw PCChatError.unreachable(e.localizedDescription)
         }
+        let inThinkingAtEnd: Bool = inThinking
         if inThinking {
             thinkSeconds = thinkStart.map { Date().timeIntervalSince($0) }
             yield("</think>")
         }
+        let ranOut: Bool = (finishReason == "length" && (inThinkingAtEnd || contentTokens == 0)) || (reasoningTokens > 0 && contentTokens == 0)
+            || ChatPrompts.stripThinking(answerText).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && answerText.contains("<think>")
         stats.record(firstToken: firstToken, tokens: usageTokens ?? tokens, seconds: Date().timeIntervalSince(started),
-                     thinking: thinkSeconds)
+                     thinking: thinkSeconds, ranOut: ranOut)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import Network
 
 /// Where pictures are made.
 enum EngineRoute {
@@ -245,5 +246,84 @@ final class PCLink: ObservableObject {
     private static func loadJSON<T: Decodable>(_ type: T.Type, key: String) -> T? {
         guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(type, from: d)
+    }
+}
+
+// MARK: Live preview & connection (Settings › Engine)
+
+
+/// Wi-Fi or cellular right now (for "Live preview from PC: Auto").
+final class NetworkWatch: @unchecked Sendable {
+    static let shared = NetworkWatch()
+    private let monitor = NWPathMonitor()
+    private let lock = NSLock()
+    private var cellular = false
+
+    private init() {
+        monitor.pathUpdateHandler = { [weak self] (path: NWPath) in
+            let cell: Bool = path.usesInterfaceType(.cellular) && !path.usesInterfaceType(.wifi)
+            self?.lock.lock()
+            self?.cellular = cell
+            self?.lock.unlock()
+        }
+        monitor.start(queue: DispatchQueue(label: "network-watch"))
+    }
+
+    var onCellular: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return cellular
+    }
+}
+
+extension PCLink {
+    enum PreviewMode: String, CaseIterable {
+        case on, off, auto
+        var title: String {
+            switch self {
+            case .on: return "On"
+            case .off: return "Off"
+            case .auto: return "Auto"
+            }
+        }
+    }
+
+    var previewMode: PreviewMode {
+        get { PreviewMode(rawValue: UserDefaults.standard.string(forKey: "pc.preview") ?? "") ?? .auto }
+        set {
+            UserDefaults.standard.set(newValue.rawValue, forKey: "pc.preview")
+            objectWillChange.send()
+        }
+    }
+
+    /// The PC's address is a Tailscale one (100.x.x.x).
+    var isTailscale: Bool { (client?.base.host ?? "").hasPrefix("100.") }
+
+    /// Live previews while sampling (Auto: off on cellular or Tailscale, on on home Wi-Fi).
+    var previewsEnabled: Bool {
+        switch previewMode {
+        case .on: return true
+        case .off: return false
+        case .auto: return !isTailscale && !NetworkWatch.shared.onCellular
+        }
+    }
+
+    /// "Home Wi-Fi", "Tailscale", "Tailscale · cellular"…
+    var connectionLabel: String {
+        let host: String = client?.base.host ?? ""
+        var kind: String
+        if host.hasPrefix("100.") { kind = "Tailscale" }
+        else if host.hasPrefix("192.168.") || host.hasPrefix("10.") || host.hasPrefix("172.") || host.hasSuffix(".local") { kind = "Home Wi-Fi" }
+        else { kind = "Internet" }
+        if NetworkWatch.shared.onCellular { kind += " · cellular" }
+        return kind
+    }
+
+    /// Settings › Engine › Last PC error: newest line first, the last 10 kept.
+    func logPC(_ line: String) {
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm:ss"
+        let entry = "[\(f.string(from: Date()))] " + line
+        let old: [String] = (lastError ?? "").components(separatedBy: "\n\n").filter { !$0.isEmpty }
+        lastError = ([entry] + old.prefix(9)).joined(separator: "\n\n")
     }
 }

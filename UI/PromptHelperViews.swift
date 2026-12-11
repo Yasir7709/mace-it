@@ -264,3 +264,14 @@ struct AutoImproveRow: View {
                         isOn: $on)
     }
 }
+
+/// Settings › Generation › "Auto quality tags" (default on).
+struct AutoQualityTagsRow: View {
+    @AppStorage(QualityTags.key) private var on = true
+
+    var body: some View {
+        ThemedToggleRow(title: "Auto quality tags",
+                        subtitle: "Pony: score_9…; Illustrious / NoobAI: masterpiece, best quality… (Info › Final prompt shows what was sent)",
+                        isOn: $on)
+    }
+}
