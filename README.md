@@ -1195,3 +1195,12 @@ character's seed, so chat pictures start from the same look.
 - **Names as addresses:** any server address can be a Tailscale name ("vast-5090",
   "…ts.net"). It is resolved fresh on each connect, and Test shows "name → IP". Servers
   also show "Qwen edit" and "IP-Adapter" availability.
+
+## Update: reasoning_effort for the Think switch
+
+- Every `/v1/chat/completions` request now also sends `"reasoning_effort": "none"`
+  (Think off) or `"medium"` (Think on). Ollama on the Cloud GPU listens to this.
+  `chat_template_kwargs` and (for Cloud GPU) `think` are still sent too.
+- A `reasoning` / `reasoning_content` field is never shown as the reply, only in the
+  "Thought for Xs" bubble.
+- Info on chat replies shows the reasoning_effort that was sent.

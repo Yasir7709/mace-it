@@ -1596,7 +1596,7 @@ extension ChatController {
         var lines: [String] = []
         if onPC {
             var line = "Engine: \(PCChat.shared.serverName)\(PCChat.shared.activeCloudServer == nil ? " (LM Studio)" : "")\(ChatController.serverGPU) · \(PCChat.shared.activeModel ?? PCChat.shared.effectiveModel ?? "?")"
-            line += " · Thinking: " + (thinking ? "on" : "off")
+            line += " · Thinking: " + (thinking ? "on" : "off") + " (reasoning_effort: " + PCChat.reasoningEffort(thinking) + ")"
             if let s = PCChat.shared.stats.text { line += " · " + s }
             lines.append(line)
             if photoBefore(replyID) != nil { lines.append("Image sent to model: yes (JPEG, ≤ 1024 px)") }

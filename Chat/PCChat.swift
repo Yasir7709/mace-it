@@ -153,6 +153,8 @@ final class PCChat: ObservableObject {
     /// "Retry without thinking": the next reply of this chat doesn't think.
     var skipThinkOnce = false
     static let ranOutNote = "Ran out of space while thinking"
+    /// The reasoning_effort sent: "none" when thinking is off, "medium" when it is on.
+    nonisolated static func reasoningEffort(_ thinking: Bool) -> String { thinking ? "medium" : "none" }
 
     func takeSkipThink() -> Bool {
         let s = skipThinkOnce
@@ -438,6 +440,8 @@ final class PCChat: ObservableObject {
                                    "chat_template_kwargs": ["enable_thinking": r.thinking],
                                    "stream_options": ["include_usage": true]]
         if r.sendThinkField { body["think"] = r.thinking }
+        // Ollama (and other OpenAI-compatible servers) switch thinking with reasoning_effort.
+        body["reasoning_effort"] = PCChat.reasoningEffort(r.thinking)
         return body
     }
 
