@@ -26,7 +26,7 @@ struct GalleryView: View {
         VStack(spacing: 0) {
             header
 
-            if gallery.items.isEmpty && !hasUpscaleCells {
+            if gallery.items.isEmpty && !hasUpscaleCells && VideoStore.shared.items.isEmpty {
                 VStack(spacing: 10) {
                     Image(systemName: "photo.on.rectangle.angled")
                         .font(.system(size: 34, weight: .light))
@@ -43,6 +43,7 @@ struct GalleryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                    GalleryVideosStrip()
                     LazyVGrid(columns: columns, spacing: 3) {
                         upscaleCells
                         ForEach(gallery.items) { item in

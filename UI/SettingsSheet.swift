@@ -153,6 +153,8 @@ struct SimpleSettings: View {
         EngineSettingsCard()
         SettingsSectionTitle(text: "Servers")
         ServersCard()
+        SettingsSectionTitle(text: "Video (Cloud GPU)")
+        GlobalVideoSettingsCard()
     }
 }
 

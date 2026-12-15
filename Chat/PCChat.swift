@@ -331,6 +331,14 @@ final class PCChat: ObservableObject {
     /// "Cloud GPU · http://100.x.x.x:11434"
     var serverLabel: String { serverName + " · " + address }
 
+    /// The chat model used on a server (the picked one when it's there, else the first).
+    func chatModel(onServer key: String) -> String? {
+        for role in [PCChatRole.character, PCChatRole.assistant] where pcServer(for: role) == key {
+            if let m = pcModel(for: role) { return m }
+        }
+        return modelByKey[key] ?? modelsByKey[key]?.first
+    }
+
     /// Servers with chat models (My PC first, then each enabled Cloud GPU).
     var chatServers: [ChatServerEntry] {
         var out: [ChatServerEntry] = []

@@ -93,6 +93,7 @@ struct RootView: View {
                 CameraPicker { (image: UIImage) in app.attach(image) }
                     .ignoresSafeArea()
             }
+            .modifier(VideoSheetsHost())
     }
 
     @ViewBuilder

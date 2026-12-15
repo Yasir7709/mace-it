@@ -40,6 +40,8 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var remixDenoise: Double? = nil
     /// "Chat picture settings" (nil = the defaults).
     var pictureConfig: ChatPictureConfig? = nil
+    /// Video settings (nil = the global default in Settings › Video).
+    var videoSettings: VideoSettings? = nil
 
     var chatEditDenoise: Double { min(0.6, max(0.3, editDenoise ?? 0.45)) }
     var chatRemixDenoise: Double { min(0.8, max(0.4, remixDenoise ?? 0.6)) }
@@ -130,6 +132,10 @@ struct ChatEntry: Codable, Identifiable, Hashable {
     var helperPositive: String? = nil
     var helperNegative: String? = nil
     var helperSize: String? = nil
+    /// A video made for this message (VideoStore id) and its state ("queued", "failed", note).
+    var videoID: String? = nil
+    var videoPending: Bool? = nil
+    var videoNote: String? = nil
 
     var tag: String { id.uuidString }
 }

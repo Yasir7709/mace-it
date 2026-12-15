@@ -159,6 +159,7 @@ struct ChatHeader: View {
 struct ChatCharacterLabel: View {
     let character: ChatCharacter?
     @ObservedObject private var pcLink: PCLink = PCLink.shared
+    @ObservedObject private var videos: VideoController = VideoController.shared
     /// Mia: this chat's vibe ("gamer girl"), shown as "Mia · gamer girl".
     var vibe: String? = nil
     @EnvironmentObject private var chat: ChatController
@@ -167,6 +168,7 @@ struct ChatCharacterLabel: View {
 
     private var statusText: String {
         if !chat.status.isEmpty { return chat.status }
+        if videos.isBusy, character?.isAssistantChat != true { return "\(character?.name ?? "She") is recording a video…" }
         if chat.isReplying { return "typing…" }
         if pcLink.warming { return "Warming up \(pcLink.serverName)…" }
         let role: PCChatRole = character?.isAssistantChat == true ? .assistant : .character

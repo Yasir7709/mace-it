@@ -1367,3 +1367,37 @@ The Actions artifact storage was full, so the workflow no longer uploads artifac
 build deletes the previous "latest" release and its tag, then publishes the new .ipa files as
 the "latest" release ("Latest build <date> <commit>", notes = the commit message). Release
 files don't count against the Actions storage, and only one release ever exists.
+
+## Update: video with sound (Cloud GPU, LTX-2.5)
+
+- **Animate** (chat pictures: the small "Animate" pill or long-press; Gallery: long-press or
+  the viewer's "…" menu). Greyed "Needs Cloud GPU" without one. The sheet has the prompt
+  (empty = automatic), "Write prompt" (turns a short idea into LTX's step-by-step format),
+  duration, sound and quality, then "Make video".
+- The workflow is the tested LTX-2.5 graph (same node ids), built in code. Before sending,
+  the app checks the Cloud GPU's /object_info for every node and model file and names what's
+  missing.
+- **Empty prompt:** the Cloud GPU's chat model looks at the picture (plus the character and
+  the last chat messages) and writes 3–6 sentences: what happens first, next and at the
+  end, the camera, then the sounds. Info says "Prompt: automatic". Setting "When prompt is
+  empty": write it / LTX prompt enhancer / no prompt; if no chat model answers, the LTX
+  enhancer is used.
+- **Memory:** the prompt is written first, then the chat model is unloaded (Ollama
+  keep_alive 0). After the last video ComfyUI frees its models (/free) and the chat model
+  is loaded again (keep_alive -1). Chat messages wait meanwhile and the header shows
+  "<name> is recording a video…". One video at a time; others wait in a queue.
+- **In chat:** asking for a video makes the character add a hidden <vid> line. The first
+  frame is the last chat picture, or the new picture of that reply when the scene changes.
+  "Continue" / "keep going" right after a video extends it (<vid mode="extend">).
+- **Video bubble:** progress (stage 1 / stage 2 / decoding, elapsed time, place in the
+  queue), then a muted loop. Tap for full screen with sound. Long-press: Save to Photos,
+  Share, Make another, Extend, Undo extend, Info, Delete. The Gallery shows videos in a row
+  at the top with a play icon and their length.
+- **Extend:** the exact last frame (AVAssetImageGenerator, zero tolerance) is uploaded as
+  PNG and animated with first-frame strength 0.9, keeping the original's size, fps, seed
+  mode and sound. The phone joins the clips (the new clip's first frame is dropped; 0.15 s
+  audio fade). The previous version is kept for "Undo extend". Info lists every part.
+- **Settings:** Settings › Servers › Video (global) and Edit character › Video (own
+  settings): duration, fps, quality (0.5 / 0.9 / 1.2 MP), sound, first-frame and extend
+  strength, seed, empty-prompt mode, plus advanced sampler, negative prompt and both sigma
+  lists, with "Reset to recommended".

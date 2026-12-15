@@ -78,6 +78,9 @@ struct ImageContextMenuItems: View {
         Button { ImageActions.useForEdit(item, app: app) } label: { Label("Use for Edit", systemImage: "wand.and.rays") }
         Button { ImageActions.extend(item, app: app) } label: { Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right") }
         UpscaleContextButtons(item: item)
+        Button { VideoController.shared.animate(item) } label: {
+            Label(VideoController.shared.available ? "Animate" : "Animate (needs Cloud GPU)", systemImage: "video")
+        }
         Button { ImageActions.showInGallery(app: app) } label: { Label("Show in Gallery", systemImage: "photo.on.rectangle") }
         Divider()
         Button(role: .destructive) { app.pendingDelete = item } label: { Label("Delete", systemImage: "trash") }
@@ -108,6 +111,10 @@ struct ViewerMoreMenu: View {
                 row("Copy seed", "number") { ImageActions.copySeed(item, app: app) }
                 row("Use for Edit", "wand.and.rays", action: onUseForEdit)
                 row("Extend", "arrow.up.left.and.arrow.down.right", action: onExtend)
+                row(VideoController.shared.available ? "Animate" : "Animate (needs Cloud GPU)", "video") {
+                    app.viewerItem = nil
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { VideoController.shared.animate(item) }
+                }
                 row("Show in Gallery", "photo.on.rectangle", action: onShowInGallery)
                 Divider().opacity(0.3).padding(.vertical, 2)
                 row("Delete", "trash", destructive: true, action: onDelete)

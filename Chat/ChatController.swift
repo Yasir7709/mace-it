@@ -15,7 +15,7 @@ final class ChatController: ObservableObject {
     /// The reply being written (shows the typing indicator while it's empty).
     @Published private(set) var writingID: UUID?
     /// "Loading Qwen…", "Waiting for the picture to finish…" (empty when idle).
-    @Published private(set) var status: String = ""
+    @Published var status: String = ""
     @Published var mode: ChatReplyMode {
         didSet { UserDefaults.standard.set(mode.rawValue, forKey: "chat.replyMode") }
     }
@@ -36,6 +36,8 @@ final class ChatController: ObservableObject {
     private weak var models: ModelStore?
     private weak var settingsStore: SettingsStore?
     private weak var gallery: GalleryStore?
+    /// The Gallery (video first frames).
+    var chatGallery: GalleryStore? { gallery }
     private var bag: Set<AnyCancellable> = []
     private var replyTask: Task<Void, Never>?
     private var handledTags: Set<String> = []
@@ -59,6 +61,9 @@ final class ChatController: ObservableObject {
     var pendingPics: [UUID: () -> Void] = [:]
     /// <pic> lines waiting for their reply to finish.
     var picLines: [UUID: PicLine] = [:]
+    /// <vid> lines waiting for their reply to finish, and videos waiting for their picture.
+    var vidLines: [UUID: VidLine] = [:]
+    var videoAfterPicture: [UUID: VidLine] = [:]
     var replyStartedAt: [UUID: Date] = [:]
     /// True while a vision chat model describes a picture for an Extend (the picture job is
     /// waiting for it, so the chat model must not wait for the picture).
@@ -385,6 +390,8 @@ final class ChatController: ObservableObject {
     /// prompt, and only when the app decided a picture is allowed.
     private func runReply(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture) }
+        // A video is recording on the Cloud GPU (the chat model is out): this message waits.
+        await waitForVideo(name: character.name)
         // "Chat on my PC" (a PC model picked, or Settings › Engine): LM Studio answers, with the same prompts.
         let route: PCChat.Route = await PCChat.shared.decide(role: .character)
         if route == .unreachable {
@@ -580,6 +587,11 @@ final class ChatController: ObservableObject {
                 // The picture starts when the reply is written, so it can match what the reply says.
                 picLines[id] = pic
             }
+            // The <vid> line (a video): started when the reply is written.
+            if let id = liveID, vidLines[id] == nil, raw.range(of: "</vid>", options: .caseInsensitive) != nil,
+               let vid = ChatVideo.parse(raw) {
+                vidLines[id] = vid
+            }
             // Unreadable output in the first ~40 tokens: stop and never show it.
             if liveID != nil && pieces <= 40 && pieces % 8 == 0 && GarbageDetector.isGarbage(raw) {
                 throw ChatEngineError.garbage
@@ -620,6 +632,8 @@ final class ChatController: ObservableObject {
             let replyText: String = characters.entry(tag: replyID.uuidString)?.entry.text ?? ""
             startScenePicture(replyID: replyID, pic: line, reply: ChatPrompts.visibleText(replyText))
         }
+        // The <vid> line's video (after its picture when the reply makes one).
+        if let vid = vidLines.removeValue(forKey: replyID) { startVideo(replyID: replyID, line: vid) }
         // A <pic> picture that waited for the reply (iPhone chat + iPhone pictures) starts now.
         if let pending = pendingPics.removeValue(forKey: replyID) {
             isReplying = false
@@ -660,7 +674,8 @@ final class ChatController: ObservableObject {
         let memory: String? = conversation(containing: replyID)?.memory
         var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode,
                                                                                      canSeeImages: canSeeImages,
-                                                                                     memory: memory) + picInstruction(replyID))]
+                                                                                     memory: memory) + picInstruction(replyID)
+                                                                                     + videoInstruction(replyID))]
         let all = conversationEntries(containing: replyID)
         let upTo: ArraySlice<ChatEntry>
         if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
@@ -1195,6 +1210,10 @@ final class ChatController: ObservableObject {
             var sceneState: SceneState = ChatPictureSettings.shared.state(found.conversationID)
             sceneState.lastPictureID = item.id
             if generator?.chatExtras[tag]?.picMode == .new { sceneState.lastNewPictureID = item.id }
+            // A video waiting for this picture (first frame) starts now.
+            if let vid = videoAfterPicture.removeValue(forKey: found.entry.id) {
+                startVideo(replyID: found.entry.id, line: vid, frame: item)
+            }
             ChatPictureSettings.shared.setState(sceneState, found.conversationID)
             characters.update(found.entry.id) { (e: inout ChatEntry) in
                 e.imageFile = item.imageURL.lastPathComponent
@@ -1237,6 +1256,7 @@ extension ChatController {
     /// Think; pictures only when clearly asked, with a prompt it writes itself.
     fileprivate func runAssistant(character: ChatCharacter, userText: String, replyID: UUID, wantsPicture: Bool) async {
         defer { finishReply(replyID, wantsPicture: wantsPicture, assistant: true) }
+        await waitForVideo(name: character.name)
         let route: PCChat.Route = await PCChat.shared.decide(role: .assistant)
         if route == .unreachable {
             pcChatUnreachable(replyID: replyID)

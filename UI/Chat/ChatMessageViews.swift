@@ -143,6 +143,10 @@ struct AssistantMessageView: View {
                 ChatImagineCard(entry: entry)
                     .padding(.leading, 36)
             }
+            if entry.videoID != nil || entry.videoPending == true || entry.videoNote != nil {
+                ChatVideoBubble(entry: entry)
+                    .padding(.leading, 36)
+            }
             if !writing {
                 ChatReplyActions(entry: entry)
                     .padding(.leading, 36)
@@ -337,6 +341,11 @@ struct ChatImagineCard: View {
                     ChatPictureStopButton { chat.stopPicture(entry) }
                 }
             }
+            .overlay(alignment: .bottomTrailing) {
+                if let item = galleryItem {
+                    AnimateButton { VideoController.shared.animate(item, entryID: entry.id) }
+                }
+            }
             .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .onTapGesture { open() }
             .contextMenu { ChatPictureMenu(entry: entry, item: galleryItem, onInfo: { showInfo = true }) }
@@ -424,6 +433,9 @@ struct ChatPictureMenu: View {
         }
         if let item = item {
             UpscaleContextButtons(item: item)
+            Button { VideoController.shared.animate(item, entryID: entry.id) } label: {
+                Label(VideoController.shared.available ? "Animate" : "Animate (needs Cloud GPU)", systemImage: "video")
+            }
         }
         if entry.imageStatus == .queued {
             Button { chat.stopPicture(entry) } label: { Label("Stop", systemImage: "xmark") }

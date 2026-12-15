@@ -124,7 +124,10 @@ enum ScenePic {
     /// The reply without its <pic> line (an unfinished one hides the rest while streaming).
     static func strip(_ text: String) -> String {
         var t = text.replacingOccurrences(of: "<pic[^>]*>[\\s\\S]*?</pic>", with: "", options: [.regularExpression, .caseInsensitive])
+        // The <vid> line (video) is hidden the same way.
+        t = t.replacingOccurrences(of: "<vid[^>]*>[\\s\\S]*?</vid>", with: "", options: [.regularExpression, .caseInsensitive])
         if let open = t.range(of: "<pic", options: .caseInsensitive) { t = String(t[..<open.lowerBound]) }
+        if let open = t.range(of: "<vid", options: .caseInsensitive) { t = String(t[..<open.lowerBound]) }
         return t
     }
 

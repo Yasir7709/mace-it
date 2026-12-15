@@ -523,7 +523,11 @@ struct ComfyClient: Sendable {
     static func files(_ outputs: [String: Any]) -> [ComfyFile] {
         var all: [ComfyFile] = []
         for key in outputs.keys.sorted() {
-            guard let o = outputs[key] as? [String: Any], let images = o["images"] as? [[String: Any]] else { continue }
+            guard let o = outputs[key] as? [String: Any] else { continue }
+            // Pictures under "images"; SaveVideo may use "videos" or "gifs".
+            let images: [[String: Any]] = ["images", "videos", "gifs"].flatMap { (k: String) -> [[String: Any]] in
+                (o[k] as? [[String: Any]]) ?? []
+            }
             for f in images {
                 guard let name = f["filename"] as? String else { continue }
                 all.append(ComfyFile(filename: name, subfolder: (f["subfolder"] as? String) ?? "", type: (f["type"] as? String) ?? "output"))

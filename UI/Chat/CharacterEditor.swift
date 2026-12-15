@@ -80,6 +80,8 @@ struct CharacterEditor: View {
                     CharacterPictureCard(draft: $draft)
                     SettingsSectionTitle(text: "Chat picture settings")
                     ChatPictureSettingsSection(config: pictureConfigBinding)
+                    SettingsSectionTitle(text: "Video")
+                    CharacterVideoSettingsCard(draft: $draft)
                     CharacterEditorFooter(problem: problem, isNew: isNew,
                                           onSave: { save(); dismiss() },
                                           onDelete: { confirmDelete = true })
