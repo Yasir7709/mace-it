@@ -6,12 +6,14 @@ struct FeedView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var gallery: GalleryStore
     @EnvironmentObject private var generator: GenerationController
+    @ObservedObject private var videoStore: VideoStore = VideoStore.shared
 
     // Split into pieces so Xcode 16.4 type-checks it quickly.
     var body: some View {
         ScrollView {
             VStack(spacing: 10) {
                 activeSections
+                VideoJobsSection()
                 waitingSections
                 feed
             }
@@ -56,7 +58,8 @@ struct FeedView: View {
     }
 
     private var isEmpty: Bool {
-        gallery.items.isEmpty && !generator.isGenerating && generator.queue.isEmpty && generator.pendingUpscales.isEmpty
+        gallery.items.isEmpty && videoStore.items.isEmpty && !generator.isGenerating && generator.queue.isEmpty
+            && generator.pendingUpscales.isEmpty && !VideoController.shared.isBusy
     }
 
     @ViewBuilder
@@ -65,31 +68,64 @@ struct FeedView: View {
             EmptyFeedView()
                 .padding(.top, 60)
         } else {
-            MasonryGrid(items: gallery.items) { (item: GalleryItem) in
-                app.viewerItem = item
-            }
+            MasonryGrid(entries: FeedEntry.merged(gallery.items, videoStore.items),
+                        onTap: { (item: GalleryItem) in app.viewerItem = item },
+                        onTapVideo: { (v: VideoItem) in app.viewerVideo = v })
         }
+    }
+}
+
+/// One feed item: a picture or a video (mixed in creation order, newest first).
+enum FeedEntry: Identifiable {
+    case image(GalleryItem)
+    case video(VideoItem)
+
+    var id: String {
+        switch self {
+        case .image(let i): return "i:" + i.id
+        case .video(let v): return "v:" + v.id
+        }
+    }
+
+    var date: Date {
+        switch self {
+        case .image(let i): return i.metadata.createdAt
+        case .video(let v): return v.createdAt
+        }
+    }
+
+    /// Height / width.
+    var ratio: Double {
+        switch self {
+        case .image(let i): return Double(max(1, i.metadata.height)) / Double(max(1, i.metadata.width))
+        case .video(let v): return Double(max(1, v.height)) / Double(max(1, v.width))
+        }
+    }
+
+    static func merged(_ images: [GalleryItem], _ videos: [VideoItem]) -> [FeedEntry] {
+        let all: [FeedEntry] = images.map { FeedEntry.image($0) } + videos.map { FeedEntry.video($0) }
+        return all.sorted { (a: FeedEntry, b: FeedEntry) -> Bool in a.date > b.date }
     }
 }
 
 /// Two columns, each item placed in the currently shorter column.
 struct MasonryGrid: View {
-    let items: [GalleryItem]
+    let entries: [FeedEntry]
     let onTap: (GalleryItem) -> Void
+    let onTapVideo: (VideoItem) -> Void
 
-    private var columns: ([GalleryItem], [GalleryItem]) {
-        var left: [GalleryItem] = []
-        var right: [GalleryItem] = []
+    private var columns: ([FeedEntry], [FeedEntry]) {
+        var left: [FeedEntry] = []
+        var right: [FeedEntry] = []
         var leftHeight: Double = 0
         var rightHeight: Double = 0
-        for item in items {
-            let ratio = Double(max(1, item.metadata.height)) / Double(max(1, item.metadata.width))
+        for e in entries {
             if leftHeight <= rightHeight {
-                left.append(item)
-                leftHeight += ratio
+                left.append(e)
+                leftHeight += e.ratio
             } else {
-                right.append(item)
-                rightHeight += ratio
+                right.append(e)
+                rightHeight += e.ratio
             }
         }
         return (left, right)
@@ -99,23 +135,34 @@ struct MasonryGrid: View {
         let cols = columns
         HStack(alignment: .top, spacing: 8) {
             // Two equal columns, even when one is empty.
-            LazyVStack(spacing: 8) {
-                ForEach(cols.0) { item in
-                    FeedCard(item: item)
-                        .onTapGesture { onTap(item) }
-                        .imageContextMenu(item)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .top)
-            LazyVStack(spacing: 8) {
-                ForEach(cols.1) { item in
-                    FeedCard(item: item)
-                        .onTapGesture { onTap(item) }
-                        .imageContextMenu(item)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .top)
+            MasonryColumn(entries: cols.0, onTap: onTap, onTapVideo: onTapVideo)
+            MasonryColumn(entries: cols.1, onTap: onTap, onTapVideo: onTapVideo)
         }
+    }
+}
+
+struct MasonryColumn: View {
+    let entries: [FeedEntry]
+    let onTap: (GalleryItem) -> Void
+    let onTapVideo: (VideoItem) -> Void
+
+    var body: some View {
+        LazyVStack(spacing: 8) {
+            ForEach(entries) { (e: FeedEntry) in
+                switch e {
+                case .image(let item):
+                    FeedCard(item: item)
+                        .onTapGesture { onTap(item) }
+                        .imageContextMenu(item)
+                case .video(let v):
+                    FeedVideoCard(item: v)
+                        .onTapGesture { onTapVideo(v) }
+                        .contextMenu { VideoMenu(item: v, entryID: VideoExtend.entry(for: v), onInfo: { onTapVideo(v) }) }
+                        .tint(Color.primary)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .top)
     }
 }
 
@@ -126,7 +173,7 @@ struct FeedCard: View {
         let ratio = CGFloat(max(1, item.metadata.width)) / CGFloat(max(1, item.metadata.height))
         Color.clear
             .aspectRatio(ratio, contentMode: .fit)
-            .overlay(ThumbnailView(url: item.imageURL, maxPixel: 600))
+            .overlay(ThumbnailView(url: item.imageURL, maxPixel: 1100))
             .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
             .transition(.scale(scale: 0.9).combined(with: .opacity))

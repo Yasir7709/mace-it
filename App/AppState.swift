@@ -45,6 +45,8 @@ final class AppState: ObservableObject {
     @Published var maskStrokes: [MaskEditor.Stroke] = []
 
     @Published var viewerItem: GalleryItem?
+    /// The viewer opened on a video (same viewer as pictures).
+    @Published var viewerVideo: VideoItem?
     @Published var showSettings: Bool = false
     @Published var showModelsSheet: Bool = false
     /// Open the Models screen on its "Chat models" tab.

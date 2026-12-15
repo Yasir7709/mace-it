@@ -158,6 +158,9 @@ enum ScenePic {
         lines.append("<pic mode=\"new\">short Danbooru tags: act and position, camera / POV, framing, expression, outfit, location, lighting</pic> — the first picture, a new place, turning around, another pose (sit, lie down, kneel…), fully nude, or any sexual act or position.")
         lines.append("The picture line must show exactly what your message says: the same place, clothes and pose. If your message moves to a new place, use mode new with that location. Never add nudity your message doesn't describe.")
         lines.append("Danbooru tags = short lowercase tags separated by commas, no sentences and no weights.")
+        lines.append("If the picture shows an act with the user (oral, handjob, sex, touching him), always include: pov, 1boy, male pov, the body part named plainly (penis) and the act tags (fellatio, handjob, sex…). Camera: oral, handjob or kneeling → pov, from above, looking up at viewer; from behind → pov, from behind; lying → pov, from above, on back. Then never add cowboy shot, front view, face view, portrait or selfie. The clothing follows your message (nude, dress pulled down…).")
+        lines.append("Never write your name or nickname in the picture line.")
+        lines.append("When the user asks for a picture, ALWAYS include the picture line — never say you can't send pictures right now. You may react in character in your message.")
         lines.append("Then write your normal text message on the next line. Never mention the picture line in your message. Everyone in pictures is an adult.")
         return lines.joined(separator: "\n")
     }
@@ -268,6 +271,8 @@ struct ChatPictureExtra {
     var denoise: Double? = nil
     /// The chat picture settings used (every value sent exactly as set).
     var config: ChatPictureConfig? = nil
+    /// Where each value came from (Info): "sdxl.cfg" → "character".
+    var configSources: [String: String] = [:]
     /// Negative tags for clothes that are off (outfit state).
     var extraNegative: String = ""
     /// Outfit state and location (Info).
@@ -511,7 +516,8 @@ extension ScenePic {
                let f = splitTags(lastTags).first(where: { (t: String) -> Bool in framing.contains { t.lowercased().contains($0) } }) {
                 source += ", " + f
             }
-            let fresh: String = withDefaultView(source)
+            // Acts with the user: pov, 1boy, his body part and a fitting camera (no default view).
+            let fresh: String = involvesUser(pic.text) ? withUserAct(pic.text) : withDefaultView(source)
             state = updated(state, tags: fresh)
             let acts: [String] = actTags(pic.text)
             let views: [String] = viewTags(fresh)

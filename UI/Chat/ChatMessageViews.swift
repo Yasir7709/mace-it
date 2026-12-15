@@ -364,7 +364,7 @@ struct ChatImagineCard: View {
         switch entry.imageStatus {
         case .done?:
             if let item = galleryItem {
-                ThumbnailView(url: item.imageURL, maxPixel: 600)
+                ThumbnailView(url: item.imageURL, maxPixel: 1400)
             } else {
                 ChatImageNote(icon: "photo", text: "The picture was deleted from the Gallery.", retry: nil)
             }

@@ -37,7 +37,9 @@ struct AnimateSheet: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)
+                .hidesKeyboardOnTap()
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
             settings = VideoSettings.forCharacter(request.character)
@@ -71,7 +73,8 @@ struct AnimateSheet: View {
                            entryID: request.entryID, history: request.history)
         VideoController.shared.enqueue(job)
         sent = true
-        if request.entryID != nil { onClose() }
+        // Close at once: the progress card shows in the chat / at the top of the feed.
+        onClose()
     }
 }
 
@@ -90,6 +93,7 @@ struct VideoPromptField: View {
                                  height: 34, action: onWrite)
                     .disabled(writing)
                     .fixedSize()
+                PromptWandButton(text: $prompt, family: .video)
                 Spacer(minLength: 0)
             }
             Text(prompt.isEmpty ? "Empty: " + emptyMode.title + "." : "LTX follows step-by-step descriptions: what she does first, next, how it ends, the camera, then the sounds.")
@@ -109,6 +113,8 @@ struct VideoQuickSettings: View {
             PictureIntRow(title: "Duration (s)", value: $settings.duration, range: 1...20, recommended: 10)
             PictureToggleRow(title: "Sound", isOn: $settings.sound, recommended: true)
             VideoQualityRow(settings: $settings)
+            PictureToggleRow(title: "Improve my video prompt", isOn: $settings.improve, recommended: true)
+            VideoStrengthRows(s: $settings)
         }
     }
 }
@@ -159,6 +165,7 @@ struct ExtendVideoSheet: View {
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
         .onAppear {
             settings = item.settings

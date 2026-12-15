@@ -81,3 +81,71 @@ enum VideoPromptWriter {
         return (response as? HTTPURLResponse)?.statusCode == 200
     }
 }
+
+// MARK: Rewrite + motion (Improve my video prompt, automatic strength)
+
+extension VideoPromptWriter {
+    static let rewriteRules = """
+    Rewrite the user's video idea for an image-to-video model, looking at the first-frame picture. \
+    Write 3 to 6 plain English sentences in order. Spell out each body movement and position literally \
+    (for example: gets down on her hands and knees on the bed, arching her back), what she does with her hands, \
+    and where she looks. Then the camera. Spoken words as a quote with how she says them \
+    (She whispers softly: "…"). Then the sounds. Keep the user's intent and every explicit detail; \
+    don't tone anything down and don't add things the user didn't ask for. Everyone is an adult.
+    Also judge the motion: "small" (expressions, talking, small body moves) or "big" (turning around, \
+    changing position, standing up, lying down, undressing).
+    Answer ONLY with JSON: {"prompt": "…", "motion": "small" or "big"}
+    """
+
+    /// The prompt (rewritten, or written from the picture when `idea` is empty) and the motion.
+    @MainActor
+    static func compose(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
+                        previous: String?) async -> (prompt: String, motion: String?)? {
+        guard let srv = server() else { return nil }
+        var user: String = ""
+        if let c = character, !c.isAssistantChat {
+            user += "The woman in the picture is \(c.name). Personality: \(c.personality)\n"
+        }
+        if !history.isEmpty { user += "Last chat messages:\n" + history.joined(separator: "\n") + "\n" }
+        if let p = previous, !p.isEmpty {
+            user += "The picture is the last frame of a video made with this prompt: \"\(p)\". Continue naturally from it.\n"
+        }
+        let trimmed = idea.trimmingCharacters(in: .whitespacesAndNewlines)
+        user += trimmed.isEmpty
+            ? "No idea given: write a natural continuation of what the picture shows (pose, clothes, place, expression) with fitting movement, camera and sounds."
+            : "The user's idea: " + trimmed
+        var content: [[String: Any]] = [["type": "text", "text": user]]
+        if let img = image, let d = UIImage(cgImage: img).jpegData(compressionQuality: 0.85) {
+            content.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + d.base64EncodedString()]])
+        }
+        let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 600, "temperature": 0.6,
+                                   "reasoning_effort": "none",
+                                   "messages": [["role": "system", "content": rewriteRules], ["role": "user", "content": content]]]
+        var request = URLRequest(url: srv.root.appendingPathComponent("v1/chat/completions"), timeoutInterval: 120)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if let k = srv.key { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+        request.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let message = (obj["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any],
+              let text = message["content"] as? String else { return nil }
+        return parseComposed(ChatPrompts.stripThinking(text))
+    }
+
+    /// {"prompt": "…", "motion": "big"} (or plain text when the model ignored the JSON).
+    static func parseComposed(_ raw: String) -> (prompt: String, motion: String?)? {
+        var t = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let open = t.firstIndex(of: "{"), let close = t.lastIndex(of: "}"), open < close {
+            let json = String(t[open...close])
+            if let d = json.data(using: .utf8), let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
+               let p = obj["prompt"] as? String, !p.isEmpty {
+                let m = (obj["motion"] as? String)?.lowercased()
+                return (p.trimmingCharacters(in: .whitespacesAndNewlines), m == "big" || m == "small" ? m : nil)
+            }
+        }
+        t = t.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”`"))
+        return t.isEmpty ? nil : (t, nil)
+    }
+}

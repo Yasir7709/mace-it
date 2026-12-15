@@ -88,6 +88,7 @@ struct CharacterEditor: View {
                 }
                 .padding(.horizontal, 16)
                 .padding(.bottom, 30)
+                .hidesKeyboardOnTap()
             }
             .scrollDismissesKeyboard(.interactively)
         }

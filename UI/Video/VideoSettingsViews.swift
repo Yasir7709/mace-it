@@ -13,7 +13,8 @@ struct VideoSettingsEditor: View {
                 PictureIntRow(title: "FPS", value: $s.fps, range: 8...30, recommended: rec.fps)
                 VideoQualityRow(settings: $s)
                 PictureToggleRow(title: "Sound", isOn: $s.sound, recommended: rec.sound)
-                PictureDoubleRow(title: "First-frame strength", value: $s.strength, range: 0.3...1.0, step: 0.05, recommended: rec.strength)
+                PictureToggleRow(title: "Improve my video prompt", isOn: $s.improve, recommended: true)
+                VideoStrengthRows(s: $s)
                 PictureDoubleRow(title: "Extend strength", value: $s.extendStrength, range: 0.7...1.0, step: 0.05, recommended: rec.extendStrength)
                 VideoSeedRow(s: $s)
                 VideoEmptyPromptRow(s: $s)
@@ -140,6 +141,24 @@ struct CharacterVideoSettingsCard: View {
             if draft.videoSettings != nil {
                 VideoSettingsEditor(s: values)
             }
+        }
+    }
+}
+
+/// "First-frame strength": Auto (from the motion: small 0.7, big 0.45) or manual 0.3–1.0.
+struct VideoStrengthRows: View {
+    @Binding var s: VideoSettings
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PictureRowTitle(title: "First-frame strength", recommended: "Auto")
+            Spacer(minLength: 6)
+            ThemedSegmented(options: [(title: "Auto", value: true), (title: "Manual", value: false)], selection: $s.strengthAuto)
+                .frame(width: 160)
+        }
+        .frame(minHeight: 44)
+        if !s.strengthAuto {
+            PictureDoubleRow(title: "Strength", value: $s.strength, range: 0.3...1.0, step: 0.05, recommended: 0.7)
         }
     }
 }

@@ -13,6 +13,9 @@ struct VideoPart: Codable, Hashable {
     /// "queue 2.1 s · unloading chat 1.0 s · sampling 38 s · decoding 6 s · download 2 s"
     var timing: String
     var totalSeconds: Double
+    /// What the person typed (before "Improve my video prompt") and why the strength.
+    var userPrompt: String? = nil
+    var strengthReason: String? = nil
 }
 
 /// A video in the app (Documents/Videos/<id>.mp4), shown in the Gallery and in chat.
@@ -54,8 +57,10 @@ struct VideoItem: Codable, Identifiable, Hashable {
         for (i, p) in parts.enumerated() {
             lines.append("")
             lines.append(parts.count > 1 ? "Part \(i + 1) (\(p.seconds) s)" : "Duration: \(p.seconds) s")
-            lines.append("Prompt" + (p.automatic ? ": automatic" : "") + " — " + (p.prompt.isEmpty ? "(none)" : p.prompt))
-            lines.append("Seed 1: \(p.seed1) · seed 2: \(p.seed2) · first-frame strength \(String(format: "%.2f", p.strength))")
+            if let u = p.userPrompt, !u.isEmpty, u != p.prompt { lines.append("Your prompt — " + u) }
+            lines.append("Prompt sent" + (p.automatic ? " (automatic)" : "") + " — " + (p.prompt.isEmpty ? "(none)" : p.prompt))
+            lines.append("Seed 1: \(p.seed1) · seed 2: \(p.seed2) · first-frame strength \(String(format: "%.2f", p.strength))"
+                         + (p.strengthReason.map { " (" + $0 + ")" } ?? ""))
             lines.append("Time on server: " + p.timing)
             lines.append(String(format: "Total time: %.1f s", p.totalSeconds))
         }

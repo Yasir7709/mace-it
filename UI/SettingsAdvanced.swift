@@ -44,6 +44,8 @@ struct AdvancedSettings: View {
         CollapsibleSection(title: "Servers", systemImage: "cloud", open: $openServers) {
             ServersCard()
                 .padding(.vertical, 6)
+            ServerHiresCard()
+                .padding(.vertical, 6)
             GlobalVideoSettingsCard()
                 .padding(.vertical, 6)
         }

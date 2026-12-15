@@ -82,6 +82,9 @@ struct RootView: View {
             .fullScreenCover(item: $app.viewerItem) { (item: GalleryItem) in
                 stores(ImageViewer(start: item))
             }
+            .fullScreenCover(item: $app.viewerVideo) { (v: VideoItem) in
+                stores(ImageViewer(startVideo: v))
+            }
     }
 
     /// Extend editor, mask painter and camera.
@@ -94,6 +97,7 @@ struct RootView: View {
                     .ignoresSafeArea()
             }
             .modifier(VideoSheetsHost())
+            .modifier(VideoReadyBanner())
     }
 
     @ViewBuilder

@@ -120,7 +120,7 @@ struct ChatVideoBubble: View {
                 VideoProgressCard(entryID: entry.id)
             } else if let v = item {
                 VideoTile(item: v, width: 230)
-                    .onTapGesture { fullScreen = true }
+                    .onTapGesture { app.viewerVideo = v }
                     .contextMenu { VideoMenu(item: v, entryID: entry.id, onInfo: { showInfo = true }) }
                     .tint(Color.primary)
             } else if let note = entry.videoNote {

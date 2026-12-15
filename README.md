@@ -1401,3 +1401,39 @@ files don't count against the Actions storage, and only one release ever exists.
   settings): duration, fps, quality (0.5 / 0.9 / 1.2 MP), sound, first-frame and extend
   strength, seed, empty-prompt mode, plus advanced sampler, negative prompt and both sigma
   lists, with "Reset to recommended".
+
+## Update: video feedback, prompt helper, picture quality, settings priority
+
+- **Video:** "Make video" closes the sheet at once; a card with the blurred first frame shows
+  the stage (Writing prompt / Waiting in queue (N ahead) / Unloading chat model / Stage 1 /
+  Stage 2 / Decoding / Downloading), a bar, elapsed time and Cancel — in the chat, at the
+  top of the Imagine feed and in the Gallery. "Video ready · View" when it's done.
+  Finished videos are in the Imagine feed (mixed with pictures, newest first). They open in
+  the same viewer as pictures (swipe between items; tap hides the bars; swipe down closes;
+  play / pause, scrubber, sound on/off; bar: Info, Share, Save, Extend, Another, Animate,
+  Delete).
+- **Improve my video prompt** (default on): the chat model rewrites your prompt with the
+  first frame into LTX's step-by-step format and judges the motion. **First-frame strength
+  Auto**: small motion 0.7, big 0.45. Info shows "Your prompt", "Prompt sent" and why that
+  strength was used.
+- **Prompt helper (wand)** next to the Imagine prompt and in the Animate sheet: ONE rewritten
+  positive prompt for the selected model (tags for Illustrious / anime, sentences + key tags
+  for realistic SDXL, natural sentences for Qwen / Z-Image / Krea, step-by-step for video),
+  with Undo. "Auto-improve my prompts" now uses these rules; Info shows "Your words" and
+  "Prompt sent".
+- **Pictures:** hires fix in pixel space (4x-UltraSharp, else RealESRGAN_x4plus → exact size →
+  second pass, seed + 1) or latent; SDXL fp16-fix VAE ("sdxl.vae.safetensors") for every
+  decode / encode; an almost-black picture is made once more (fp16-fix VAE + tiled
+  decode), and if still black there's an error; default negative for realistic models.
+  Settings › Hires fix (Cloud GPU / My PC).
+- **Chat pictures:** acts with the user get pov, 1boy, male pov, the body part and a fitting
+  camera (no conflicting framing); the character's name / nickname is never a tag;
+  recommended values by model family (realistic: CLIP skip 1, CFG 4, dpmpp_2m_sde karras,
+  30 steps, face 0.45; Illustrious: CLIP skip 2, CFG 5.5, euler_ancestral, 28 steps); a picture
+  is always sent when asked.
+- **Settings priority:** this chat's changes > the character's Chat picture settings >
+  Imagine settings — also for Retry / Regenerate. Info shows where each value came from.
+- **Display:** chat, feed and Gallery thumbnails are made from the original with
+  high-quality scaling; Info shows "Shown: original W×H"; the viewer zooms to 4×.
+- **Keyboard:** a keyboard-down button above the keyboard on every text field; scrolling or
+  tapping an empty area hides it.

@@ -30,6 +30,19 @@ struct VideoSettings: Codable, Hashable {
     var sigmas1: String = VideoSettings.defaultSigmas1
     var sigmas2: String = VideoSettings.defaultSigmas2
     var emptyPrompt: VideoEmptyPrompt = .writeFromPicture
+    /// "Improve my video prompt" (nil = on) and "First-frame strength: Auto" (nil = on).
+    var improvePrompt: Bool? = nil
+    var autoStrength: Bool? = nil
+
+    var improve: Bool {
+        get { improvePrompt ?? true }
+        set { improvePrompt = newValue }
+    }
+
+    var strengthAuto: Bool {
+        get { autoStrength ?? true }
+        set { autoStrength = newValue }
+    }
 
     static let defaultNegative = "pc game, console game, video game, cartoon, childish, ugly"
     static let defaultSigmas1 = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"

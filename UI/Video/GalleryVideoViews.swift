@@ -29,8 +29,8 @@ struct GalleryVideosStrip: View {
 struct GalleryVideoTile: View {
     let item: VideoItem
     @State private var poster: UIImage?
-    @State private var fullScreen = false
     @State private var showInfo = false
+    @EnvironmentObject private var app: AppState
 
     var body: some View {
         ZStack {
@@ -48,11 +48,10 @@ struct GalleryVideoTile: View {
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(alignment: .bottomLeading) { VideoLengthBadge(item: item).scaleEffect(0.9, anchor: .bottomLeading) }
         .contentShape(Rectangle())
-        .onTapGesture { fullScreen = true }
+        .onTapGesture { app.viewerVideo = item }
         .contextMenu { VideoMenu(item: item, entryID: VideoExtend.entry(for: item), onInfo: { showInfo = true }) }
         .tint(Color.primary)
         .task(id: item.fileName) { poster = await VideoFrames.poster(item.url) }
-        .fullScreenCover(isPresented: $fullScreen) { FullScreenVideoView(url: item.url, onClose: { fullScreen = false }) }
         .sheet(isPresented: $showInfo) {
             VideoInfoSheet(item: item, onClose: { showInfo = false })
                 .themedSheetStyle(detents: [.medium, .large])

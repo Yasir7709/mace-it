@@ -631,6 +631,12 @@ final class ChatController: ObservableObject {
         if let line = picLines.removeValue(forKey: replyID) {
             let replyText: String = characters.entry(tag: replyID.uuidString)?.entry.text ?? ""
             startScenePicture(replyID: replyID, pic: line, reply: ChatPrompts.visibleText(replyText))
+        } else if picForced.contains(replyID), characters.entry(tag: replyID.uuidString)?.entry.imageStatus == nil {
+            // The user asked for a picture but the reply has no picture line: never a refusal —
+            // the picture is made anyway from the reply and the scene.
+            let replyText: String = characters.entry(tag: replyID.uuidString)?.entry.text ?? ""
+            startScenePicture(replyID: replyID, pic: PicLine(mode: .new, text: "looking at viewer, smile"),
+                              reply: ChatPrompts.visibleText(replyText))
         }
         // The <vid> line's video (after its picture when the reply makes one).
         if let vid = vidLines.removeValue(forKey: replyID) { startVideo(replyID: replyID, line: vid) }
@@ -940,6 +946,23 @@ final class ChatController: ObservableObject {
             enqueuePicture(replyID: replyID, character: character, scene: scene, prompt: built.positive,
                            settings: settings, model: model, loras: models.enabledLoRAs, notes: "")
             return
+        }
+        // Chat pictures always use the chat > character > Imagine values (also Retry /
+        // Regenerate, which don't come through the <pic> line).
+        if let conv = conversation(containing: replyID)?.id {
+            let resolved: ResolvedPictureConfig = ChatPictureSettings.shared.resolved(conv, character: character)
+            var x: ChatPictureExtra = generator.chatExtras[replyID.uuidString] ?? ChatPictureExtra()
+            if !x.isChat {
+                x.isChat = true
+                x.fast = false
+                x.picMode = .new
+                x.modeReason = "regenerate"
+                x.size = (resolved.config.sdxl.width, resolved.config.sdxl.height)
+                if resolved.config.sdxl.faceRef, let avatar = character.avatarURL { x.faceRef = avatar }
+            }
+            x.config = resolved.config
+            x.configSources = resolved.sources
+            generator.chatExtras[replyID.uuidString] = x
         }
         // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
         let poses = poseBefore(replyID)
@@ -1865,7 +1888,8 @@ extension ChatController {
         let store = ChatPictureSettings.shared
         var state: SceneState = store.state(conv)
         let engineChoice: ChatPictureEngine = store.engine(conv)
-        let config: ChatPictureConfig = store.effectiveConfig(conv, character: character)
+        let resolvedConfig: ResolvedPictureConfig = store.resolved(conv, character: character)
+        let config: ChatPictureConfig = resolvedConfig.config
         // "Edit from": the previous picture, or the last one made with "new".
         let sourceID: String? = config.sdxl.editFrom == .lastNew ? (state.lastNewPictureID ?? state.lastPictureID) : state.lastPictureID
         let previous: URL? = sourceID.flatMap { (id: String) -> URL? in
@@ -1878,6 +1902,8 @@ extension ChatController {
         let decided = ScenePic.decide(matched.pic, userText: said, hasPrevious: previous != nil)
         var pic = matched.pic
         pic.mode = decided.mode
+        // Never the character's name or nickname as a tag.
+        pic = PicLine(mode: pic.mode, text: ScenePic.withoutName(pic.text, name: character.name))
         if decided.reason.contains("fully nude") && !pic.text.lowercased().contains("nude") {
             pic = PicLine(mode: pic.mode, text: pic.text + ", nude, completely nude")
         }
@@ -1904,6 +1930,7 @@ extension ChatController {
         extra.picMode = pic.mode
         extra.modeReason = decided.reason
         extra.config = config
+        extra.configSources = resolvedConfig.sources
         extra.fast = false
         extra.outfitState = state.outfit
         extra.location = state.location

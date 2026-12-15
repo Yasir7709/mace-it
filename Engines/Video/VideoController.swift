@@ -52,6 +52,8 @@ final class VideoController: ObservableObject {
     @Published private(set) var startedAt: Date?
     @Published var animateRequest: AnimateRequest?
     @Published var extendRequest: VideoItem?
+    /// The video that just finished ("Video ready" banner).
+    @Published var justFinished: VideoItem?
     /// The prompt last written automatically for a job (shown in the sheet afterwards).
     @Published private(set) var writtenPrompts: [UUID: String] = [:]
     /// Last automatic prompt per picture / video (the sheet shows it for "Make another").
@@ -84,6 +86,21 @@ final class VideoController: ObservableObject {
         queue.append(job)
         if let e = job.entryID { markEntry(e, pending: true, note: nil) }
         startNext()
+    }
+
+    /// Cancel by job: out of the queue, or the running one is interrupted on the server.
+    func cancel(job id: UUID) {
+        if let e = queue.first(where: { $0.id == id })?.entryID ?? (active?.id == id ? active?.entryID : nil) {
+            cancel(entry: e)
+            return
+        }
+        queue.removeAll { $0.id == id }
+        if active?.id == id {
+            runner?.cancel()
+            if let s = PCLink.shared.activeServer, let c = ComfyClient(address: s.comfyAddress) {
+                Task.detached { await c.interrupt() }
+            }
+        }
     }
 
     func cancel(entry: UUID) {
@@ -140,13 +157,16 @@ final class VideoController: ObservableObject {
             var prompt: String = job.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
             var automatic = false
             var useEnhancer = false
+            let userPrompt: String = prompt
+            var motion: String? = nil
             if prompt.isEmpty {
                 switch settings.emptyPrompt {
                 case .writeFromPicture:
-                    stage = "Writing the video prompt…"
-                    if let written = await VideoPromptWriter.write(image: frame, idea: "", character: job.character,
-                                                                   history: job.history, previous: existing?.lastPrompt) {
-                        prompt = written
+                    stage = "Writing prompt…"
+                    if let written = await VideoPromptWriter.compose(image: frame, idea: "", character: job.character,
+                                                                     history: job.history, previous: existing?.lastPrompt) {
+                        prompt = written.prompt
+                        motion = written.motion
                         automatic = true
                     } else {
                         useEnhancer = true
@@ -156,10 +176,19 @@ final class VideoController: ObservableObject {
                 case .none:
                     break
                 }
-                if automatic {
-                    writtenPrompts[job.id] = prompt
-                    if let src = job.sourceImageID ?? existing?.id { lastPromptForSource[src] = prompt }
+            } else if settings.improve {
+                // "Improve my video prompt": the chat model rewrites it into LTX's format.
+                stage = "Writing prompt…"
+                if let written = await VideoPromptWriter.compose(image: frame, idea: prompt, character: job.character,
+                                                                 history: job.history, previous: existing?.lastPrompt) {
+                    prompt = written.prompt
+                    motion = written.motion
+                    automatic = true
                 }
+            }
+            if automatic {
+                writtenPrompts[job.id] = prompt
+                if let src = job.sourceImageID ?? existing?.id { lastPromptForSource[src] = prompt }
             }
             // 3) The chat model leaves the GPU (LTX and the chat model don't fit together).
             stage = "Unloading the chat model…"
@@ -173,10 +202,19 @@ final class VideoController: ObservableObject {
                                                temp: true)
             let seed1: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
             let seed2: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : seed1 &+ 1
-            let strength: Double = existing != nil ? settings.extendStrength : settings.strength
+            // First-frame strength: Auto from the motion (small 0.7, big 0.45), or the manual value.
+            var strength: Double = existing != nil ? settings.extendStrength : settings.strength
+            var strengthReason: String = existing != nil ? "extend" : "manual"
+            if existing == nil, settings.strengthAuto, let m = motion {
+                strength = m == "big" ? 0.45 : 0.7
+                strengthReason = "auto: " + m + " motion"
+            } else if existing == nil, settings.strengthAuto {
+                strengthReason = "auto: motion unknown, manual value"
+            }
             let ltx = LTXJob(imageName: name, aspectOption: aspect, prompt: prompt, useEnhancer: useEnhancer,
                              settings: settings, strength: strength, seed1: seed1, seed2: seed2)
-            stage = "Waiting for the Cloud GPU…"
+            let ahead: Int = await client.queueState().map { $0.running.count + $0.pending.count } ?? 0
+            stage = ahead > 0 ? "Waiting in queue (\(ahead) ahead)" : "Starting on the Cloud GPU…"
             let steps1: Int = max(1, settings.sigmas1.split(separator: ",").count - 1)
             let steps2: Int = max(1, settings.sigmas2.split(separator: ",").count - 1)
             let result: ComfyRunResult = try await client.runJob(LTXWorkflow.graph(ltx), previews: false) { [weak self] (e: ComfyEvent) in
@@ -197,10 +235,13 @@ final class VideoController: ObservableObject {
             let sampling: Double = result.sampling.map { result.finished.timeIntervalSince($0) } ?? result.finished.timeIntervalSince(result.sent)
             let timing = String(format: "queue %.1f s · unloading chat %.1f s · sampling + decoding %.1f s · download %.1f s",
                                 queueTime, unloadTime, sampling, downloadTime)
-            let part = VideoPart(prompt: prompt, automatic: automatic, seed1: seed1, seed2: seed2, seconds: settings.duration,
+            var part = VideoPart(prompt: prompt, automatic: automatic, seed1: seed1, seed2: seed2, seconds: settings.duration,
                                  strength: strength, timing: timing, totalSeconds: Date().timeIntervalSince(started))
+            part.userPrompt = userPrompt
+            part.strengthReason = strengthReason
             let item: VideoItem = try await save(clip: clipURL, part: part, job: job, existing: existing, settings: settings, frame: frame)
             if let e = job.entryID { attach(item.id, to: e) }
+            justFinished = item
             CloudCostReminder.shared.touch()
         } catch is CancellationError {
             if let e = job.entryID { markEntry(e, pending: false, note: "The video was stopped.") }

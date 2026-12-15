@@ -36,6 +36,13 @@ struct ComfyJobSpec {
     var faceWeight: Double = 0.6
     /// img2img: the uploaded picture is scaled to this (SDXL base) size first.
     var scaleSourceTo: (Int, Int)? = nil
+    /// Hires in pixel space with this upscale model (nil = latent upscale).
+    var hiresUpscaler: String? = nil
+    /// A separate VAE (SDXL fp16-fix) and tiled decoding (black-picture retry).
+    var vaeName: String? = nil
+    var tiledDecode: Bool = false
+    /// Made again after a black picture (Info).
+    var blackRetried: Bool = false
 }
 
 /// Builds ComfyUI API-format graphs ({"id": {"class_type", "inputs"}}) in code.
@@ -84,7 +91,13 @@ enum ComfyWorkflow {
         g["2"] = ["class_type": "CLIPSetLastLayer", "inputs": ["stop_at_clip_layer": -max(1, min(12, j.clipSkip)), "clip": clip] as [String: Any]]
         g["3"] = ["class_type": "CLIPTextEncode", "inputs": ["text": j.positive, "clip": link("2", 0)] as [String: Any]]
         g["4"] = ["class_type": "CLIPTextEncode", "inputs": ["text": j.negative, "clip": link("2", 0)] as [String: Any]]
-        return (g, model, link("3", 0), link("4", 0), link("1", 2))
+        // SDXL fp16-fix VAE (or the model's own) for every decode / encode.
+        var vae: [Any] = link("1", 2)
+        if let v = j.vaeName {
+            g["9"] = ["class_type": "VAELoader", "inputs": ["vae_name": v]]
+            vae = link("9", 0)
+        }
+        return (g, model, link("3", 0), link("4", 0), vae)
     }
 
     private static func sampleAndSave(_ g: inout [String: Any], _ j: ComfyJobSpec, model: [Any], positive: [Any],
@@ -95,16 +108,43 @@ enum ComfyWorkflow {
                              "positive": positive, "negative": negative, "latent_image": latent] as [String: Any]]
         var samples: [Any] = link("6", 0)
         if j.hires {
-            g["40"] = ["class_type": "LatentUpscaleBy", "inputs": ["upscale_method": "nearest-exact", "scale_by": j.hiresScale,
-                                                                   "samples": link("6", 0)] as [String: Any]]
+            let hiresLatent: [Any]
+            if let up = j.hiresUpscaler {
+                // Pixel space (best): decode → upscale model → exact size (lanczos) → encode.
+                let w = Int(Double(j.width) * j.hiresScale) / 8 * 8, h = Int(Double(j.height) * j.hiresScale) / 8 * 8
+                g["46"] = ["class_type": j.tiledDecode ? "VAEDecodeTiled" : "VAEDecode",
+                           "inputs": decodeInputs(samples: link("6", 0), vae: vae, tiled: j.tiledDecode)]
+                g["42"] = ["class_type": "UpscaleModelLoader", "inputs": ["model_name": up]]
+                g["43"] = ["class_type": "ImageUpscaleWithModel", "inputs": ["upscale_model": link("42", 0), "image": link("46", 0)] as [String: Any]]
+                g["44"] = ["class_type": "ImageScale", "inputs": ["upscale_method": "lanczos", "width": w, "height": h,
+                                                                  "crop": "disabled", "image": link("43", 0)] as [String: Any]]
+                g["45"] = ["class_type": "VAEEncode", "inputs": ["pixels": link("44", 0), "vae": vae] as [String: Any]]
+                hiresLatent = link("45", 0)
+            } else {
+                g["40"] = ["class_type": "LatentUpscaleBy", "inputs": ["upscale_method": "nearest-exact", "scale_by": j.hiresScale,
+                                                                       "samples": link("6", 0)] as [String: Any]]
+                hiresLatent = link("40", 0)
+            }
             g["41"] = ["class_type": "KSampler",
-                       "inputs": ["seed": Int(j.seed), "steps": j.hiresSteps ?? max(10, j.steps / 2), "cfg": j.cfg, "sampler_name": j.sampler,
-                                  "scheduler": j.scheduler, "denoise": j.hiresDenoise, "model": model,
-                                  "positive": positive, "negative": negative, "latent_image": link("40", 0)] as [String: Any]]
+                       "inputs": ["seed": Int(j.seed &+ 1), "steps": j.hiresSteps ?? max(10, j.steps / 2), "cfg": j.cfg,
+                                  "sampler_name": j.sampler, "scheduler": j.scheduler, "denoise": j.hiresDenoise, "model": model,
+                                  "positive": positive, "negative": negative, "latent_image": hiresLatent] as [String: Any]]
             samples = link("41", 0)
         }
-        g["7"] = ["class_type": "VAEDecode", "inputs": ["samples": samples, "vae": vae] as [String: Any]]
+        g["7"] = ["class_type": j.tiledDecode ? "VAEDecodeTiled" : "VAEDecode",
+                  "inputs": decodeInputs(samples: samples, vae: vae, tiled: j.tiledDecode)]
         g["8"] = ["class_type": "SaveImage", "inputs": ["filename_prefix": "MaceItAI", "images": link("7", 0)] as [String: Any]]
+    }
+
+    private static func decodeInputs(samples: [Any], vae: [Any], tiled: Bool) -> [String: Any] {
+        var i: [String: Any] = ["samples": samples, "vae": vae]
+        if tiled {
+            i["tile_size"] = 512
+            i["overlap"] = 64
+            i["temporal_size"] = 64
+            i["temporal_overlap"] = 8
+        }
+        return i
     }
 
     /// New picture: … → EmptyLatentImage → KSampler → VAEDecode → SaveImage.
@@ -325,6 +365,8 @@ struct UpscaleRefine {
     var scheduler: String
     var seed: UInt32
     var denoise: Double = 0.3
+    /// SDXL fp16-fix VAE (nil = the model's own).
+    var vae: String? = nil
 }
 
 extension ComfyWorkflow {
@@ -351,9 +393,14 @@ extension ComfyWorkflow {
         var out: [Any] = ["4", 0]
         if let r = refine {
             g["10"] = ["class_type": "CheckpointLoaderSimple", "inputs": ["ckpt_name": r.checkpoint]]
+            var vae: [Any] = ["10", 2]
+            if let v = r.vae {
+                g["16"] = ["class_type": "VAELoader", "inputs": ["vae_name": v]]
+                vae = ["16", 0]
+            }
             g["11"] = ["class_type": "CLIPTextEncode", "inputs": ["text": r.positive, "clip": ["10", 1] as [Any]] as [String: Any]]
             g["12"] = ["class_type": "CLIPTextEncode", "inputs": ["text": r.negative, "clip": ["10", 1] as [Any]] as [String: Any]]
-            g["13"] = ["class_type": "VAEEncodeTiled", "inputs": ["pixels": ["4", 0] as [Any], "vae": ["10", 2] as [Any],
+            g["13"] = ["class_type": "VAEEncodeTiled", "inputs": ["pixels": ["4", 0] as [Any], "vae": vae,
                                                                   "tile_size": 1024, "overlap": 64, "temporal_size": 64,
                                                                   "temporal_overlap": 8] as [String: Any]]
             g["14"] = ["class_type": "KSampler",
@@ -361,7 +408,7 @@ extension ComfyWorkflow {
                                   "scheduler": r.scheduler, "denoise": r.denoise, "model": ["10", 0] as [Any],
                                   "positive": ["11", 0] as [Any], "negative": ["12", 0] as [Any],
                                   "latent_image": ["13", 0] as [Any]] as [String: Any]]
-            g["15"] = ["class_type": "VAEDecodeTiled", "inputs": ["samples": ["14", 0] as [Any], "vae": ["10", 2] as [Any],
+            g["15"] = ["class_type": "VAEDecodeTiled", "inputs": ["samples": ["14", 0] as [Any], "vae": vae,
                                                                   "tile_size": 1024, "overlap": 64, "temporal_size": 64,
                                                                   "temporal_overlap": 8] as [String: Any]]
             out = ["15", 0]

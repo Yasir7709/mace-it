@@ -164,3 +164,14 @@ enum SelectedModelKey {
         return "phone|" + (models.selectedModelID?.uuidString ?? "preview")
     }
 }
+
+extension SettingsStore {
+    /// Imagine's saved settings (read from settings.json, for code without the store).
+    nonisolated static func savedSettings() -> GenerationSettings {
+        let url = AppPaths.applicationSupport.appendingPathComponent("settings.json")
+        guard let d = try? Data(contentsOf: url), let s = try? JSONDecoder().decode(GenerationSettings.self, from: d) else {
+            return GenerationSettings()
+        }
+        return s
+    }
+}

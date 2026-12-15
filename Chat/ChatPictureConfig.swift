@@ -77,6 +77,9 @@ struct SDXLPictureConfig: Codable, Hashable {
     var faceRef: Bool = true
     var faceWeight: Double = 0.7
     var editFrom: ChatEditSource = .previous
+    /// Hires in pixel space (nil = yes) and the SDXL fp16-fix VAE (nil = yes).
+    var hiresPixel: Bool? = nil
+    var vaeFix: Bool? = nil
 
     static let recommended = SDXLPictureConfig()
 
@@ -146,30 +149,123 @@ extension ChatPictureSettings {
         return try? JSONDecoder().decode(ChatPictureConfig.self, from: d)
     }
 
-    func setConfig(_ config: ChatPictureConfig?, _ conv: UUID?) {
+    /// The character's values when this chat's settings were saved (only the values changed
+    /// in the chat override the character's).
+    private func baseline(_ conv: UUID?) -> ChatPictureConfig? {
+        guard let c = conv, let d = UserDefaults.standard.data(forKey: "chatpic.configBase." + c.uuidString) else { return nil }
+        return try? JSONDecoder().decode(ChatPictureConfig.self, from: d)
+    }
+
+    func setConfig(_ config: ChatPictureConfig?, _ conv: UUID?, baseline: ChatPictureConfig? = nil) {
         guard let c = conv else { return }
         if let cfg = config, let d = try? JSONEncoder().encode(cfg) {
             UserDefaults.standard.set(d, forKey: "chatpic.config." + c.uuidString)
+            if let b = baseline, let bd = try? JSONEncoder().encode(b) {
+                UserDefaults.standard.set(bd, forKey: "chatpic.configBase." + c.uuidString)
+            }
         } else {
             UserDefaults.standard.removeObject(forKey: "chatpic.config." + c.uuidString)
+            UserDefaults.standard.removeObject(forKey: "chatpic.configBase." + c.uuidString)
         }
         bump()
     }
 
-    /// The values a chat picture uses: the chat's, else the character's, else the defaults.
+    /// The values a chat picture uses: this chat's changes > the character's settings >
+    /// Imagine settings (recommended for the model family, Imagine's hires on/off).
     func effectiveConfig(_ conv: UUID?, character: ChatCharacter?) -> ChatPictureConfig {
-        config(conv) ?? character?.pictureConfigOrDefault ?? ChatPictureConfig()
+        resolved(conv, character: character).config
+    }
+
+    func resolved(_ conv: UUID?, character: ChatCharacter?) -> ResolvedPictureConfig {
+        let level = ChatPictureSettings.characterLevel(character)
+        var dict: [String: Any] = PictureConfigDiff.dict(level.config)
+        var sources: [String: String] = level.sources
+        if let chat = config(conv) {
+            let chatDict: [String: Any] = PictureConfigDiff.dict(chat)
+            let baseDict: [String: Any] = baseline(conv).map { PictureConfigDiff.dict($0) } ?? [:]
+            for (group, value) in chatDict {
+                guard let chatGroup = value as? [String: Any] else { continue }
+                var merged: [String: Any] = (dict[group] as? [String: Any]) ?? [:]
+                let baseGroup: [String: Any] = (baseDict[group] as? [String: Any]) ?? [:]
+                for (k, v) in chatGroup {
+                    // A value the chat changed (or every value of an old override without a baseline).
+                    let changed: Bool = baseDict.isEmpty || !PictureConfigDiff.same(baseGroup[k], v)
+                    if changed {
+                        merged[k] = v
+                        sources[group + "." + k] = "this chat"
+                    }
+                }
+                dict[group] = merged
+            }
+        }
+        let config: ChatPictureConfig = PictureConfigDiff.decode(dict) ?? level.config
+        return ResolvedPictureConfig(config: config, sources: sources)
+    }
+
+    /// The character's own settings, else Imagine's (recommended for the server model's family,
+    /// with Imagine's hires fix on / off).
+    static func characterLevel(_ character: ChatCharacter?) -> (config: ChatPictureConfig, sources: [String: String]) {
+        if let c = character?.pictureConfig {
+            let keys: [String] = Array(((PictureConfigDiff.dict(c)["sdxl"] as? [String: Any]) ?? [:]).keys)
+            var s: [String: String] = [:]
+            for k in keys { s["sdxl." + k] = "character" }
+            return (c, s)
+        }
+        var c = ChatPictureConfig()
+        c.sdxl = SDXLPictureConfig.recommended(for: PCLink.shared.chatSDXLModel)
+        if let e = character?.editDenoise { c.sdxl.editDenoise = min(0.6, max(0.3, e)) }
+        let imagine: GenerationSettings = SettingsStore.savedSettings()
+        let server = ServerImageSettings.current
+        c.sdxl.hires = imagine.hiresFix
+        c.sdxl.hiresSteps = imagine.hiresSteps
+        c.sdxl.hiresDenoise = imagine.hiresStrength
+        c.sdxl.hiresScale = server.hiresScale
+        c.sdxl.hiresMethodValue = server.hiresMethod
+        c.sdxl.useFixVAE = server.vaeFix
+        var s: [String: String] = [:]
+        for k in ["steps", "cfg", "sampler", "scheduler", "clipSkip", "faceWeight", "width", "height", "faceRef"] {
+            s["sdxl." + k] = "recommended for the model"
+        }
+        for k in ["hires", "hiresSteps", "hiresDenoise", "hiresScale", "hiresPixel", "vaeFix"] { s["sdxl." + k] = "Imagine settings" }
+        return (c, s)
+    }
+}
+
+/// The chat picture values used and where each came from ("this chat", "character",
+/// "Imagine settings", "recommended for the model").
+struct ResolvedPictureConfig {
+    var config: ChatPictureConfig
+    var sources: [String: String]
+
+    func source(_ key: String) -> String { sources["sdxl." + key] ?? "character" }
+}
+
+/// Field-by-field comparison of picture settings (JSON dictionaries).
+enum PictureConfigDiff {
+    static func dict(_ c: ChatPictureConfig) -> [String: Any] {
+        guard let d = try? JSONEncoder().encode(c),
+              let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return [:] }
+        return obj
+    }
+
+    static func decode(_ dict: [String: Any]) -> ChatPictureConfig? {
+        guard let d = try? JSONSerialization.data(withJSONObject: dict) else { return nil }
+        return try? JSONDecoder().decode(ChatPictureConfig.self, from: d)
+    }
+
+    static func same(_ a: Any?, _ b: Any?) -> Bool {
+        switch (a, b) {
+        case (nil, nil): return true
+        case (let x?, let y?): return (x as AnyObject).isEqual(y as AnyObject)
+        default: return false
+        }
     }
 }
 
 extension ChatCharacter {
-    /// The character's chat picture settings. Characters that never changed them get the new
-    /// defaults; an edit / remix strength set before is kept.
+    /// The character's chat picture settings (Imagine / recommended values until changed).
+    @MainActor
     var pictureConfigOrDefault: ChatPictureConfig {
-        if let c = pictureConfig { return c }
-        var c = ChatPictureConfig()
-        if let e = editDenoise { c.sdxl.editDenoise = min(0.6, max(0.3, e)) }
-        if let r = remixDenoise, abs(r - 0.6) > 0.001 { c.sdxl.remixDenoise = min(0.9, max(0.5, r)) }
-        return c
+        ChatPictureSettings.characterLevel(self).config
     }
 }

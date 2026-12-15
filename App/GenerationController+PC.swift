@@ -541,7 +541,7 @@ extension GenerationController {
         // Imagine on a server: "Full quality" SDXL sizes = base size + hires fix ×1.5 (its own steps / denoise).
         if !isChat, chatHires == nil, s.hiresFix, xl, r.input == nil, !qwenGen, turbo == nil, pc.activeWorkflow == nil {
             spec2.hires = true
-            spec2.hiresScale = 1.5
+            spec2.hiresScale = ServerImageSettings.current.hiresScale
             spec2.hiresSteps = max(1, s.hiresSteps)
             spec2.hiresDenoise = min(1, max(0.05, s.hiresStrength))
         }
@@ -551,6 +551,20 @@ extension GenerationController {
             spec2.hiresDenoise = h.denoise
         }
         if let fw = r.chatExtra?.config?.sdxl.faceWeight, isChat { spec2.faceWeight = fw }
+        // SDXL: hires method (upscale model in pixel space, or latent) and the fp16-fix VAE —
+        // the chat's / character's values for chat pictures, Imagine's for the rest.
+        if xl && qwen == nil && !qwenGen && turbo == nil {
+            let server = ServerImageSettings.current
+            let chatCfg: SDXLPictureConfig? = isChat ? r.chatExtra?.config?.sdxl : nil
+            let method: HiresMethod = chatCfg?.hiresMethodValue ?? server.hiresMethod
+            if spec2.hires && method == .pixel { spec2.hiresUpscaler = ServerImageSettings.hiresUpscaler(pc.lists) }
+            if chatCfg?.useFixVAE ?? server.vaeFix { spec2.vaeName = ServerImageSettings.fixVAE(pc.lists) }
+            // Realistic models: the default negative when there's none of it yet.
+            if ServerImageSettings.isRealistic(model) && !spec2.negative.lowercased().contains("lowres"),
+               isChat || r.settings.negativePrompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                spec2.negative = PromptHelper.mergeTags(spec2.negative, extra: PromptHelper.tags(server.realisticNegative))
+            }
+        }
         spec2.scaleSourceTo = scaleSource
         spec2.batch = together ? count : 1
         let workflow: CustomWorkflow? = (r.input == nil && !qwenGen && turbo == nil && !isChat) ? pc.activeWorkflow : nil
@@ -651,6 +665,9 @@ extension GenerationController {
                     jobs[i].startedAt = Date()
                 }
                 spec.seed = jobs[i].seed
+                // A black picture is made again once (fp16-fix VAE + tiled decode).
+                var blackTries = 0
+                while true {
                 statusText = "PC is loading the model…"
                 statusText = "Building workflow…"
                 let built = Date()
@@ -671,14 +688,30 @@ extension GenerationController {
                 recordServerSpeed(result, steps: plan.qwenGenerate || plan.qwenInstruction != nil ? 8 : spec.steps)
                 guard !result.files.isEmpty else { throw ComfyError(kind: .bad, message: "No picture came back.") }
                 let files: [ComfyFile] = plan.batchTogether ? Array(result.files.prefix(jobs.count)) : [result.files[0]]
-                for (k, file) in files.enumerated() {
-                    let slot: Int = plan.batchTogether ? k : index
-                    var lines: [String] = prep + [buildLine]
-                    if let q = result.queued { lines.append(String(format: "Sending the job: %.1f s", q.timeIntervalSince(result.sent))) }
-                    try await downloadAndSave(file, slot: slot, of: files.count, r: r, plan: plan, spec: spec,
-                                              result: result, client: client, prep: lines, queue: queueInfo)
+                do {
+                    for (k, file) in files.enumerated() {
+                        let slot: Int = plan.batchTogether ? k : index
+                        var lines: [String] = prep + [buildLine]
+                        if let q = result.queued { lines.append(String(format: "Sending the job: %.1f s", q.timeIntervalSince(result.sent))) }
+                        try await downloadAndSave(file, slot: slot, of: files.count, r: r, plan: plan, spec: spec,
+                                                  result: result, client: client, prep: lines, queue: queueInfo)
+                    }
+                } catch is BlackPictureError {
+                    if plan.cloud { await client.deleteHistory(result.promptID) }
+                    guard blackTries == 0, plan.qwenInstruction == nil, !plan.qwenGenerate, plan.turbo == nil else {
+                        throw ComfyError(kind: .comfy, message: "The picture came out black, also after a retry with the fp16-fix VAE and tiled decoding. Try another sampler, or check the VAE setting.")
+                    }
+                    blackTries = 1
+                    spec.blackRetried = true
+                    spec.tiledDecode = true
+                    if let v = ServerImageSettings.fixVAE(PCLink.shared.lists) { spec.vaeName = v }
+                    PCLink.shared.logPC("Black picture detected, retried with the fp16-fix VAE and tiled decode")
+                    statusText = "Black picture, trying again…"
+                    continue
                 }
                 if plan.cloud { await client.deleteHistory(result.promptID) }
+                break
+                }
                 CloudCostReminder.shared.touch()
             }
         } catch let e as ComfyError {
@@ -727,6 +760,10 @@ extension GenerationController {
         let original: Data
         do {
             original = try await originalData
+            // Almost all black (VAE overflow): made again once by the caller.
+            if PCImages.isBlack(original) { throw BlackPictureError() }
+        } catch let b as BlackPictureError {
+            throw b
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -1019,6 +1056,11 @@ extension GenerationController {
         if let t = timing { lines.append(contentsOf: t.lines) }
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
+        if spec.blackRetried { lines.append("Black picture detected, retried (fp16-fix VAE, tiled decode)") }
+        if spec.hires {
+            lines.append("Hires method: " + (spec.hiresUpscaler.map { "upscale model (" + PCLink.displayName($0) + ")" } ?? "latent"))
+        }
+        lines.append("VAE: " + (spec.vaeName.map { PCLink.displayName($0) + " (fp16-fix)" } ?? "the model's own") + (spec.tiledDecode ? " · tiled decode" : ""))
         if let note = plan.speedNote { lines.append(note) }
         // Qwen pictures: Qwen settings only (no SDXL model, CLIP skip, SDXL prompt / negative).
         if plan.qwenInstruction != nil || plan.qwenGenerate {
@@ -1155,8 +1197,10 @@ extension GenerationController {
         let mapped = ComfyWorkflow.sampler(m.sampler)
         let positive: String = m.finalPrompt ?? m.prompt
         let negative: String = m.finalNegativePrompt ?? m.negativePrompt
-        return UpscaleRefine(checkpoint: ckpt, positive: positive, negative: negative, steps: max(8, min(30, m.steps)),
-                             cfg: m.cfgScale, sampler: mapped.name, scheduler: mapped.scheduler, seed: m.seed)
+        var r = UpscaleRefine(checkpoint: ckpt, positive: positive, negative: negative, steps: max(8, min(30, m.steps)),
+                              cfg: m.cfgScale, sampler: mapped.name, scheduler: mapped.scheduler, seed: m.seed)
+        if ServerImageSettings.current.vaeFix { r.vae = ServerImageSettings.fixVAE(pc.lists) }
+        return r
     }
 }
 
@@ -1375,6 +1419,7 @@ extension GenerationController {
         if !x.extraNegative.isEmpty { out.append("Negative for removed clothes: " + x.extraNegative) }
         if plan.qwenInstruction == nil {
             let c: SDXLPictureConfig = x.config?.sdxl ?? SDXLPictureConfig()
+            func src(_ key: String) -> String { x.configSources["sdxl." + key] ?? "character" }
             let face: String
             if !c.faceRef {
                 face = "off"
@@ -1387,15 +1432,43 @@ extension GenerationController {
             if spec.hires {
                 let fw = Int(Double(spec.width) * spec.hiresScale) / 8 * 8, fh = Int(Double(spec.height) * spec.hiresScale) / 8 * 8
                 out.append("Hires fix: \(spec.width)×\(spec.height) → \(fw)×\(fh) · ×\(GenerationController.format(spec.hiresScale)) · "
-                           + "\(spec.hiresSteps ?? max(10, spec.steps / 2)) steps · denoise \(GenerationController.format(spec.hiresDenoise))")
+                           + "\(spec.hiresSteps ?? max(10, spec.steps / 2)) steps · denoise \(GenerationController.format(spec.hiresDenoise))" + " (" + src("hires") + ")")
             } else {
-                out.append("Hires fix: off (\(spec.width)×\(spec.height))")
+                out.append("Hires fix: off (" + src("hires") + ") · \(spec.width)×\(spec.height)")
             }
+            out.append("Steps \(spec.steps) (" + src("steps") + ") · CFG \(GenerationController.format(spec.cfg)) (" + src("cfg") + ") · Sampler: \(spec.sampler) (" + src("sampler") + ") · Scheduler: \(spec.scheduler) (" + src("scheduler") + ") · CLIP skip \(spec.clipSkip) (" + src("clipSkip") + ")")
+            out.append("Face reference (" + src("faceRef") + ") · VAE (" + src("vaeFix") + ")")
             out.append("Sent: \(spec.steps) steps · CFG \(GenerationController.format(spec.cfg)) · \(spec.sampler) · \(spec.scheduler) · CLIP skip \(spec.clipSkip)"
                        + (spec.loras.isEmpty ? "" : " · LoRAs: " + spec.loras.map { "\(PCLink.displayName($0.name)) \(GenerationController.format($0.weight))" }.joined(separator: ", ")))
             if !c.warnings.isEmpty { out.append("Note: " + c.warnings.joined(separator: " ")) }
         }
         out.append("Seed: \(spec.seed)")
         return out
+    }
+}
+
+/// The downloaded picture was almost all black (runOnPC makes it again once).
+struct BlackPictureError: Error {}
+
+extension PCImages {
+    /// Average brightness under 3 % (checked on a 32×32 copy).
+    static func isBlack(_ data: Data) -> Bool {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let thumb = CGImageSourceCreateThumbnailAtIndex(src, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                                                       kCGImageSourceThumbnailMaxPixelSize: 32] as CFDictionary) else {
+            return false
+        }
+        let w = 32, h = 32
+        var pixels = [UInt8](repeating: 0, count: w * h * 4)
+        guard let ctx = CGContext(data: &pixels, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        ctx.draw(thumb, in: CGRect(x: 0, y: 0, width: w, height: h))
+        var total = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            total += Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2])
+        }
+        let average = Double(total) / Double(w * h * 3) / 255.0
+        return average < 0.03
     }
 }

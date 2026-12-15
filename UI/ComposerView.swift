@@ -98,7 +98,7 @@ private var composerBox: some View {
         }
         HStack(alignment: .top, spacing: 6) {
             promptField
-            PromptHelperButton { (choice: HelperStyle) in runHelper(choice) }
+            PromptWandButton(text: $app.prompt, family: PromptRewriter.family(models: models))
         }
         if chat.helperBusy {
             PromptHelperBusyLine()
@@ -158,6 +158,7 @@ private var promptPlaceholder: String {
 private var promptField: some View {
     TextField(promptPlaceholder, text: $app.prompt, axis: .vertical)
         .lineLimit(1...5)
+        .keyboardDoneBar()
         .font(.system(size: 17))
         .foregroundStyle(.white)
         .tint(Theme.accent)
@@ -325,13 +326,15 @@ private var tokenCounter: some View {
         focused = false
         let auto = usesAutoPrompt
         // "Auto-improve my prompts": the helper writes the prompt first, then it's made.
-        if autoImprove && !auto && hasText && app.mode == .generate && !chat.helperBusy {
+        if autoImprove && !auto && hasText && !chat.helperBusy {
+            // The Prompt helper's rules (one positive prompt for the selected model); Info shows
+            // "Your words" and "Prompt sent".
             let original = app.prompt
-            chat.improvePrompt(text: original, photo: nil, choice: .auto) { (result: Result<HelperResult, Error>) in
-                switch result {
-                case .success(let r): enqueue(prompt: r.positive, negative: r.negative, original: original, auto: false)
-                case .failure: enqueue(prompt: original, negative: nil, original: nil, auto: false)
-                }
+            let family: PromptRewriter.Family = PromptRewriter.family(models: models)
+            Task { @MainActor in
+                let rewritten: String? = await PromptRewriter.rewrite(original, family: family, character: false)
+                enqueue(prompt: rewritten ?? original, negative: app.oneShotNegative, original: rewritten == nil ? nil : original, auto: false)
+                app.oneShotNegative = nil
             }
             return
         }

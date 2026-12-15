@@ -165,7 +165,8 @@ struct PictureWarnings: View {
 
 struct SDXLPictureSettingsGroup: View {
     @Binding var c: SDXLPictureConfig
-    private let rec: SDXLPictureConfig = SDXLPictureConfig.recommended
+    /// Recommended for the server's SDXL model family (realistic or Illustrious).
+    private var rec: SDXLPictureConfig { SDXLPictureConfig.recommended(for: PCLink.shared.chatSDXLModel) }
 
     var body: some View {
         CompactGroup {
@@ -286,7 +287,9 @@ struct SDXLHiresRows: View {
 
     var body: some View {
         PictureToggleRow(title: "Hires fix", isOn: $c.hires, recommended: rec.hires)
+        PictureToggleRow(title: "SDXL fp16-fix VAE", isOn: $c.useFixVAE, recommended: true)
         if c.hires {
+            HiresMethodRow(method: $c.hiresMethodValue)
             PictureDoubleRow(title: "Hires scale", value: $c.hiresScale, range: 1...2, step: 0.05, recommended: rec.hiresScale)
             PictureIntRow(title: "Hires steps", value: $c.hiresSteps, range: 1...60, recommended: rec.hiresSteps)
             PictureDoubleRow(title: "Hires denoise", value: $c.hiresDenoise, range: 0.05...1, step: 0.05, recommended: rec.hiresDenoise)
@@ -419,6 +422,59 @@ struct ChatPictureSettingsSheet: View {
     }
 
     private func save() {
-        ChatPictureSettings.shared.setConfig(own ? config : nil, conversationID)
+        ChatPictureSettings.shared.setConfig(own ? config : nil, conversationID,
+                                             baseline: ChatPictureSettings.characterLevel(character).config)
+    }
+}
+
+/// "Upscale model (best)" / "Latent (fast)".
+struct HiresMethodRow: View {
+    @Binding var method: HiresMethod
+
+    var body: some View {
+        HStack(spacing: 8) {
+            PictureRowTitle(title: "Hires method", recommended: "upscale model")
+            Spacer(minLength: 6)
+            ThemedMenu(items: HiresMethod.allCases.map { (m: HiresMethod) -> ThemedMenuItem in
+                ThemedMenuItem(title: m.title, subtitle: m == .pixel ? "4x-UltraSharp, else RealESRGAN_x4plus" : nil,
+                               selected: method == m, action: { method = m })
+            }, title: "Hires method", width: 280) {
+                ThemedMenuLabel(text: method == .pixel ? "Upscale model" : "Latent")
+            }
+        }
+        .frame(minHeight: 44)
+    }
+}
+
+/// Imagine settings › Hires fix (Cloud GPU / My PC SDXL models): on/off, method, scale,
+/// steps, denoise, VAE and the default negative for realistic models. Nothing locked.
+struct ServerHiresCard: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @State private var server: ServerImageSettings = ServerImageSettings.current
+
+    private var hiresOn: Binding<Bool> {
+        Binding(get: { settingsStore.settings.hiresFix }, set: { (v: Bool) in settingsStore.settings.hiresFix = v })
+    }
+    private var steps: Binding<Int> {
+        Binding(get: { settingsStore.settings.hiresSteps }, set: { (v: Int) in settingsStore.settings.hiresSteps = v })
+    }
+    private var denoise: Binding<Double> {
+        Binding(get: { settingsStore.settings.hiresStrength }, set: { (v: Double) in settingsStore.settings.hiresStrength = v })
+    }
+
+    var body: some View {
+        CompactGroup {
+            PictureToggleRow(title: "Hires fix", isOn: hiresOn, recommended: true)
+            if settingsStore.settings.hiresFix {
+                HiresMethodRow(method: $server.hiresMethod)
+                PictureDoubleRow(title: "Scale", value: $server.hiresScale, range: 1...2, step: 0.05, recommended: 1.5)
+                PictureIntRow(title: "Steps", value: steps, range: 1...60, recommended: 12)
+                PictureDoubleRow(title: "Denoise", value: denoise, range: 0.05...1, step: 0.05, recommended: 0.35)
+            }
+            PictureToggleRow(title: "SDXL fp16-fix VAE", isOn: $server.vaeFix, recommended: true)
+            VideoTextRow(title: "Negative for realistic models (when yours is empty)", text: $server.realisticNegative)
+            SettingsNote(text: "Used for pictures made on the Cloud GPU / My PC. Characters can have their own values (Edit character › Chat picture settings), which come first.")
+        }
+        .onChange(of: server) { (_: ServerImageSettings, new: ServerImageSettings) in ServerImageSettings.current = new }
     }
 }

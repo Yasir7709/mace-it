@@ -733,6 +733,7 @@ struct ThemedTextField: View {
         .padding(.vertical, 11)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.07)))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
+        .keyboardDoneBar()
     }
 }
 
@@ -908,5 +909,40 @@ struct ThemedMenuNote: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 4)
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - Keyboard
+
+enum KeyboardHider {
+    static func hide() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+    }
+}
+
+/// A keyboard-down button above the keyboard (keyboard toolbar), on every text field.
+struct KeyboardDoneBar: ViewModifier {
+    func body(content: Content) -> some View {
+        content.toolbar {
+            ToolbarItemGroup(placement: .keyboard) {
+                Spacer()
+                Button {
+                    KeyboardHider.hide()
+                } label: {
+                    Image(systemName: "keyboard.chevron.compact.down")
+                        .foregroundStyle(Theme.textPrimary)
+                }
+                .accessibilityLabel("Hide keyboard")
+            }
+        }
+    }
+}
+
+extension View {
+    func keyboardDoneBar() -> some View { modifier(KeyboardDoneBar()) }
+
+    /// Tapping an empty area hides the keyboard (buttons and fields still get their taps).
+    func hidesKeyboardOnTap() -> some View {
+        contentShape(Rectangle()).onTapGesture { KeyboardHider.hide() }
     }
 }

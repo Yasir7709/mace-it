@@ -21,25 +21,38 @@ struct ImageViewer: View {
     @State private var copied = false
     /// Hidden (Safe mode) images the person chose to reveal — only possible with Safe mode off.
     @State private var revealed: Set<String> = []
+    @ObservedObject private var videoStore: VideoStore = VideoStore.shared
+    @State private var showVideoInfo = false
+    @State private var confirmDeleteVideo = false
 
     init(start: GalleryItem) {
         _selection = State(initialValue: start.id)
+    }
+
+    /// Opened on a video (the same viewer; swipe to pictures and other videos).
+    init(startVideo: VideoItem) {
+        _selection = State(initialValue: "v:" + startVideo.id)
     }
 
     private var current: GalleryItem? {
         gallery.items.first { $0.id == selection }
     }
 
+    private var currentVideo: VideoItem? {
+        guard selection.hasPrefix("v:") else { return nil }
+        return videoStore.item(String(selection.dropFirst(2)))
+    }
+
+    /// Pictures and videos, newest first (like the Imagine feed).
+    private var entries: [FeedEntry] { FeedEntry.merged(gallery.items, videoStore.items) }
+
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
 
             TabView(selection: $selection) {
-                ForEach(gallery.items) { item in
-                    FullImage(url: displayURL(item), onSingleTap: {
-                        withAnimation(appSpring) { chromeVisible.toggle() }
-                    })
-                    .tag(item.id)
+                ForEach(entries) { (e: FeedEntry) in
+                    page(e)
                 }
             }
             .tabViewStyle(.page(indexDisplayMode: .never))
@@ -51,6 +64,9 @@ struct ImageViewer: View {
                     Spacer()
                     if let item = current {
                         bottomBar(item)
+                    } else if let v = currentVideo {
+                        ViewerVideoBar(item: v, onInfo: { showVideoInfo = true }, onDelete: { confirmDeleteVideo = true },
+                                       onClose: { dismiss() })
                     }
                 }
                 .transition(.opacity)
@@ -79,7 +95,17 @@ struct ImageViewer: View {
             upscaleSaved(done)
         }
         .onChange(of: gallery.items.count) { _, newCount in
-            if newCount == 0 { dismiss() }
+            if newCount == 0 && videoStore.items.isEmpty { dismiss() }
+        }
+        .sheet(isPresented: $showVideoInfo) {
+            if let v = currentVideo {
+                VideoInfoSheet(item: v, onClose: { showVideoInfo = false })
+                    .themedSheetStyle(detents: [.medium, .large])
+            }
+        }
+        .themedConfirm(isPresented: $confirmDeleteVideo, title: "Delete this video?",
+                       message: "Copies already saved to Photos stay there.", confirmTitle: "Delete") {
+            deleteCurrentVideo()
         }
     }
 
@@ -419,7 +445,7 @@ struct ZoomableImage: UIViewRepresentable {
         let scroll = CenteringScrollView()
         scroll.backgroundColor = .clear
         scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 6
+        scroll.maximumZoomScale = 4
         scroll.bouncesZoom = true
         scroll.showsHorizontalScrollIndicator = false
         scroll.showsVerticalScrollIndicator = false
@@ -576,11 +602,13 @@ struct MetadataSheet: View {
             if !m.negativePrompt.isEmpty && m.qwen != true {
                 LabeledContent("Negative", value: m.negativePrompt)
             }
+            // The Gallery only keeps the full-quality original (never the preview).
+            LabeledContent("Shown", value: "original \(m.width)×\(m.height)")
         }
         if let original = m.originalPrompt {
             Section("Prompt helper") {
-                FinalPromptRow(title: "Original prompt", text: original)
-                FinalPromptRow(title: "Helper prompt", text: m.helperPrompt ?? m.prompt)
+                FinalPromptRow(title: "Your words", text: original)
+                FinalPromptRow(title: "Prompt sent", text: m.helperPrompt ?? m.prompt)
             }
         }
         if m.finalPrompt != nil || m.finalNegativePrompt != nil {
@@ -751,5 +779,43 @@ struct FinalPromptRow: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
         .padding(.vertical, 2)
+    }
+}
+
+extension ImageViewer {
+    /// One page: a picture (zoomable) or a video (player with controls).
+    @ViewBuilder
+    func page(_ e: FeedEntry) -> some View {
+        switch e {
+        case .image(let item):
+            FullImage(url: displayURL(item), onSingleTap: {
+                withAnimation(appSpring) { chromeVisible.toggle() }
+            })
+            .tag(item.id)
+        case .video(let v):
+            ViewerVideoPage(item: v, active: selection == "v:" + v.id, chromeVisible: chromeVisible,
+                            onSingleTap: { withAnimation(appSpring) { chromeVisible.toggle() } },
+                            onClose: { dismiss() })
+                .tag("v:" + v.id)
+        }
+    }
+
+    func deleteCurrentVideo() {
+        guard let v = currentVideo else { return }
+        let list = entries
+        if let i = list.firstIndex(where: { $0.id == "v:" + v.id }) {
+            let next = i + 1 < list.count ? i + 1 : i - 1
+            if next >= 0 && next < list.count {
+                switch list[next] {
+                case .image(let item): selection = item.id
+                case .video(let other): selection = "v:" + other.id
+                }
+            }
+        }
+        if let e = VideoExtend.entry(for: v) {
+            CharacterStore.shared.update(e) { (x: inout ChatEntry) in x.videoID = nil }
+        }
+        VideoStore.shared.delete(v)
+        if gallery.items.isEmpty && videoStore.items.isEmpty { dismiss() }
     }
 }

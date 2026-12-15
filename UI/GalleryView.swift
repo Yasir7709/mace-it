@@ -43,6 +43,8 @@ struct GalleryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
+                    VideoJobsSection(chatToo: true)
+                        .padding(.horizontal, 3)
                     GalleryVideosStrip()
                     LazyVGrid(columns: columns, spacing: 3) {
                         upscaleCells
@@ -134,7 +136,7 @@ struct GalleryView: View {
         let isSelected = selected.contains(item.id)
         return Color.clear
             .aspectRatio(1, contentMode: .fit)
-            .overlay(ThumbnailView(url: item.imageURL, maxPixel: 360))
+            .overlay(ThumbnailView(url: item.imageURL, maxPixel: 800))
             .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
             .overlay {
                 if selecting {

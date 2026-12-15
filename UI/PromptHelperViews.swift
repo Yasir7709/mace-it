@@ -260,7 +260,7 @@ struct AutoImproveRow: View {
 
     var body: some View {
         ThemedToggleRow(title: "Auto-improve my prompts",
-                        subtitle: "Every Imagine prompt goes through the Prompt helper first (Info shows both)",
+                        subtitle: "The Prompt helper (wand) rewrites every prompt for the selected model before it's made (Info shows your words and the prompt sent)",
                         isOn: $on)
     }
 }

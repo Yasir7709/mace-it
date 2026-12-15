@@ -242,7 +242,25 @@ final class ThumbnailCache: @unchecked Sendable {
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel
         ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return UIImage(cgImage: cg)
+        // The original, upright (transform applied), then scaled down with high-quality
+        // interpolation (no jagged edges); never a preview.
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let w: Int = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let h: Int = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let longest: Int = max(w, h)
+        var full = options
+        full[kCGImageSourceThumbnailMaxPixelSize] = max(longest, maxPixel)
+        full[kCGImageSourceShouldCacheImmediately] = true
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, full as CFDictionary) else { return nil }
+        guard longest > maxPixel, longest > 0 else { return UIImage(cgImage: cg) }
+        let k = Double(maxPixel) / Double(max(cg.width, cg.height))
+        let tw = max(1, Int((Double(cg.width) * k).rounded())), th = max(1, Int((Double(cg.height) * k).rounded()))
+        guard let ctx = CGContext(data: nil, width: tw, height: th, bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpaceCreateDeviceRGB(),
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return UIImage(cgImage: cg) }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: tw, height: th))
+        guard let scaled = ctx.makeImage() else { return UIImage(cgImage: cg) }
+        return UIImage(cgImage: scaled)
     }
 }

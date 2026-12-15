@@ -25,6 +25,7 @@ struct ChatComposer: View {
             }
             TextField(chat.editingEntry == nil ? "Message \(characterName)…" : "Edit message…", text: $chat.draft, axis: .vertical)
                 .lineLimit(1...5)
+                .keyboardDoneBar()
                 .font(.system(size: 16))
                 .focused($focused)
                 .padding(.horizontal, 6)
