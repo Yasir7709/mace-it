@@ -118,6 +118,20 @@ enum ComfyWorkflow {
         ]
     }
 
+    /// Cloud GPU: nothing saved on the rented machine (SaveImage → PreviewImage, temp folder).
+    static func toTemp(_ graph: [String: Any]) -> [String: Any] {
+        var g = graph
+        for (id, value) in graph {
+            guard var node = value as? [String: Any], (node["class_type"] as? String) == "SaveImage" else { continue }
+            var inputs = (node["inputs"] as? [String: Any]) ?? [:]
+            inputs.removeValue(forKey: "filename_prefix")
+            node["class_type"] = "PreviewImage"
+            node["inputs"] = inputs
+            g[id] = node
+        }
+        return g
+    }
+
     // MARK: Custom workflows
 
     enum CustomError: LocalizedError {

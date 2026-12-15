@@ -265,14 +265,14 @@ struct ComfyClient: Sendable {
     // MARK: Jobs
 
     /// POST /upload/image (multipart). Returns the name to use in LoadImage.
-    func upload(png: Data, name: String) async throws -> String {
+    func upload(png: Data, name: String, temp: Bool = false) async throws -> String {
         let boundary = "MaceItAI-" + UUID().uuidString
         var body = Data()
         func add(_ s: String) { body.append(s.data(using: .utf8) ?? Data()) }
         add("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"\(name)\"\r\nContent-Type: image/png\r\n\r\n")
         body.append(png)
         add("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n")
-        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\ninput\r\n--\(boundary)--\r\n")
+        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\n\(temp ? "temp" : "input")\r\n--\(boundary)--\r\n")
         let (d, status) = try await data("/upload/image", method: "POST", body: body,
                                          contentType: "multipart/form-data; boundary=\(boundary)", timeout: 60)
         guard status == 200, let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
@@ -281,7 +281,9 @@ struct ComfyClient: Sendable {
                              details: String(data: d.prefix(2000), encoding: .utf8) ?? "")
         }
         let sub = (obj["subfolder"] as? String) ?? ""
-        return sub.isEmpty ? saved : sub + "/" + saved
+        let path = sub.isEmpty ? saved : sub + "/" + saved
+        // Temp uploads (Cloud GPU): LoadImage reads them with the " [temp]" annotation.
+        return temp ? path + " [temp]" : path
     }
 
     /// POST /prompt. Returns the prompt id, or throws ComfyUI's own error message.
@@ -325,11 +327,19 @@ struct ComfyClient: Sendable {
     }
 
     /// Queues the graph and waits for it (old API): the original pictures.
-    func run(_ graph: [String: Any], onEvent: @escaping @Sendable (ComfyEvent) -> Void) async throws -> [Data] {
+    func run(_ graph: [String: Any], deleteAfter: Bool = false,
+             onEvent: @escaping @Sendable (ComfyEvent) -> Void) async throws -> [Data] {
         let result = try await runJob(graph, previews: true, onEvent: onEvent)
         var out: [Data] = []
         for f in result.files { out.append(try await ComfyClient.original(self, f)) }
+        if deleteAfter { await deleteHistory(result.promptID) }
         return out
+    }
+
+    /// POST /history {"delete": [id]}: the job leaves no trace on the server.
+    func deleteHistory(_ id: String) async {
+        let body = try? JSONSerialization.data(withJSONObject: ["delete": [id]])
+        _ = try? await data("/history", method: "POST", body: body, contentType: "application/json", timeout: 8)
     }
 
     /// Queues the graph and waits for it. Live progress / previews over the WebSocket; the

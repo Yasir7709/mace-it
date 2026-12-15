@@ -260,6 +260,10 @@ struct RootView: View {
         ChatController.shared.connect(generator: generator, models: models, settings: settingsStore, gallery: gallery)
         UpscalerDownloader.shared.connect(models)
         LinkImportStore.shared.connect(models)
+        CloudCostReminder.shared.start()
+        generator.onOpenServers = { [weak app] in
+            app?.showSettings = true
+        }
         _ = EditingModels.shared
         // The last edit closed the app: the next edits use a smaller safe size.
         if UserDefaults.standard.bool(forKey: "edit.inProgress") {

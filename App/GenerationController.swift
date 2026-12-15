@@ -115,6 +115,8 @@ final class GenerationController: ObservableObject {
     var activeExtend: ExtendInfo?
     /// Set by ChatController: a short tag description of a picture from a vision chat model.
     var describeForExtend: ((UIImage) async -> String?)?
+    /// Opens Settings (Servers) — set by RootView ("Edit address").
+    var onOpenServers: (() -> Void)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
     var onUseSize: ((Int, Int) -> Void)?
     var activeStageNotes: String?

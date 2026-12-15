@@ -144,6 +144,8 @@ struct SimpleSettings: View {
         GeneralSettingsCard(showHiresFix: true)
         SettingsSectionTitle(text: "Engine")
         EngineSettingsCard()
+        SettingsSectionTitle(text: "Servers")
+        ServersCard()
     }
 }
 

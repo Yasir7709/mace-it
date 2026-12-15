@@ -1132,3 +1132,29 @@ character's seed, so chat pictures start from the same look.
   (default); Best = CFG 1.5 · 10 steps (about 2× slower).
 - **Info:** context size, overlap, feather, pre-fill, colour match, denoise, Fast/Best and the
   auto description.
+
+## Update: Cloud GPU as a second server
+
+- **Settings › Servers** (Simple and Advanced):
+  - **Active picture server** and **Active chat server**: iPhone / My PC / each Cloud GPU.
+    Chat also has "Automatic" = as before.
+  - Cloud GPU entries (add more any time), each with: name, address, ComfyUI port, chat base
+    URL (`http://100.x.x.x:8080/v1`), optional chat API key (Keychain, sent as Bearer),
+    and an on/off switch.
+  - Per server: **Test connection** (ComfyUI `/system_stats` + model lists, chat
+    `/v1/models`), **Clear server history** (`POST /history {"clear": true}`) and Delete.
+  - "My PC" keeps its own settings in Settings › Engine.
+- **Same code as My PC:** models, LoRAs, Edit/Extend, previews, watchdog. The model and
+  LoRA lists, the chosen model and the connection state are kept per server. The badge,
+  menus and Info show the server's name ("Cloud GPU · RTX 5090").
+- **Chat on a Cloud GPU:** the same OpenAI-compatible code, sending both
+  `chat_template_kwargs.enable_thinking` and `think`. The chat header lists that server's
+  models.
+- **Nothing left on the rented machine:** SaveImage becomes PreviewImage (temp), uploads
+  use type `temp` (LoadImage reads `name [temp]`), and each job is deleted from the history
+  after download.
+- **Offline:** a "Cloud GPU offline" popup with **Use My PC / Edit address / Use iPhone**
+  (pictures and chat). Connecting times out after 5 s.
+- **Cost reminder:** "Your rented GPU is still running…" after N idle minutes (default 20;
+  can be turned off).
+- **Info:** the server, its GPU and the time, on pictures and chat replies.

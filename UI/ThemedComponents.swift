@@ -799,6 +799,16 @@ final class PopupCenter: ObservableObject {
                           onSecondary: nil, onCancel: onCancel)
     }
 
+    /// Three choices (e.g. "Use My PC" / "Edit address" / "Use iPhone").
+    func choice3(_ title: String, message: String?, confirmTitle: String, secondaryTitle: String, cancelTitle: String,
+                 onConfirm: @escaping () -> Void, onSecondary: @escaping () -> Void, onCancel: @escaping () -> Void) {
+        request = Request(content: ThemedPopupContent(title: title, message: message, confirmTitle: confirmTitle,
+                                                      destructive: false, cancelTitle: cancelTitle,
+                                                      secondaryTitle: secondaryTitle),
+                          hasText: false, placeholder: "", onConfirm: { (_: String) in onConfirm() },
+                          onSecondary: onSecondary, onCancel: onCancel)
+    }
+
     func notice(_ title: String, message: String?, onDismiss: (() -> Void)? = nil) {
         if let d = onDismiss {
             request = Request(content: ThemedPopupContent(title: title, message: message, confirmTitle: "OK",

@@ -43,15 +43,68 @@ final class PCLink: ObservableObject {
     @Published var address: String {
         didSet {
             UserDefaults.standard.set(address, forKey: "pc.address")
-            if oldValue != address { status = .unknown; lastCheck = nil }
+            if oldValue != address { statusByKey["mypc"] = .unknown; lastCheckByKey["mypc"] = nil }
         }
     }
-    @Published private(set) var status: Status = .unknown
-    @Published private(set) var lastCheck: Date?
-    @Published private(set) var lists: ComfyLists
-    /// The PC model (checkpoint file name), remembered.
-    @Published var model: String? {
-        didSet { UserDefaults.standard.set(model, forKey: "pc.model") }
+    /// Per server ("mypc" or a cloud server's id): connection state, model lists, model.
+    @Published private var statusByKey: [String: Status] = [:]
+    @Published private var lastCheckByKey: [String: Date] = [:]
+    @Published private var listsByKey: [String: ComfyLists] = [:]
+    @Published private var modelByKey: [String: String] = [:]
+    /// Cloud GPU (Settings › Servers): pictures go to this server instead (nil = My PC / iPhone).
+    @Published var activeCloudID: String? {
+        didSet { UserDefaults.standard.set(activeCloudID, forKey: "pc.cloud") }
+    }
+
+    /// The enabled cloud server pictures go to (nil = My PC as before).
+    var activeServer: RemoteServer? {
+        guard let id = activeCloudID, let s = RemoteServers.shared.server(id), s.enabled else { return nil }
+        return s
+    }
+
+    var isCloud: Bool { activeServer != nil }
+    var activeKey: String { activeServer?.id ?? "mypc" }
+    /// "My PC" or the cloud server's name (Info, menus).
+    var serverName: String { activeServer?.name ?? "My PC" }
+    /// The badge on the Generate button: "PC" or the cloud server's name.
+    var badgeName: String { activeServer?.name ?? "PC" }
+
+    private(set) var status: Status {
+        get { statusByKey[activeKey] ?? .unknown }
+        set { statusByKey[activeKey] = newValue }
+    }
+    private(set) var lastCheck: Date? {
+        get { lastCheckByKey[activeKey] }
+        set { lastCheckByKey[activeKey] = newValue }
+    }
+    private(set) var lists: ComfyLists {
+        get { listsByKey[activeKey] ?? ComfyLists() }
+        set {
+            listsByKey[activeKey] = newValue
+            saveJSON(newValue, key: activeKey == "mypc" ? "pc.lists" : "pc.lists." + activeKey)
+        }
+    }
+    /// The model (checkpoint file name) of the active server, remembered per server.
+    var model: String? {
+        get { modelByKey[activeKey] }
+        set {
+            modelByKey[activeKey] = newValue
+            UserDefaults.standard.set(newValue, forKey: activeKey == "mypc" ? "pc.model" : "pc.model." + activeKey)
+        }
+    }
+
+    /// A server's state / lists (Settings › Servers).
+    func status(for key: String) -> Status { statusByKey[key] ?? .unknown }
+    func lists(for key: String) -> ComfyLists { listsByKey[key] ?? PCLink.loadJSON(ComfyLists.self, key: "pc.lists." + key) ?? ComfyLists() }
+
+    func setServerState(_ key: String, status s: Status, lists l: ComfyLists?) {
+        statusByKey[key] = s
+        lastCheckByKey[key] = Date()
+        if let l = l {
+            listsByKey[key] = l
+            saveJSON(l, key: key == "mypc" ? "pc.lists" : "pc.lists." + key)
+        }
+        if modelByKey[key] == nil, key != "mypc" { modelByKey[key] = UserDefaults.standard.string(forKey: "pc.model." + key) }
     }
     /// PC LoRAs that are on → weight.
     @Published var loras: [String: Double] {
@@ -72,15 +125,23 @@ final class PCLink: ObservableObject {
         let d = UserDefaults.standard
         mode = Mode(rawValue: d.string(forKey: "pc.mode") ?? "") ?? .phone
         address = d.string(forKey: "pc.address") ?? ""
-        model = d.string(forKey: "pc.model")
+        activeCloudID = d.string(forKey: "pc.cloud")
         upscaler = d.string(forKey: "pc.upscaler")
         activeWorkflowID = d.string(forKey: "pc.workflow")
-        lists = PCLink.loadJSON(ComfyLists.self, key: "pc.lists") ?? ComfyLists()
         loras = PCLink.loadJSON([String: Double].self, key: "pc.loras") ?? [:]
         workflows = PCLink.loadJSON([CustomWorkflow].self, key: "pc.workflows") ?? []
+        modelByKey["mypc"] = d.string(forKey: "pc.model")
+        listsByKey["mypc"] = PCLink.loadJSON(ComfyLists.self, key: "pc.lists") ?? ComfyLists()
+        for s in RemoteServers.loadList() {
+            if let l = PCLink.loadJSON(ComfyLists.self, key: "pc.lists." + s.id) { listsByKey[s.id] = l }
+            if let m = d.string(forKey: "pc.model." + s.id) { modelByKey[s.id] = m }
+        }
     }
 
-    var client: ComfyClient? { ComfyClient(address: address) }
+    var client: ComfyClient? {
+        if let s = activeServer { return ComfyClient(address: s.comfyAddress) }
+        return ComfyClient(address: address)
+    }
 
     var system: ComfySystem? {
         if case .connected(let s) = status { return s }
@@ -90,6 +151,7 @@ final class PCLink: ObservableObject {
     /// The engine the next picture will use (for the badge): PC in "My PC", or in Auto
     /// when the PC answered last time.
     var isActive: Bool {
+        if isCloud { return true }
         switch mode {
         case .phone: return false
         case .pc: return true
@@ -131,7 +193,7 @@ final class PCLink: ObservableObject {
     @discardableResult
     func test() async -> Bool {
         guard let c = client else {
-            status = .failed("Add your PC's address first, e.g. 100.101.102.103:8188.")
+            status = .failed(isCloud ? "Add the Cloud GPU's address first (Settings › Servers)." : "Add your PC's address first, e.g. 100.101.102.103:8188.")
             lastCheck = Date()
             return false
         }
@@ -142,7 +204,6 @@ final class PCLink: ObservableObject {
             lastCheck = Date()
             if let l = try? await c.lists() {
                 lists = l
-                saveJSON(l, key: "pc.lists")
             }
             return true
         } catch {
@@ -243,7 +304,7 @@ final class PCLink: ObservableObject {
         if let d = try? JSONEncoder().encode(value) { UserDefaults.standard.set(d, forKey: key) }
     }
 
-    private static func loadJSON<T: Decodable>(_ type: T.Type, key: String) -> T? {
+    static func loadJSON<T: Decodable>(_ type: T.Type, key: String) -> T? {
         guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
         return try? JSONDecoder().decode(type, from: d)
     }

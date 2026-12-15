@@ -1430,6 +1430,10 @@ extension ChatController {
 
     /// The PC chat server can't be reached (engine is My PC): one tap to use the iPhone.
     func pcChatUnreachable(replyID: UUID) {
+        if let cloud = PCChat.shared.activeCloudServer {
+            cloudChatOffline(replyID: replyID, name: cloud.name)
+            return
+        }
         characters.update(replyID) { (e: inout ChatEntry) in
             e.text = "⚠️ PC chat not reachable."
             if e.imageStatus == .queued { e.imageStatus = nil; e.imageNote = nil }
@@ -1442,6 +1446,30 @@ extension ChatController {
             PCChat.shared.forceLocal = true
             if let found = self.characters.entry(tag: replyID.uuidString) { self.regenerate(found.entry) }
         }, onCancel: {})
+    }
+
+    /// The Cloud GPU chat server doesn't answer: Use My PC / Edit address / Use iPhone.
+    func cloudChatOffline(replyID: UUID, name: String) {
+        characters.update(replyID) { (e: inout ChatEntry) in
+            e.text = "⚠️ \(name) offline."
+            if e.imageStatus == .queued { e.imageStatus = nil; e.imageNote = nil }
+        }
+        PopupCenter.shared.choice3("\(name) offline",
+                                   message: "The chat server on \(name) didn't answer. It may have been stopped or destroyed.",
+                                   confirmTitle: "Use My PC", secondaryTitle: "Edit address", cancelTitle: "Use iPhone",
+                                   onConfirm: { [weak self] in
+            PCChat.shared.chatServerKey = "mypc"
+            self?.regenerateReply(replyID)
+        }, onSecondary: { [weak self] in
+            self?.generator?.onOpenServers?()
+        }, onCancel: { [weak self] in
+            PCChat.shared.forceLocal = true
+            self?.regenerateReply(replyID)
+        })
+    }
+
+    private func regenerateReply(_ replyID: UUID) {
+        if let found = characters.entry(tag: replyID.uuidString) { regenerate(found.entry) }
     }
 
     /// Info under a reply: engine, model, speed (PC) and whether the photo was seen.
@@ -1508,7 +1536,7 @@ extension ChatController {
     func chatInfo(onPC: Bool, local: InstalledChatModel?, replyID: UUID, thinking: Bool = false) -> String? {
         var lines: [String] = []
         if onPC {
-            var line = "Engine: My PC (LM Studio) · \(PCChat.shared.activeModel ?? PCChat.shared.effectiveModel ?? "?")"
+            var line = "Engine: \(PCChat.shared.serverName)\(PCChat.shared.activeCloudServer == nil ? " (LM Studio)" : "")\(ChatController.serverGPU) · \(PCChat.shared.activeModel ?? PCChat.shared.effectiveModel ?? "?")"
             line += " · Thinking: " + (thinking ? "on" : "off")
             if let s = PCChat.shared.stats.text { line += " · " + s }
             lines.append(line)

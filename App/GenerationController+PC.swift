@@ -40,10 +40,19 @@ struct PCPlan {
     var maskPNG: Data?
     var gpu: String
     var speedNote: String?
+    /// Made on a Cloud GPU: temp outputs / uploads, history deleted afterwards.
+    var cloud: Bool = false
+    /// "Cloud GPU" / "My PC" (Info).
+    var serverName: String = "My PC"
 
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
-        if let text = workflowText, spec.imageName == nil { return try ComfyWorkflow.fill(text, j: spec) }
-        return spec.imageName == nil ? ComfyWorkflow.txt2img(spec) : ComfyWorkflow.inpaint(spec)
+        let g: [String: Any]
+        if let text = workflowText, spec.imageName == nil {
+            g = try ComfyWorkflow.fill(text, j: spec)
+        } else {
+            g = spec.imageName == nil ? ComfyWorkflow.txt2img(spec) : ComfyWorkflow.inpaint(spec)
+        }
+        return cloud ? ComfyWorkflow.toTemp(g) : g
     }
 }
 
@@ -272,7 +281,8 @@ extension GenerationController {
         return PCPlan(spec: spec, count: max(1, min(4, s.batchSize)), baseSeed: seed,
                       workflowText: workflow.flatMap { pc.workflowText($0.id) }, workflowName: workflow?.name,
                       canvas: canvas, canvasMask: canvasMask, imagePNG: imagePNG, maskPNG: maskPNG,
-                      gpu: pc.system?.gpu ?? "PC", speedNote: speedNote)
+                      gpu: pc.system?.gpu ?? (pc.isCloud ? "GPU" : "PC"), speedNote: speedNote,
+                      cloud: pc.isCloud, serverName: pc.serverName)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -292,7 +302,7 @@ extension GenerationController {
         activePrompt = r.text
         activeWidth = plan.spec.width
         activeHeight = plan.spec.height
-        activeInfo = "My PC · \(PCLink.displayName(model)) · \(plan.spec.steps) steps · CFG \(GenerationController.format(plan.spec.cfg))"
+        activeInfo = "\(pc.serverName) · \(PCLink.displayName(model)) · \(plan.spec.steps) steps · CFG \(GenerationController.format(plan.spec.cfg))"
         if !plan.spec.loras.isEmpty { activeInfo += " · \(plan.spec.loras.count) LoRA" + (plan.spec.loras.count == 1 ? "" : "s") }
         statusText = "Sending to your PC…"
         errorMessage = nil
@@ -323,9 +333,9 @@ extension GenerationController {
             if let image = plan.imagePNG {
                 statusText = "Sending the picture to your PC…"
                 let stem = "maceit-" + String(UUID().uuidString.prefix(8)).lowercased()
-                spec.imageName = try await client.upload(png: image, name: stem + ".png")
+                spec.imageName = try await client.upload(png: image, name: stem + ".png", temp: plan.cloud)
                 if let mask = plan.maskPNG {
-                    spec.maskName = try await client.upload(png: mask, name: stem + "-mask.png")
+                    spec.maskName = try await client.upload(png: mask, name: stem + "-mask.png", temp: plan.cloud)
                 }
             }
             let previews: Bool = PCLink.shared.previewsEnabled
@@ -364,6 +374,8 @@ extension GenerationController {
                     continue
                 }
                 try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: index)
+                if plan.cloud { await client.deleteHistory(result.promptID) }
+                CloudCostReminder.shared.touch()
             }
         } catch let e as ComfyError {
             if Task.isCancelled || pcAfterStop != nil {
@@ -535,6 +547,10 @@ extension GenerationController {
         switch e.kind {
         case .unreachable, .timeout:
             PCLink.shared.markUnreachable(full)
+            if PCLink.shared.isCloud {
+                cloudOffline(r)
+                return
+            }
             PopupCenter.shared.choice("PC disconnected", message: e.message, confirmTitle: "Retry on PC",
                                       cancelTitle: "Make on iPhone",
                                       onConfirm: { [weak self] in self?.retry(r, route: .pc) },
@@ -543,6 +559,23 @@ extension GenerationController {
             PopupCenter.shared.notice("Your PC couldn't make it",
                                       message: e.message + "\n\nThe full error is in Settings › Engine › Last PC error.")
         }
+    }
+
+    /// The Cloud GPU doesn't answer (destroyed or stopped): never hang; pick another way.
+    func cloudOffline(_ r: PCRequest) {
+        let name: String = PCLink.shared.serverName
+        PopupCenter.shared.choice3("\(name) offline",
+                                   message: "\(name) didn't answer. It may have been stopped or destroyed, or its address changed.",
+                                   confirmTitle: "Use My PC", secondaryTitle: "Edit address", cancelTitle: "Use iPhone",
+                                   onConfirm: { [weak self] in
+            PCLink.shared.activeCloudID = nil
+            if PCLink.shared.mode == .phone { PCLink.shared.mode = .pc }
+            self?.retry(r, route: .pc)
+        }, onSecondary: { [weak self] in
+            self?.onOpenServers?()
+        }, onCancel: { [weak self] in
+            self?.retry(r, route: .phone)
+        })
     }
 
     private func retry(_ r: PCRequest, route: EngineRoute) {
@@ -572,7 +605,7 @@ extension GenerationController {
                               },
                               createdAt: Date(), durationSeconds: seconds,
                               appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0")
-        m.remoteEngine = "My PC · \(plan.gpu)"
+        m.remoteEngine = "\(plan.serverName) · \(plan.gpu)"
         m.remoteSampler = "\(spec.sampler) · \(spec.scheduler)"
         m.remoteSeconds = seconds
         m.finalPrompt = spec.positive
@@ -631,8 +664,11 @@ extension GenerationController {
             guard let self = self else { return }
             let started = Date()
             do {
-                let name = try await client.upload(png: png, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png")
-                let datas = try await client.run(ComfyWorkflow.upscale(imageName: name, model: model)) { [weak self] (e: ComfyEvent) in
+                let cloud: Bool = PCLink.shared.isCloud
+                let name = try await client.upload(png: png, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                   temp: cloud)
+                let graph: [String: Any] = ComfyWorkflow.upscale(imageName: name, model: model)
+                let datas = try await client.run(cloud ? ComfyWorkflow.toTemp(graph) : graph, deleteAfter: cloud) { [weak self] (e: ComfyEvent) in
                     Task { @MainActor in
                         if case .progress(let s, let t) = e { self?.statusText = "Upscaling on your PC… \(s)/\(t)" }
                     }

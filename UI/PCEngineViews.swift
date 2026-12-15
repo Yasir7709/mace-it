@@ -243,8 +243,8 @@ struct RouteBadge: View {
     @ObservedObject private var pc: PCLink = PCLink.shared
 
     var body: some View {
-        if pc.mode != .phone {
-            Text(pc.isActive ? "PC" : "iPhone")
+        if pc.mode != .phone || pc.isCloud {
+            Text(pc.isActive ? pc.badgeName : "iPhone")
                 .font(.system(size: 9, weight: .bold))
                 .foregroundStyle(Color.white)
                 .padding(.horizontal, 5)
@@ -372,9 +372,9 @@ struct PCLoRARow: View {
 extension PCLink {
     /// Model menu rows for the PC's models (the "PC" section).
     func modelMenuItems() -> [ThemedMenuItem] {
-        guard mode != .phone else { return [] }
+        guard mode != .phone || isCloud else { return [] }
         var items: [ThemedMenuItem] = [ThemedMenuItem.divider(),
-                                       ThemedMenuItem(title: "On my PC", subtitle: system?.gpu ?? "ComfyUI",
+                                       ThemedMenuItem(title: "On " + serverName, subtitle: system?.gpu ?? "ComfyUI",
                                                       systemImage: "desktopcomputer", disabled: true)]
         if lists.checkpoints.isEmpty {
             items.append(ThemedMenuItem(title: "No PC models yet", subtitle: "Settings › Engine › Test",
@@ -611,7 +611,7 @@ extension PCChat {
     func pcMenuItems(for role: PCChatRole) -> [ThemedMenuItem] {
         guard baseURL != nil, !models.isEmpty else { return [] }
         let picked: String? = pcModel(for: role)
-        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "On my PC", subtitle: "LM Studio", systemImage: "desktopcomputer",
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "On " + serverName, subtitle: activeCloudServer == nil ? "LM Studio" : "Chat server", systemImage: "desktopcomputer",
                                                       disabled: true)]
         for name in models {
             items.append(ThemedMenuItem(title: name, subtitle: "PC · thinking and photos", systemImage: "desktopcomputer",
