@@ -37,14 +37,14 @@ from Windows.
 2. Pushing to `main` starts a build automatically. You can also start one by hand:
    click **Build iOS app** on the left → **Run workflow** → **Run workflow**.
 3. Wait about 10–15 minutes until the circle turns into a green ✓.
-4. Click the finished run, scroll to **Artifacts**, and download **Mace-it-AI-Offline-ipa**.
-   Unzip it. Inside are two files:
+4. Open **Releases** on the right of the repository page (or `/releases/tag/latest`) and
+   download from the **latest** release (it is replaced by every build). There are two files:
    - `Mace-it-AI-Offline.ipa` — use this one first. Works with any Apple ID.
    - `Mace-it-AI-Offline-memory-entitlement.ipa` — same app, but also asks iOS for extra memory.
      Try it later; if the install fails with an "entitlement" error, use `Mace-it-AI-Offline.ipa`.
 
-If the build fails (red ✗), click the failed step to read why, or download the
-`build-log` artifact.
+If the build fails (red ✗), click the failed step to read why; the last step
+("Show the end of the build log") prints the end of the log.
 
 ## 3. Install on your iPhone from Windows (Sideloadly)
 
@@ -1360,3 +1360,10 @@ character's seed, so chat pictures start from the same look.
   is used only when the phone is the engine or the server can't be reached (with a note).
 - **GitHub storage:** only the .ipa files are uploaded, kept 1 day; no build log artifact
   (the log's end is printed on failure); one package cache per branch.
+
+## Update: .ipa as a GitHub Release
+
+The Actions artifact storage was full, so the workflow no longer uploads artifacts. Each
+build deletes the previous "latest" release and its tag, then publishes the new .ipa files as
+the "latest" release ("Latest build <date> <commit>", notes = the commit message). Release
+files don't count against the Actions storage, and only one release ever exists.

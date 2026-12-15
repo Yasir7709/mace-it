@@ -10,6 +10,9 @@ jobs:
   build:
     runs-on: macos-15
     timeout-minutes: 60
+    # Needed to publish the .ipa as the "latest" GitHub Release.
+    permissions:
+      contents: write
 
     env:
       # ---- Xcode version -------------------------------------------------
@@ -161,15 +164,24 @@ jobs:
           rm -rf Payload
           ls -lh output
 
-      - name: Upload .ipa
-        uses: actions/upload-artifact@v4
-        with:
-          name: Mace-it-AI-Offline-ipa
-          # Only the final .ipa files (no build folders, logs, .xcarchive or dSYMs), kept 1 day.
-          path: output/*.ipa
-          if-no-files-found: error
-          retention-days: 1
-          compression-level: 0
+      - name: Publish .ipa as the "latest" release
+        # Release assets don't count against the Actions artifact storage. Only one
+        # release ("latest") ever exists: the old one and its tag are deleted first.
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -e
+          ls output/*.ipa > /dev/null
+          SHORT_SHA="$(git rev-parse --short HEAD)"
+          DATE="$(date -u '+%Y-%m-%d %H:%M')"
+          git log -1 --pretty=%B > release-notes.txt
+          gh release delete latest --yes --cleanup-tag || true
+          gh release create latest output/*.ipa \
+            --title "Latest build ${DATE} ${SHORT_SHA}" \
+            --notes-file release-notes.txt \
+            --target "${GITHUB_SHA}" \
+            --latest
+          echo "::notice::Download the .ipa from the 'latest' release: ${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/releases/tag/latest"
 
       - name: Show the end of the build log (on failure, nothing uploaded)
         if: failure()
