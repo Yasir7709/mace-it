@@ -45,7 +45,7 @@ struct ChatModelPickers: View {
     }
 
     private func label(_ role: PCChatRole, _ local: InstalledChatModel?) -> String {
-        pcChat.pcModel(for: role).map { "PC · " + $0 } ?? (local?.name ?? "None")
+        pcChat.pcModel(for: role).map { pcChat.serverName + " · " + $0 } ?? (local?.name ?? "None")
     }
 
     var body: some View {

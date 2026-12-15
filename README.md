@@ -1225,3 +1225,35 @@ character's seed, so chat pictures start from the same look.
   - A failed Qwen job retries once with SDXL and is logged.
 - **Info:** engine "Qwen Image 2.1 Turbo", the instruction sent, the references (previous
   picture, avatar yes/no), the seed and the time.
+
+## Update: Cloud GPU + chat picture fixes
+
+- **Quality on a server** (Simple › Quality):
+  - The server uses its own presets and never the iPhone's LoRA switches.
+  - Fast = DMD2 (4 steps · CFG 1 · lcm · sgm_uniform), or Hyper (8 · CFG 1 · euler ·
+    sgm_uniform).
+  - Very Low 10 / Low 15 / Medium 22 / High 30 / Ultra 30 + hi-res (1.5× latent, second
+    pass at 0.35), with no speed LoRA and the family's CFG / sampler (Illustrious/WAI 5 ·
+    euler_ancestral · normal; Pony 7 · euler_ancestral; realistic 5 · dpmpp_2m · karras).
+  - Times come from the last real jobs on that server. Advanced manual values still
+    override.
+- **Labels and icons:** server names and icons everywhere ("SDXL · Cloud GPU", "Cloud
+  LoRA", "LoRAs on Cloud GPU", "On Cloud GPU · Ollama"; a cloud icon for Cloud GPU, a
+  monitor for My PC). In Models › Editing, Inpaint Pro is marked "iPhone", with rows
+  "Inpaint patch / Qwen 2.1 edit: installed on …".
+- **Qwen Image 2.1 Turbo** as a server model (edit + generate):
+  - Text-to-image uses the tested graph without image inputs plus an EmptyLatentImage
+    (Shape, Images batch), 8 manual-sigma steps, euler, CFG 1.
+  - The chat menu has "Picture model for new pictures: SDXL / Qwen 2.1".
+- **Batches:** Images > 1 on a server is ONE job with batch_size; each image is saved with
+  "batch k of n" in Info.
+- **Chat pictures:**
+  - The pose / view comes only from the current `<pic>` line. New pictures default to
+    front view, looking at viewer, face visible, cowboy shot.
+  - The from-behind negative is added only when this `<pic>` line asks for it.
+  - The chat model is told the last picture's view, and how to handle "turn around".
+- **Qwen face reference:** the avatar is cut to head and neck (Vision face detection). The
+  instruction says to use image2 only for the face and keep the clothes, body, room and
+  lighting from image1.
+- **Qwen Info:** Qwen settings only (no SDXL model, CLIP skip or SDXL prompt / negative).
+- **Timing in Info:** waiting in queue, loading models, then sampling.

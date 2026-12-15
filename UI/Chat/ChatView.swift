@@ -107,6 +107,11 @@ struct ChatHeader: View {
         for m in ChatPictureMode.allCases {
             list.append(ThemedMenuItem(title: m.title, selected: m == mode, action: { picSettings.setMode(m, conv) }))
         }
+        list.append(ThemedMenuItem(title: "Picture model for new pictures", systemImage: "photo", disabled: true))
+        let qwenNew: Bool = picSettings.qwenForNew(conv)
+        list.append(ThemedMenuItem(title: "SDXL", selected: !qwenNew, action: { picSettings.setQwenForNew(false, conv) }))
+        list.append(ThemedMenuItem(title: "Qwen 2.1", subtitle: "When the picture server has Qwen Image 2.1",
+                                   selected: qwenNew, action: { picSettings.setQwenForNew(true, conv) }))
         list.append(ThemedMenuItem(title: "Picture engine", systemImage: "cpu", disabled: true))
         for e in ChatPictureEngine.allCases {
             list.append(ThemedMenuItem(title: e.title, subtitle: e == .qwen ? "Edits the previous picture (server with Qwen Image Edit)" : nil,
@@ -150,7 +155,7 @@ struct ChatCharacterLabel: View {
         if !chat.status.isEmpty { return chat.status }
         if chat.isReplying { return "typing…" }
         let role: PCChatRole = character?.isAssistantChat == true ? .assistant : .character
-        if let pc = PCChat.shared.pcModel(for: role) { return "PC · " + pc }
+        if let pc = PCChat.shared.pcModel(for: role) { return PCChat.shared.serverName + " · " + pc }
         guard let m = chat.currentChatModel else { return "No chat model" }
         return engine.loadedRepo == m.repo ? "Online · \(m.name)" : m.name
     }

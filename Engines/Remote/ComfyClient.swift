@@ -48,6 +48,8 @@ struct ComfyLists: Codable, Equatable {
     var qwenNode: String? = nil
     /// IP-Adapter nodes (face reference) are installed.
     var ipAdapter: Bool? = nil
+    /// The Fooocus inpaint patch nodes (comfyui-inpaint-nodes) are installed.
+    var inpaintPatch: Bool? = nil
 
     /// Qwen Image 2.1 Turbo edit is installed (the old Qwen-Image-Edit nodes don't count).
     var qwenReady: Bool { qwenUnet != nil && qwenClip != nil && qwenVae != nil && qwenNode == "TextEncodeQwenImage21" }
@@ -78,6 +80,8 @@ struct ComfyRunResult: Sendable {
     let files: [ComfyFile]
     let sent: Date
     let started: Date?
+    /// The first sampling step (loading models ends here).
+    var sampling: Date? = nil
     let finished: Date
 }
 
@@ -105,6 +109,14 @@ final class ComfyActivity: @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }
         sampling = true
         if startedAt == nil { startedAt = Date() }
+        if samplingAt == nil { samplingAt = Date() }
+    }
+
+    private var samplingAt: Date?
+
+    var samplingStarted: Date? {
+        lock.lock(); defer { lock.unlock() }
+        return samplingAt
     }
 
     func markDone() {
@@ -303,6 +315,7 @@ struct ComfyClient: Sendable {
             out.qwenClip = nil
             out.qwenVae = nil
         }
+        out.inpaintPatch = await exists("INPAINT_LoadFooocusInpaint")
         let ip: Bool = await exists("IPAdapterUnifiedLoader")
         let face: Bool = ip ? true : await exists("IPAdapterFaceID")
         out.ipAdapter = ip || face
@@ -439,7 +452,8 @@ struct ComfyClient: Sendable {
                             guard !files.isEmpty else {
                                 throw ComfyError(kind: .comfy, message: "The job finished but no picture came back (does the workflow have a SaveImage node?).")
                             }
-                            return ComfyRunResult(promptID: promptID, files: files, sent: sent, started: activity.started, finished: Date())
+                            return ComfyRunResult(promptID: promptID, files: files, sent: sent, started: activity.started,
+                                                  sampling: activity.samplingStarted, finished: Date())
                         }
                     }
                     failures = 0

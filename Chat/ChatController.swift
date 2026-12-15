@@ -889,7 +889,7 @@ final class ChatController: ObservableObject {
 
     /// Queues the picture for a reply (the generation queue does the rest).
     func requestPicture(replyID: UUID, character: ChatCharacter, scene: String, userText: String, newSeed: Bool,
-                        extraNotes: String = "") {
+                        extraNotes: String = "", pose overridePose: PoseState? = nil) {
         guard let generator = generator, let models = models, let settingsStore = settingsStore,
               let gallery = gallery else { return }
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(scene)
@@ -918,7 +918,7 @@ final class ChatController: ObservableObject {
         // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
         let poses = poseBefore(replyID)
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene,
-                                                           outfit: outfitBefore(replyID), pose: poses.now,
+                                                           outfit: outfitBefore(replyID), pose: overridePose ?? poses.now,
                                                            style: style, settings: base)
         let prompt = built.positive
         var settings = ChatController.pictureSettings(base: base, character: character, model: model)
@@ -1749,7 +1749,8 @@ extension ChatController {
         guard picEnabled.contains(replyID), let conv = conversation(containing: replyID)?.id else { return "" }
         let s = ChatPictureSettings.shared
         guard let rule = ScenePic.instruction(mode: s.mode(conv), forced: picForced.contains(replyID),
-                                              hasPrevious: s.state(conv).lastPictureID != nil) else { return "" }
+                                              hasPrevious: s.state(conv).lastPictureID != nil,
+                                              lastView: s.state(conv).lastView) else { return "" }
         return "\n\n" + rule
     }
 
@@ -1773,11 +1774,25 @@ extension ChatController {
         let qwenReady: Bool = PCLink.shared.isActive && PCLink.shared.lists.qwenReady
         let useQwen: Bool = pic.mode == .edit && engineChoice != .sdxl && previous != nil && qwenReady
         // SDXL: new = the tags; edit = the scene state's tags + the instruction.
-        let scene: String = pic.mode == .edit && !state.lastTags.isEmpty ? state.lastTags + ", " + pic.text : pic.text
-        if pic.mode == .new { state = ScenePic.updated(state, tags: pic.text) }
+        // View / pose only from this <pic> line; the scene state adds outfit, place and time.
+        let scene: String
+        if pic.mode == .edit {
+            let base: String = ScenePic.stateTags(state)
+            scene = base.isEmpty ? pic.text : base + ", " + pic.text
+            let l = pic.text.lowercased()
+            if l.contains("back") && (l.contains("turn") || l.contains("show") || l.contains("behind")) {
+                state.lastView = ["from behind", state.location].filter { !$0.isEmpty }.joined(separator: ", ")
+            } else if l.contains("face") || l.contains("front") || l.contains("turn around") {
+                state.lastView = ["front view, looking at viewer", state.location].filter { !$0.isEmpty }.joined(separator: ", ")
+            }
+        } else {
+            scene = ScenePic.withDefaultView(pic.text)
+            state = ScenePic.updated(state, tags: scene)
+        }
         store.setState(state, conv)
+        let qwenNew: Bool = pic.mode == .new && store.qwenForNew(conv) && qwenReady
         var notes: [String] = [pic.raw]
-        var engineLine = "Mode: \(pic.mode.rawValue) · engine: " + (useQwen ? "Qwen Image 2.1 Turbo" : "SDXL")
+        var engineLine = "Mode: \(pic.mode.rawValue) · engine: " + (useQwen || qwenNew ? "Qwen Image 2.1 Turbo" : "SDXL")
         if engineChoice == .qwen && !useQwen { engineLine += " (Qwen edit isn't available here)" }
         notes.append(engineLine)
         notes.append("Scene: " + state.summary)
@@ -1790,6 +1805,7 @@ extension ChatController {
             extra.qwenInstruction = pic.text
             extra.previousImage = previous
         }
+        extra.qwenGenerate = qwenNew
         // The avatar: image_2 for Qwen 2.1, or an IP-Adapter face reference for SDXL.
         if PCLink.shared.isActive, useQwen || PCLink.shared.lists.ipAdapter == true, let avatar = character.avatarURL {
             extra.faceRef = avatar
@@ -1804,7 +1820,7 @@ extension ChatController {
         let notesText: String = notes.joined(separator: "\n")
         let go: () -> Void = { [weak self] in
             self?.requestPicture(replyID: replyID, character: character, scene: scene, userText: "", newSeed: false,
-                                 extraNotes: notesText)
+                                 extraNotes: notesText, pose: PosePrompt.apply(message: scene, to: PoseState()))
         }
         // A server makes it at once; iPhone chat + iPhone pictures share the memory, so the
         // picture starts when the reply is done.

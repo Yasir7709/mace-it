@@ -154,15 +154,21 @@ struct QualityCard: View {
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var models: ModelStore
     @ObservedObject private var timings = TimingStore.shared
+    @ObservedObject private var pc: PCLink = PCLink.shared
+    @ObservedObject private var serverTiming: ServerTiming = ServerTiming.shared
 
     private var isCustom: Bool { settingsStore.settings.qualityLevel == nil }
+    /// A server (Cloud GPU / My PC) makes the pictures: its own presets and timings.
+    private var onServer: Bool { pc.isActive && !pc.usesQwenModel }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             QualityOptionsStrip(options: options, selectedID: selectedID) { (option: QualityOption) in
                 select(option)
             }
-            if speed != nil {
+            if onServer {
+                ServerQualityNote()
+            } else if speed != nil {
                 Text("A speed LoRA is on, so every level uses its steps. Turn it off for the normal levels.")
                     .font(Theme.caption)
                     .foregroundStyle(Theme.textSecondary)
@@ -172,7 +178,7 @@ struct QualityCard: View {
                 .font(.system(size: 12).monospacedDigit())
                 .foregroundStyle(Theme.textSecondary)
                 .lineLimit(2)
-            QualityFastNote()
+            if !onServer { QualityFastNote() }
         }
         .padding(.vertical, 14)
         .padding(.horizontal, SettingsStyle.cardPadding)
@@ -193,6 +199,7 @@ struct QualityCard: View {
     /// Each card: the real steps / sampler / size it will use and an estimate from those
     /// (measured speed of this model when known).
     private var options: [QualityOption] {
+        if onServer { return serverOptions }
         let s = settingsStore.settings
         let model = models.selectedModel
         var list: [QualityOption] = []
@@ -225,9 +232,36 @@ struct QualityCard: View {
         return text
     }
 
+    /// Server presets with times measured on that server ("—" until a job ran there).
+    private var serverOptions: [QualityOption] {
+        let model: String = pc.effectiveModel ?? ""
+        _ = serverTiming.version
+        return ServerQuality.levels.map { (level: QualityLevel) -> QualityOption in
+            let p = ServerQuality.preset(level, model: model, loras: pc.lists.loras)
+            let t: Double? = serverTiming.estimate(key: pc.activeKey, steps: p.steps, hires: p.hires)
+            return QualityOption(id: level.rawValue, title: level.shortName, icon: QualityOption.icon(for: level),
+                                 time: t.map { QualityTime.text($0) } ?? "—", detail: p.detail,
+                                 speedTag: p.speedLoRA != nil, level: level)
+        }
+    }
+
     private func select(_ option: QualityOption) {
         guard let level = option.level else { return }
         Haptics.light()
+        if onServer {
+            // The server's preset (never the iPhone's LoRA switches).
+            let p = ServerQuality.preset(level, model: pc.effectiveModel ?? "", loras: pc.lists.loras)
+            withAnimation(appSpring) {
+                settingsStore.silently { (s: inout GenerationSettings) in
+                    s.qualityLevel = level
+                    s.steps = p.steps
+                    s.cfgScale = p.cfg
+                    s.hiresFix = false
+                    s.presetName = nil
+                }
+            }
+            return
+        }
         if level == .fast {
             // Use an imported speed LoRA (turn it on if needed).
             if models.activeSpeedLoRA == nil, let l = models.availableSpeedLoRAs.first {

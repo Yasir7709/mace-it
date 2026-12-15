@@ -81,6 +81,8 @@ struct ImageMetadata: Codable, Hashable {
     var remoteSampler: String? = nil
     /// Time on the PC from queued to done.
     var remoteSeconds: Double? = nil
+    /// Made with Qwen Image 2.1 (Info hides SDXL-only fields).
+    var qwen: Bool? = nil
     /// Prompt helper ("Auto-improve my prompts"): what was typed and what the helper wrote.
     var originalPrompt: String? = nil
     var helperPrompt: String? = nil

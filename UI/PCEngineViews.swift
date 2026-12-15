@@ -122,7 +122,7 @@ struct PCUpscalerRow: View {
 
     private var items: [ThemedMenuItem] {
         pc.lists.upscalers.map { (name: String) -> ThemedMenuItem in
-            ThemedMenuItem(title: PCLink.displayName(name), systemImage: "desktopcomputer",
+            ThemedMenuItem(title: PCLink.displayName(name), systemImage: pc.icon,
                            selected: pc.effectiveUpscaler == name, action: { pc.upscaler = name })
         }
     }
@@ -268,7 +268,7 @@ struct PCLoRAChipView: View {
         let active: Int = pc.enabledLoRAs.count
         let rows: Int = max(1, pc.lists.loras.count)
         ThemedPopover(width: 300, estimate: 48 + CGFloat(rows) * 52, label: {
-            PillLabel(text: active > 0 ? "PC LoRA · \(active)" : "PC LoRA",
+            PillLabel(text: (pc.isCloud ? "Cloud LoRA" : "PC LoRA") + (active > 0 ? " · \(active)" : ""),
                       systemImage: "slider.horizontal.below.square.filled.and.square", highlighted: active > 0)
                 .fixedSize()
         }) { (close: @escaping () -> Void) in
@@ -283,7 +283,7 @@ struct PCLoRAPopupContent: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ThemedMenuHeader(text: "LoRAs on your PC", trailing: "\(pc.enabledLoRAs.count) on")
+            ThemedMenuHeader(text: "LoRAs on \(pc.serverName)", trailing: "\(pc.enabledLoRAs.count) on")
             if pc.lists.loras.isEmpty {
                 LoRAPopupNote(text: "No LoRAs found on the PC (ComfyUI/models/loras). Tap Test in Settings › Engine to read them again.")
             }
@@ -376,15 +376,24 @@ extension PCLink {
         guard mode != .phone || isCloud else { return [] }
         var items: [ThemedMenuItem] = [ThemedMenuItem.divider(),
                                        ThemedMenuItem(title: "On " + serverName, subtitle: system?.gpu ?? "ComfyUI",
-                                                      systemImage: "desktopcomputer", disabled: true)]
+                                                      systemImage: icon, disabled: true)]
         if lists.checkpoints.isEmpty {
-            items.append(ThemedMenuItem(title: "No PC models yet", subtitle: "Settings › Engine › Test",
+            items.append(ThemedMenuItem(title: "No models on \(serverName) yet", subtitle: "Settings › Engine › Test",
                                         systemImage: "exclamationmark.triangle", disabled: true))
         }
         let current: String? = effectiveModel
+        if lists.qwenReady {
+            items.append(ThemedMenuItem(title: "Qwen Image 2.1 Turbo (edit + generate)", subtitle: "Qwen · " + serverName,
+                                        systemImage: icon, selected: isActive && current == PCLink.qwenModelID,
+                                        action: { [weak self] in
+                self?.model = PCLink.qwenModelID
+                if self?.mode == .phone && self?.isCloud == false { self?.mode = .pc }
+            }))
+        }
         for name in lists.checkpoints {
-            items.append(ThemedMenuItem(title: PCLink.displayName(name), subtitle: PCLink.isSDXLName(name) ? "SDXL · PC" : "SD 1.5 · PC",
-                                        systemImage: "desktopcomputer", selected: isActive && current == name,
+            items.append(ThemedMenuItem(title: PCLink.displayName(name),
+                                        subtitle: (PCLink.isSDXLName(name) ? "SDXL · " : "SD 1.5 · ") + serverName,
+                                        systemImage: icon, selected: isActive && current == name,
                                         action: { [weak self] in
                 self?.model = name
                 if self?.mode == .phone { self?.mode = .pc }
@@ -527,10 +536,10 @@ struct PCChatModelsSection: View {
     @ObservedObject private var pc: PCLink = PCLink.shared
 
     var body: some View {
-        if pc.mode != .phone {
+        if pc.mode != .phone || chat.activeCloudServer != nil {
             Section {
                 if chat.models.isEmpty {
-                    EmptyRow(icon: "desktopcomputer", text: "No PC chat models yet. Settings › Engine › Chat server › Test.")
+                    EmptyRow(icon: chat.icon, text: "No chat models on \(chat.serverName) yet. Settings › Engine / Servers › Test.")
                 }
                 ForEach(chat.models, id: \.self) { (name: String) in
                     PCChatModelRow(name: name, selected: chat.effectiveModel == name)
@@ -541,7 +550,7 @@ struct PCChatModelsSection: View {
                         }
                 }
             } header: {
-                Text("On my PC")
+                Text("On \(chat.serverName) · " + (chat.activeCloudServer == nil ? "LM Studio" : "Ollama"))
             } footer: {
                 Text("Used for chat when the engine is My PC (or Auto and the PC answers). Thinking and photos work too.")
             }
@@ -555,12 +564,12 @@ struct PCChatModelRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "desktopcomputer")
+            Image(systemName: PCChat.shared.icon)
                 .font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(selected ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.textSecondary))
             VStack(alignment: .leading, spacing: 2) {
                 Text(name).font(.system(size: 15, weight: .semibold)).foregroundStyle(Color.white).lineLimit(2)
-                Text("LM Studio · PC").font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                Text((PCChat.shared.activeCloudServer == nil ? "LM Studio · " : "Ollama · ") + PCChat.shared.serverName).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
             }
             Spacer(minLength: 6)
             LinkRadio(on: selected)
@@ -612,10 +621,10 @@ extension PCChat {
     func pcMenuItems(for role: PCChatRole) -> [ThemedMenuItem] {
         guard baseURL != nil, !models.isEmpty else { return [] }
         let picked: String? = pcModel(for: role)
-        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "On " + serverName, subtitle: activeCloudServer == nil ? "LM Studio" : "Chat server", systemImage: "desktopcomputer",
+        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "On " + serverName, subtitle: activeCloudServer == nil ? "LM Studio" : "Ollama", systemImage: icon,
                                                       disabled: true)]
         for name in models {
-            items.append(ThemedMenuItem(title: name, subtitle: "PC · thinking and photos", systemImage: "desktopcomputer",
+            items.append(ThemedMenuItem(title: name, subtitle: serverName + " · thinking and photos", systemImage: icon,
                                         selected: picked == name,
                                         action: { [weak self] in self?.choose(name, for: role) }))
         }
@@ -658,7 +667,7 @@ struct ChatModelChip: View {
 
     var body: some View {
         ThemedMenu(items: items, title: assistant ? "Assistant model" : "Character model", width: 290) {
-            PillLabel(text: label, systemImage: pcChat.pcModel(for: role) != nil ? "desktopcomputer" : "iphone",
+            PillLabel(text: label, systemImage: pcChat.pcModel(for: role) != nil ? pcChat.icon : "iphone",
                       showsChevron: true, maxCharacters: 12)
         }
         .accessibilityLabel("Chat model: \(label)")
@@ -765,5 +774,26 @@ struct QwenEditChip: View {
         }
         .buttonStyle(PressableStyle())
         .accessibilityLabel(on ? "Qwen edit on: the prompt is an instruction" : "Qwen edit off")
+    }
+}
+
+/// Under the Quality cards on a server: which speed LoRA Fast uses (only when Fast is chosen).
+struct ServerQualityNote: View {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        if settingsStore.settings.qualityLevel == .fast {
+            let p = ServerQuality.preset(.fast, model: pc.effectiveModel ?? "", loras: pc.lists.loras)
+            Text(p.speedLoRA.map { "Fast uses the speed LoRA \(PCLink.displayName($0)) on \(pc.serverName)." }
+                 ?? "\(pc.serverName) has no DMD2 or Hyper speed LoRA, so Fast uses 10 normal steps.")
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } else {
+            Text("Made on \(pc.serverName) · times from its last jobs")
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textTertiary)
+        }
     }
 }

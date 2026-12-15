@@ -25,6 +25,7 @@ struct EditingSection: View {
                 InpaintPrepRow()
                     .modifier(CardListRow())
             }
+            ServerEditingRows()
         } header: {
             Text("Editing")
         } footer: {
@@ -44,7 +45,8 @@ struct InpaintProCard: View {
     static let tint: Color = Color(red: 0.95, green: 0.6, blue: 0.85)
 
     private var badges: [BadgeItem] {
-        [BadgeItem(text: "Repaint & Extend", color: InpaintProCard.tint),
+        [BadgeItem(text: "iPhone", color: nil),
+         BadgeItem(text: "Repaint & Extend", color: InpaintProCard.tint),
          BadgeItem(text: "Experimental", color: nil),
          BadgeItem(text: "SDXL", color: nil),
          BadgeItem(text: EditingModels.sizeText, color: nil)]
@@ -266,5 +268,40 @@ struct InpaintPrepReady: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Delete the prepared copy")
         }
+    }
+}
+
+/// Models › Editing: what the active picture server has ("Inpaint patch: installed on
+/// Cloud GPU", "Qwen 2.1 edit: installed on Cloud GPU").
+struct ServerEditingRows: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    var body: some View {
+        if pc.isActive {
+            ServerEditingRow(icon: pc.icon, title: "Inpaint patch",
+                             text: (pc.lists.inpaintPatch ?? false) ? "installed on \(pc.serverName)" : "not installed on \(pc.serverName)")
+                .modifier(CardListRow())
+            ServerEditingRow(icon: pc.icon, title: "Qwen 2.1 edit",
+                             text: pc.lists.qwenReady ? "installed on \(pc.serverName)" : "not installed on \(pc.serverName)")
+                .modifier(CardListRow())
+        }
+    }
+}
+
+struct ServerEditingRow: View {
+    let icon: String
+    let title: String
+    let text: String
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon)
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+            Spacer(minLength: 6)
+            Text(text).font(.system(size: 12)).foregroundStyle(Theme.textSecondary).lineLimit(1)
+        }
+        .modifier(CardChrome(selected: false))
     }
 }

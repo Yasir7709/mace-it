@@ -1,3 +1,4 @@
+import Vision
 import SwiftUI
 import UIKit
 import CoreImage
@@ -51,9 +52,18 @@ struct PCPlan {
     var qwenLists: ComfyLists? = nil
     /// IP-Adapter face reference to upload (the character's avatar).
     var faceRefPNG: Data? = nil
+    /// Qwen Image 2.1 text-to-image (the Qwen model is picked, or a chat "new" picture).
+    var qwenGenerate: Bool = false
+    /// Images > 1: one job with batch_size = Images instead of several jobs.
+    var batchTogether: Bool = false
 
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
         let g: [String: Any]
+        if qwenGenerate, let l = qwenLists,
+           let qg = ComfyWorkflow.qwenGenerate(lists: l, prompt: spec.positive, width: spec.width, height: spec.height,
+                                               batch: spec.batch, seed: spec.seed) {
+            return qg
+        }
         if let q = qwenInstruction, let l = qwenLists, let image = spec.imageName,
            let qg = ComfyWorkflow.qwenEdit(lists: l, image: image, instruction: q, seed: spec.seed, face: spec.faceRefName) {
             return cloud ? ComfyWorkflow.toTemp(qg) : qg
@@ -89,12 +99,22 @@ struct PCTiming {
     var previewShown: Date?
     var originalDone: Date? = nil
     var connection: String
+    /// The first sampling step (from the WebSocket progress).
+    var sampling: Date? = nil
+    /// "batch 2 of 4" when several were made in one job.
+    var batchLabel: String? = nil
 
     var lines: [String] {
         var out: [String] = []
+        if let b = batchLabel { out.append("Made together: " + b) }
         if let s = started {
-            out.append(String(format: "Sent → started on PC: %.1f s", s.timeIntervalSince(sent)))
-            out.append(String(format: "Started → finished on PC: %.1f s", finished.timeIntervalSince(s)))
+            out.append(String(format: "Waiting in queue: %.1f s", s.timeIntervalSince(sent)))
+            if let p = sampling {
+                out.append(String(format: "Loading models: %.1f s", p.timeIntervalSince(s)))
+                out.append(String(format: "Sampling → finished on PC: %.1f s", finished.timeIntervalSince(p)))
+            } else {
+                out.append(String(format: "Started → finished on PC: %.1f s", finished.timeIntervalSince(s)))
+            }
         } else {
             out.append(String(format: "Sent → finished on PC: %.1f s", finished.timeIntervalSince(sent)))
         }
@@ -271,6 +291,20 @@ extension GenerationController {
                 speedNote = "Chat picture fast preset: \(sp.kind.label) · \(sp.steps) steps · CFG \(GenerationController.format(sp.cfg))"
             }
         }
+        // Simple › Quality on the server (new pictures): its own presets, never the iPhone's
+        // LoRA switches. Fast = the server's speed LoRA; the others none, family CFG / sampler.
+        var hires = false
+        if let level = s.qualityLevel, r.input == nil, r.chatExtra == nil {
+            let p = ServerQuality.preset(level, model: model, loras: pc.lists.loras)
+            steps = p.steps
+            cfg = p.cfg
+            mapped = (name: p.sampler, scheduler: p.scheduler)
+            loraList = loraList.filter { SpeedLoRAInfo.detect(($0.name as NSString).lastPathComponent) == nil }
+            if let l = p.speedLoRA { loraList.append((name: l, weight: 1.0)) }
+            hires = p.hires
+            speedNote = "\(level.displayName) on \(pc.serverName): " + p.detail
+                + (p.speedLoRA.map { " · " + PCLink.displayName($0) } ?? "")
+        }
         if speedNote == nil, let speed = pc.speedLoRA {
             speedNote = speed.matches(s) ? "\(speed.kind.label) speed LoRA · recommended settings"
                 : "\(speed.kind.label) speed LoRA · your settings (recommended: \(speed.steps) steps · CFG \(GenerationController.format(speed.cfg)) · \(speed.sampler.displayName))"
@@ -293,7 +327,10 @@ extension GenerationController {
             if let ins = x.qwenInstruction, pc.lists.qwenReady, let img = source {
                 // Qwen Image 2.1 edit: the previous chat picture (or the Edit picture), same
                 // size; the character's avatar as image_2 when there is one.
-                if let face = x.faceRef, let f = UIImage(contentsOfFile: face.path)?.cgImage { faceRef = PCImages.png(f) }
+                if let face = x.faceRef, let f = UIImage(contentsOfFile: face.path)?.cgImage {
+                    // Head and neck only (no clothing), so the reference never changes the outfit.
+                    faceRef = PCImages.png(PCImages.headCrop(f))
+                }
                 qwen = ComfyWorkflow.qwenInstruction(ins, withFace: faceRef != nil)
                 imagePNG = PCImages.png(img)
                 width = img.width
@@ -302,7 +339,23 @@ extension GenerationController {
                 faceRef = PCImages.png(img)
             }
         }
-        if qwen != nil {
+        // The Qwen 2.1 model picked in the model menu: Edit Picture (no mask) = an edit,
+        // new pictures (and chat "new" pictures with Qwen chosen) = Qwen text-to-image.
+        var qwenGen = false
+        if qwen == nil, pc.lists.qwenReady {
+            if pc.usesQwenModel, let photo = r.input?.cgImage, r.mask == nil {
+                qwen = r.text
+                imagePNG = PCImages.png(photo)
+                width = photo.width
+                height = photo.height
+            } else if r.input == nil && (pc.usesQwenModel || r.chatExtra?.qwenGenerate == true) {
+                qwenGen = true
+                faceRef = nil
+                width = max(256, width / 16 * 16)
+                height = max(256, height / 16 * 16)
+            }
+        }
+        if qwen != nil || qwenGen {
             // (size and upload set above)
         } else if let photo = r.input?.cgImage {
             canvas = photo
@@ -336,13 +389,19 @@ extension GenerationController {
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
                                 scheduler: mapped.scheduler, seed: seed, clipSkip: max(1, s.clipSkip), denoise: denoise,
                                 inpaintConditioning: r.isExtend && r.mask != nil)
-        let workflow: CustomWorkflow? = r.input == nil ? pc.activeWorkflow : nil
-        return PCPlan(spec: spec, count: max(1, min(4, s.batchSize)), baseSeed: seed,
+        let count: Int = max(1, min(4, s.batchSize))
+        let together: Bool = count > 1 && qwen == nil && r.chatExtra == nil && r.input == nil
+        var spec2 = spec
+        spec2.hires = hires && !qwenGen
+        spec2.batch = together ? count : 1
+        let workflow: CustomWorkflow? = (r.input == nil && !qwenGen) ? pc.activeWorkflow : nil
+        return PCPlan(spec: spec2, count: count, baseSeed: seed,
                       workflowText: workflow.flatMap { pc.workflowText($0.id) }, workflowName: workflow?.name,
                       canvas: canvas, canvasMask: canvasMask, imagePNG: imagePNG, maskPNG: maskPNG,
                       gpu: pc.system?.gpu ?? (pc.isCloud ? "GPU" : "PC"), speedNote: speedNote,
                       cloud: pc.isCloud, serverName: pc.serverName,
-                      qwenInstruction: qwen, qwenLists: qwen == nil ? nil : pc.lists, faceRefPNG: faceRef)
+                      qwenInstruction: qwen, qwenLists: (qwen == nil && !qwenGen) ? nil : pc.lists, faceRefPNG: faceRef,
+                      qwenGenerate: qwenGen, batchTogether: together)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -403,10 +462,16 @@ extension GenerationController {
                 }
             }
             let previews: Bool = PCLink.shared.previewsEnabled
-            for i in jobs.indices {
+            // Images > 1: one job makes them together (batch); otherwise one job each.
+            let rounds: Int = plan.batchTogether ? 1 : jobs.count
+            for i in 0..<rounds {
                 if Task.isCancelled { break }
-                jobs[i].state = .running
-                jobs[i].startedAt = Date()
+                if plan.batchTogether {
+                    for k in jobs.indices { jobs[k].state = .running; jobs[k].startedAt = Date() }
+                } else {
+                    jobs[i].state = .running
+                    jobs[i].startedAt = Date()
+                }
                 spec.seed = jobs[i].seed
                 statusText = "PC is loading the model…"
                 let graph: [String: Any] = try plan.graph(spec)
@@ -416,28 +481,14 @@ extension GenerationController {
                 }
                 pcStuck = nil
                 PCChat.shared.imageRanSinceChat = true
-                guard let file = result.files.first else { throw ComfyError(kind: .bad, message: "No picture came back.") }
-                // Quick compressed preview at once; the ORIGINAL PNG downloads at the same time
-                // and is the only thing that is saved.
-                statusText = "Loading full quality…"
-                async let originalData: Data = ComfyClient.original(client, file)
-                var previewShown: Date? = nil
-                if let quick = await PCImages.quickPreview(client, file) {
-                    if index < jobs.count { jobs[index].preview = quick }
-                    previewShown = Date()
+                recordServerSpeed(result, steps: plan.qwenGenerate || plan.qwenInstruction != nil ? 8 : spec.steps)
+                guard !result.files.isEmpty else { throw ComfyError(kind: .bad, message: "No picture came back.") }
+                let files: [ComfyFile] = plan.batchTogether ? Array(result.files.prefix(jobs.count)) : [result.files[0]]
+                for (k, file) in files.enumerated() {
+                    let slot: Int = plan.batchTogether ? k : index
+                    try await downloadAndSave(file, slot: slot, of: files.count, r: r, plan: plan, spec: spec,
+                                              result: result, client: client)
                 }
-                let timing = PCTiming(sent: result.sent, started: result.started, finished: result.finished,
-                                      previewShown: previewShown, connection: PCLink.shared.connectionLabel)
-                let original: Data
-                do {
-                    original = try await originalData
-                } catch is CancellationError {
-                    throw CancellationError()
-                } catch {
-                    offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
-                    continue
-                }
-                try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: index)
                 if plan.cloud { await client.deleteHistory(result.promptID) }
                 CloudCostReminder.shared.touch()
             }
@@ -461,6 +512,41 @@ extension GenerationController {
         pcAfterStop = nil
         finish(unloadEngine: false)
         if let a = after { await continueAfterStuck(a, r: r, client: client) }
+    }
+
+    /// One finished picture: quick preview at once, the ORIGINAL PNG at the same time (the
+    /// only thing saved). `slot` = which card / batch image.
+    func downloadAndSave(_ file: ComfyFile, slot: Int, of total: Int, r: PCRequest, plan: PCPlan, spec: ComfyJobSpec,
+                         result: ComfyRunResult, client: ComfyClient) async throws {
+        statusText = "Loading full quality…"
+        async let originalData: Data = ComfyClient.original(client, file)
+        var previewShown: Date? = nil
+        if let quick = await PCImages.quickPreview(client, file) {
+            if slot < jobs.count { jobs[slot].preview = quick }
+            previewShown = Date()
+        }
+        var timing = PCTiming(sent: result.sent, started: result.started, finished: result.finished,
+                              previewShown: previewShown, connection: PCLink.shared.connectionLabel)
+        timing.sampling = result.sampling
+        if total > 1 { timing.batchLabel = "batch \(slot + 1) of \(total)" }
+        let original: Data
+        do {
+            original = try await originalData
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
+            return
+        }
+        try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: slot)
+    }
+
+    /// Seconds per step on this server (Quality card estimates).
+    func recordServerSpeed(_ result: ComfyRunResult, steps: Int) {
+        guard let s = result.sampling, steps > 0 else { return }
+        let sps = result.finished.timeIntervalSince(s) / Double(steps)
+        ServerTiming.shared.record(key: PCLink.shared.activeKey, secondsPerStep: sps,
+                                   overhead: s.timeIntervalSince(result.sent))
     }
 
     /// The original PNG → (pasted back for edits) → Gallery with the full Info.
@@ -707,10 +793,25 @@ extension GenerationController {
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if let note = plan.speedNote { lines.append(note) }
-        if let q = plan.qwenInstruction {
-            let refs: String = "previous picture" + (plan.faceRefPNG != nil ? " + avatar (face)" : " · avatar: no")
-            lines.append("Engine: Qwen Image 2.1 Turbo · instruction sent: " + q)
-            lines.append("References: " + refs + " · seed \(spec.seed)")
+        // Qwen pictures: Qwen settings only (no SDXL model, CLIP skip, SDXL prompt / negative).
+        if plan.qwenInstruction != nil || plan.qwenGenerate {
+            let sent: String = plan.qwenInstruction ?? spec.positive
+            m.modelName = "Qwen Image 2.1 Turbo"
+            m.steps = 8
+            m.cfgScale = 1
+            m.remoteSampler = "euler · manual sigmas"
+            m.loras = []
+            m.negativePrompt = ""
+            m.finalPrompt = sent
+            m.finalNegativePrompt = nil
+            m.qwen = true
+            lines = lines.filter { !$0.hasPrefix("PC model:") && !$0.contains(" preset") && !$0.contains(" on \(plan.serverName):") }
+            lines.append("Engine: Qwen Image 2.1 Turbo · 8 steps · euler · manual sigmas · CFG 1")
+            lines.append((plan.qwenInstruction != nil ? "Instruction sent: " : "Prompt sent: ") + sent)
+            if plan.qwenInstruction != nil {
+                lines.append("References: previous picture" + (plan.faceRefPNG != nil ? " + avatar (head and neck, face only)" : " · avatar: no"))
+            }
+            lines.append("Seed: \(spec.seed)")
         }
         if r.isExtend && r.mask != nil {
             lines.append("Extend context sent: whole canvas \(spec.width)×\(spec.height) (InpaintModelConditioning)")
@@ -799,6 +900,30 @@ extension GenerationController {
 extension PCLink {
     /// "SDXL/waiIllustrious_v140.safetensors" → "waiIllustrious_v140"
     static func displayName(_ file: String) -> String {
-        ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+        if file == PCLink.qwenModelID { return "Qwen Image 2.1 Turbo" }
+        return ((file as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+}
+
+extension PCImages {
+    /// The avatar cut to head and neck (no clothing visible): around the detected face,
+    /// or the top-centre of the picture when no face is found.
+    static func headCrop(_ image: CGImage) -> CGImage {
+        let w = CGFloat(image.width), h = CGFloat(image.height)
+        var rect = CGRect(x: w * 0.2, y: 0, width: w * 0.6, height: h * 0.45)
+        let request = VNDetectFaceRectanglesRequest()
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        if (try? handler.perform([request])) != nil,
+           let face = (request.results ?? []).max(by: { $0.boundingBox.width < $1.boundingBox.width }) {
+            // Vision: normalised, origin bottom-left → pixels, origin top-left.
+            let b = face.boundingBox
+            let fx = b.minX * w, fw = b.width * w
+            let fy = (1 - b.maxY) * h, fh = b.height * h
+            let top = max(0, fy - fh * 0.45)
+            let bottom = min(h, fy + fh * 1.3)          // chin + neck, stopping above the shoulders
+            let left = max(0, fx - fw * 0.35), right = min(w, fx + fw * 1.35)
+            rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
+        }
+        return image.cropping(to: rect.integral) ?? image
     }
 }

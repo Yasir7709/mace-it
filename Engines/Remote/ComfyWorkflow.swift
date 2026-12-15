@@ -24,6 +24,10 @@ struct ComfyJobSpec {
     var inpaintConditioning: Bool = false
     /// IP-Adapter face reference (LoadImage name) for character pictures.
     var faceRefName: String? = nil
+    /// Images made together in one job (EmptyLatentImage batch_size).
+    var batch: Int = 1
+    /// Ultra on a server: 1.5× latent upscale + a second pass at denoise 0.35.
+    var hires: Bool = false
 }
 
 /// Builds ComfyUI API-format graphs ({"id": {"class_type", "inputs"}}) in code.
@@ -81,14 +85,25 @@ enum ComfyWorkflow {
                   "inputs": ["seed": Int(j.seed), "steps": j.steps, "cfg": j.cfg, "sampler_name": j.sampler,
                              "scheduler": j.scheduler, "denoise": j.denoise, "model": model,
                              "positive": positive, "negative": negative, "latent_image": latent] as [String: Any]]
-        g["7"] = ["class_type": "VAEDecode", "inputs": ["samples": link("6", 0), "vae": vae] as [String: Any]]
+        var samples: [Any] = link("6", 0)
+        if j.hires {
+            g["40"] = ["class_type": "LatentUpscaleBy", "inputs": ["upscale_method": "nearest-exact", "scale_by": 1.5,
+                                                                   "samples": link("6", 0)] as [String: Any]]
+            g["41"] = ["class_type": "KSampler",
+                       "inputs": ["seed": Int(j.seed), "steps": max(10, j.steps / 2), "cfg": j.cfg, "sampler_name": j.sampler,
+                                  "scheduler": j.scheduler, "denoise": 0.35, "model": model,
+                                  "positive": positive, "negative": negative, "latent_image": link("40", 0)] as [String: Any]]
+            samples = link("41", 0)
+        }
+        g["7"] = ["class_type": "VAEDecode", "inputs": ["samples": samples, "vae": vae] as [String: Any]]
         g["8"] = ["class_type": "SaveImage", "inputs": ["filename_prefix": "MaceItAI", "images": link("7", 0)] as [String: Any]]
     }
 
     /// New picture: … → EmptyLatentImage → KSampler → VAEDecode → SaveImage.
     static func txt2img(_ j: ComfyJobSpec) -> [String: Any] {
         var b = base(j)
-        b.graph["5"] = ["class_type": "EmptyLatentImage", "inputs": ["width": j.width, "height": j.height, "batch_size": 1] as [String: Any]]
+        b.graph["5"] = ["class_type": "EmptyLatentImage", "inputs": ["width": j.width, "height": j.height,
+                                                                     "batch_size": max(1, j.batch)] as [String: Any]]
         sampleAndSave(&b.graph, j, model: b.model, positive: b.positive, negative: b.negative, latent: link("5", 0), vae: b.vae)
         return b.graph
     }
@@ -161,9 +176,44 @@ enum ComfyWorkflow {
         return g
     }
 
+    /// Qwen Image 2.1 Turbo text-to-image: the tested edit graph with no image inputs on
+    /// TextEncodeQwenImage21 and an EmptyLatentImage (Shape size, Images batch). 8 steps
+    /// (manual sigmas), euler, CFG 1; no LoRAs, no CLIP skip.
+    static func qwenGenerate(lists l: ComfyLists, prompt: String, width: Int, height: Int, batch: Int, seed: UInt32) -> [String: Any]? {
+        guard l.qwenReady, let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae else { return nil }
+        var g: [String: Any] = [:]
+        g["2"] = ["class_type": "UNETLoader", "inputs": ["unet_name": unet, "weight_dtype": "default"]]
+        g["3"] = ["class_type": "CLIPLoader", "inputs": ["clip_name": clipName, "type": "qwen_image", "device": "default"]]
+        g["4"] = ["class_type": "VAELoader", "inputs": ["vae_name": vaeName]]
+        g["5"] = ["class_type": "QwenImage21Cache", "inputs": ["device": "auto", "dtype": "default", "model": link("2", 0)] as [String: Any]]
+        g["6"] = ["class_type": "TextEncodeQwenImage21",
+                  "inputs": ["prompt": prompt, "negative_prompt": "", "resolution": 0, "clip": link("3", 0), "vae": link("4", 0)] as [String: Any]]
+        g["15"] = ["class_type": "EmptyLatentImage", "inputs": ["width": width, "height": height, "batch_size": max(1, batch)] as [String: Any]]
+        g["7"] = ["class_type": "RandomNoise", "inputs": ["noise_seed": Int(seed)]]
+        g["8"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": "euler"]]
+        g["9"] = ["class_type": "ManualSigmas", "inputs": ["sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"]]
+        g["10"] = ["class_type": "CFGGuider", "inputs": ["cfg": 1, "model": link("5", 0), "positive": link("6", 0),
+                                                       "negative": link("6", 1)] as [String: Any]]
+        g["11"] = ["class_type": "SamplerCustomAdvanced", "inputs": ["noise": link("7", 0), "guider": link("10", 0),
+                                                                     "sampler": link("8", 0), "sigmas": link("9", 0),
+                                                                     "latent_image": link("15", 0)] as [String: Any]]
+        g["12"] = ["class_type": "VAEDecode", "inputs": ["samples": link("11", 0), "vae": link("4", 0)] as [String: Any]]
+        g["13"] = ["class_type": "PreviewImage", "inputs": ["images": link("12", 0)] as [String: Any]]
+        return g
+    }
+
     /// The instruction sent: with a face reference it names both images.
     static func qwenInstruction(_ text: String, withFace: Bool) -> String {
-        withFace ? "Edit <image1>. Keep the person's face and identity exactly as in <image2>. " + text : text
+        guard withFace else { return text }
+        let clothes: [String] = ["cloth", "outfit", "dress", "shirt", "top", "skirt", "jeans", "bikini", "wearing", "naked",
+                                 "nude", "undress", "lingerie", "jacket", "pants", "shorts"]
+        let lower = text.lowercased()
+        var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !clothes.contains(where: { lower.contains($0) }) {
+            if !body.isEmpty && !body.hasSuffix(".") && !body.hasSuffix(",") { body += "," }
+            body += " same clothes as in <image1>"
+        }
+        return "Edit <image1>. Use <image2> only for the person's face. Keep the clothing, body, room and lighting from <image1>. " + body
     }
 
     /// Cloud GPU: nothing saved on the rented machine (SaveImage → PreviewImage, temp folder).

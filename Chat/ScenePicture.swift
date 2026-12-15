@@ -46,6 +46,8 @@ struct SceneState: Codable, Equatable {
     var lastTags: String = ""
     /// Gallery id of the last chat picture (the Qwen edit source).
     var lastPictureID: String? = nil
+    /// The last picture's view / framing ("from behind, lower body") — for the chat model only.
+    var lastView: String? = nil
 
     /// "outfit: red dress · location: bedroom · time: night"
     var summary: String {
@@ -87,6 +89,18 @@ final class ChatPictureSettings: ObservableObject {
         version += 1
     }
 
+    /// "Picture model for new pictures": SDXL (default) or Qwen 2.1.
+    func qwenForNew(_ conv: UUID?) -> Bool {
+        guard let c = conv else { return false }
+        return UserDefaults.standard.bool(forKey: "chatpic.qwenNew." + c.uuidString)
+    }
+
+    func setQwenForNew(_ on: Bool, _ conv: UUID?) {
+        guard let c = conv else { return }
+        UserDefaults.standard.set(on, forKey: "chatpic.qwenNew." + c.uuidString)
+        version += 1
+    }
+
     func state(_ conv: UUID?) -> SceneState {
         guard let c = conv, let d = UserDefaults.standard.data(forKey: "chatpic.state." + c.uuidString),
               let s = try? JSONDecoder().decode(SceneState.self, from: d) else { return SceneState() }
@@ -119,9 +133,11 @@ enum ScenePic {
     }
 
     /// Added to the character's system prompt (nil = pictures off).
-    static func instruction(mode: ChatPictureMode, forced: Bool, hasPrevious: Bool) -> String? {
+    static func instruction(mode: ChatPictureMode, forced: Bool, hasPrevious: Bool, lastView: String? = nil) -> String? {
         guard mode != .off else { return nil }
         var lines: [String] = []
+        if let v = lastView, !v.isEmpty { lines.append("Last picture: " + v + ".") }
+        lines.append("For 'turn around' and similar requests, describe the change relative to the last picture (if it showed her back, turn her to face the camera).")
         let when: String
         if mode == .every || forced {
             when = "This time you MUST start your reply with exactly one hidden picture line."
@@ -163,8 +179,42 @@ enum ScenePic {
         if let time = zip(list, lower).first(where: { (pair: (String, String)) -> Bool in timeWords.contains { pair.1.contains($0) } }) {
             out.timeOfDay = time.0
         }
-        out.lastTags = tags
+        let view: [String] = viewTags(tags)
+        out.lastView = (view + [out.location]).filter { !$0.isEmpty }.joined(separator: ", ")
         return out
+    }
+
+    private static let viewWords: [String] = ["from behind", "back view", "from back", "from side", "side view", "profile",
+                                              "front view", "from front", "from above", "from below", "looking back",
+                                              "looking at viewer", "close-up", "closeup", "lower body", "upper body",
+                                              "full body", "cowboy shot", "portrait", "ass focus", "breast focus",
+                                              "face focus", "pov", "over the shoulder"]
+
+    /// The view / focus / framing tags of a <pic> line (only these decide the pose).
+    static func viewTags(_ tags: String) -> [String] {
+        tags.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { (t: String) -> Bool in
+                let l = t.lowercased()
+                return viewWords.contains { l.contains($0) }
+            }
+    }
+
+    /// A "new" picture without a view tag: front view, looking at viewer, face visible, cowboy shot.
+    static func withDefaultView(_ tags: String) -> String {
+        let l = tags.lowercased()
+        let hasView: Bool = ["from behind", "back view", "from back", "from side", "side view", "profile", "front view",
+                             "from front", "from above", "from below", "pov", "looking back"].contains { l.contains($0) }
+        let hasFraming: Bool = ["close-up", "closeup", "lower body", "upper body", "full body", "cowboy shot", "portrait"]
+            .contains { l.contains($0) }
+        var extra: [String] = []
+        if !hasView { extra.append(contentsOf: ["front view", "looking at viewer", "face visible"]) }
+        if !hasFraming { extra.append("cowboy shot") }
+        return extra.isEmpty ? tags : tags + ", " + extra.joined(separator: ", ")
+    }
+
+    /// Outfit, place and time from the scene state (never its view / framing tags).
+    static func stateTags(_ s: SceneState) -> String {
+        [s.outfit, s.location, s.timeOfDay].filter { !$0.isEmpty }.joined(separator: ", ")
     }
 
     /// 832×1216 portrait, or 1216×832 for wide framings.
@@ -192,6 +242,8 @@ struct ChatPictureExtra {
     var previousImage: URL? = nil
     /// Edit Picture with "Qwen edit": the picture itself.
     var sourceImage: UIImage? = nil
+    /// A chat "new" picture with Qwen 2.1 text-to-image.
+    var qwenGenerate: Bool = false
     /// Fast preset: a speed LoRA with its steps / CFG.
     var fast: Bool = true
     var size: (Int, Int)? = nil

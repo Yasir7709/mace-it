@@ -573,7 +573,7 @@ struct MetadataSheet: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 CopyIconButton(text: m.prompt, label: "Copy prompt")
             }
-            if !m.negativePrompt.isEmpty {
+            if !m.negativePrompt.isEmpty && m.qwen != true {
                 LabeledContent("Negative", value: m.negativePrompt)
             }
         }
@@ -644,7 +644,9 @@ struct MetadataSheet: View {
         if let strength = m.strength {
             LabeledContent("Strength", value: "\(Int((strength * 100).rounded()))%")
         }
-        LabeledContent("CLIP skip", value: "\(m.clipSkip)")
+        if m.qwen != true {
+            LabeledContent("CLIP skip", value: "\(m.clipSkip)")
+        }
         LabeledContent("Tiled VAE", value: m.tiledVAENote ?? (m.tiledVAE ? "On" : "Off"))
         if m.paintedArea == true {
             LabeledContent("Edit", value: "Painted area only")

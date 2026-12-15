@@ -173,6 +173,7 @@ final class PCLink: ObservableObject {
 
     /// The PC model to use: the remembered one if the PC still has it, else the first.
     var effectiveModel: String? {
+        if let m = model, m == PCLink.qwenModelID { return lists.qwenReady ? m : lists.checkpoints.first }
         if let m = model, lists.checkpoints.isEmpty || lists.checkpoints.contains(m) { return m }
         return lists.checkpoints.first
     }

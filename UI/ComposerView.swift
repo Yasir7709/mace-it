@@ -533,7 +533,7 @@ struct QuickChips: View {
     private var modelMenu: some View {
         ThemedMenu(items: modelItems, title: "Model", width: 280, arrowEdge: .bottom) {
             PillLabel(text: pc.isActive ? (pc.effectiveModel.map { PCLink.displayName($0) } ?? "PC") : models.activeModelName,
-                      systemImage: pc.isActive ? "desktopcomputer" : "cube", showsChevron: true, maxCharacters: 14)
+                      systemImage: pc.isActive ? pc.icon : "cube", showsChevron: true, maxCharacters: 14)
         }
         .accessibilityLabel("Model")
     }
