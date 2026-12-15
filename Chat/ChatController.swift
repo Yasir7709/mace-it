@@ -1777,7 +1777,7 @@ extension ChatController {
         if pic.mode == .new { state = ScenePic.updated(state, tags: pic.text) }
         store.setState(state, conv)
         var notes: [String] = [pic.raw]
-        var engineLine = "Mode: \(pic.mode.rawValue) · engine: " + (useQwen ? "Qwen edit" : "SDXL")
+        var engineLine = "Mode: \(pic.mode.rawValue) · engine: " + (useQwen ? "Qwen Image 2.1 Turbo" : "SDXL")
         if engineChoice == .qwen && !useQwen { engineLine += " (Qwen edit isn't available here)" }
         notes.append(engineLine)
         notes.append("Scene: " + state.summary)
@@ -1790,7 +1790,8 @@ extension ChatController {
             extra.qwenInstruction = pic.text
             extra.previousImage = previous
         }
-        if PCLink.shared.isActive, PCLink.shared.lists.ipAdapter == true, let avatar = character.avatarURL {
+        // The avatar: image_2 for Qwen 2.1, or an IP-Adapter face reference for SDXL.
+        if PCLink.shared.isActive, useQwen || PCLink.shared.lists.ipAdapter == true, let avatar = character.avatarURL {
             extra.faceRef = avatar
         }
         generator?.chatExtras[replyID.uuidString] = extra

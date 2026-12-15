@@ -55,7 +55,7 @@ struct PCPlan {
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
         let g: [String: Any]
         if let q = qwenInstruction, let l = qwenLists, let image = spec.imageName,
-           let qg = ComfyWorkflow.qwenEdit(lists: l, image: image, instruction: q, seed: spec.seed) {
+           let qg = ComfyWorkflow.qwenEdit(lists: l, image: image, instruction: q, seed: spec.seed, face: spec.faceRefName) {
             return cloud ? ComfyWorkflow.toTemp(qg) : qg
         }
         if let text = workflowText, spec.imageName == nil {
@@ -220,9 +220,25 @@ extension GenerationController {
                                 settings: settings, model: model, loras: loras, gallery: gallery,
                                 hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag, characterName: characterName,
                                 promptNotes: promptNotes, stageNotes: stageNotes, originalPrompt: originalPrompt,
-                                extendDescription: extendDescription, chatExtra: tag.flatMap { chatExtras[$0] })
+                                extendDescription: extendDescription,
+                                chatExtra: tag.flatMap { chatExtras[$0] } ?? editScreenQwen(mode: mode, input: inputImage, mask: mask, text: text))
         startOnPC(request)
         return true
+    }
+
+    /// Edit Picture with "Qwen edit" on (no mask) and Qwen 2.1 on the active server: the
+    /// prompt is the instruction for the picture.
+    func editScreenQwen(mode: GenerationMode, input: UIImage?, mask: UIImage?, text: String) -> ChatPictureExtra? {
+        if qwenSkipOnce {
+            qwenSkipOnce = false
+            return nil
+        }
+        guard mode == .edit, mask == nil, let photo = input, QwenEditOption.enabled, PCLink.shared.lists.qwenReady else { return nil }
+        var x = ChatPictureExtra()
+        x.qwenInstruction = text
+        x.sourceImage = photo
+        x.fast = false
+        return x
     }
 
     /// Works out the PC job (model, LoRAs, speed-LoRA settings, size, uploads).
@@ -273,10 +289,12 @@ extension GenerationController {
         var qwen: String? = nil
         var faceRef: Data? = nil
         if let x = r.chatExtra {
-            if let ins = x.qwenInstruction, pc.lists.qwenReady, let prev = x.previousImage,
-               let img = UIImage(contentsOfFile: prev.path)?.cgImage {
-                // Qwen edit: the previous chat picture, same size.
-                qwen = ins
+            let source: CGImage? = x.sourceImage?.cgImage ?? x.previousImage.flatMap { UIImage(contentsOfFile: $0.path)?.cgImage }
+            if let ins = x.qwenInstruction, pc.lists.qwenReady, let img = source {
+                // Qwen Image 2.1 edit: the previous chat picture (or the Edit picture), same
+                // size; the character's avatar as image_2 when there is one.
+                if let face = x.faceRef, let f = UIImage(contentsOfFile: face.path)?.cgImage { faceRef = PCImages.png(f) }
+                qwen = ComfyWorkflow.qwenInstruction(ins, withFace: faceRef != nil)
                 imagePNG = PCImages.png(img)
                 width = img.width
                 height = img.height
@@ -603,12 +621,17 @@ extension GenerationController {
                                       onCancel: { [weak self] in self?.retry(r, route: .phone) })
         case .comfy, .bad:
             // A Qwen edit failed: once more with SDXL (the scene tags), and log it.
-            if var x = r.chatExtra, x.qwenInstruction != nil, let tag = r.tag {
-                PCLink.shared.logPC("Qwen edit failed, retried with SDXL: " + e.message)
+            if var x = r.chatExtra, x.qwenInstruction != nil {
+                PCLink.shared.logPC("Qwen 2.1 edit failed, retried once with SDXL: " + e.message)
                 x.qwenInstruction = nil
-                chatExtras[tag] = x
                 var again = r
-                again.chatExtra = x
+                if let tag = r.tag {
+                    chatExtras[tag] = x
+                    again.chatExtra = x
+                } else {
+                    qwenSkipOnce = true
+                    again.chatExtra = nil
+                }
                 retry(again, route: .pc)
                 return
             }
@@ -684,7 +707,11 @@ extension GenerationController {
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if let note = plan.speedNote { lines.append(note) }
-        if let q = plan.qwenInstruction { lines.append("Engine: Qwen Image Edit (of the previous picture) · instruction: " + q) }
+        if let q = plan.qwenInstruction {
+            let refs: String = "previous picture" + (plan.faceRefPNG != nil ? " + avatar (face)" : " · avatar: no")
+            lines.append("Engine: Qwen Image 2.1 Turbo · instruction sent: " + q)
+            lines.append("References: " + refs + " · seed \(spec.seed)")
+        }
         if r.isExtend && r.mask != nil {
             lines.append("Extend context sent: whole canvas \(spec.width)×\(spec.height) (InpaintModelConditioning)")
             lines.append("Mask: new area + \(ExtendBlend.overlapPx) px overlap · feather \(ExtendBlend.featherPx) px")

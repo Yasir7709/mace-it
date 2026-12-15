@@ -108,7 +108,7 @@ struct PCListsSummary: View {
     var body: some View {
         let l = pc.lists
         if !l.checkpoints.isEmpty || !l.loras.isEmpty {
-            Text("On the PC: \(l.checkpoints.count) models · \(l.loras.count) LoRAs · \(l.upscalers.count) upscalers. Pick the PC model in the model menu.\nQwen edit: \(l.qwenReady ? "available" : "not installed") · IP-Adapter: \((l.ipAdapter ?? false) ? "available" : "not installed")")
+            Text("On the PC: \(l.checkpoints.count) models · \(l.loras.count) LoRAs · \(l.upscalers.count) upscalers. Pick the PC model in the model menu.\nQwen 2.1 edit: \(l.qwenReady ? "available" : "not installed") · IP-Adapter: \((l.ipAdapter ?? false) ? "available" : "not installed")")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -731,5 +731,39 @@ struct PCPreviewRow: View {
                 .foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// Edit Picture: "Qwen edit" (Qwen Image 2.1 on the active server). On = the prompt is an
+/// instruction for the whole picture, no mask needed.
+struct QwenEditChip: View {
+    @State private var on: Bool = QwenEditOption.enabled
+
+    var body: some View {
+        Button {
+            Haptics.light()
+            on.toggle()
+            QwenEditOption.enabled = on
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: on ? "wand.and.stars" : "wand.and.rays")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Qwen edit").font(.system(size: 13, weight: .semibold)).lineLimit(1)
+            }
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 12)
+            .frame(height: 36)
+            .background {
+                if on {
+                    Capsule().fill(Theme.accentGradient).opacity(0.85)
+                } else {
+                    Capsule().fill(.ultraThinMaterial)
+                }
+            }
+            .overlay(Capsule().stroke(Theme.stroke, lineWidth: 1))
+            .fixedSize()
+        }
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel(on ? "Qwen edit on: the prompt is an instruction" : "Qwen edit off")
     }
 }

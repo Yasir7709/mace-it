@@ -1204,3 +1204,24 @@ character's seed, so chat pictures start from the same look.
 - A `reasoning` / `reasoning_content` field is never shown as the reply, only in the
   "Thought for Xs" bubble.
 - Info on chat replies shows the reasoning_effort that was sent.
+
+## Update: Qwen Image 2.1 Turbo edit engine (replaces the old Qwen edit)
+
+- **Detection:** Qwen 2.1 counts as available only if the server has
+  `TextEncodeQwenImage21` + `QwenImage21Cache` and these files: UNET `qwen_image_2.1_turbo*`,
+  CLIP `qwen3vl_8b*` (int8 preferred) and VAE `qwen_image_2.1_vae*`. The old
+  `TextEncodeQwenImageEdit*` nodes are never used. Test shows "Qwen 2.1 edit: available /
+  not installed".
+- **Workflow (the tested one):** LoadImage (previous picture, uploaded as temp) → UNETLoader
+  → QwenImage21Cache; CLIPLoader (qwen_image), VAELoader; TextEncodeQwenImage21 (resolution
+  0 = same size) → RandomNoise, KSamplerSelect euler, ManualSigmas (8 values), CFGGuider
+  cfg 1 → SamplerCustomAdvanced → VAEDecode → PreviewImage. There are no prompt-enhancer
+  nodes.
+- **Face:** with a character avatar, it is uploaded as `images.image_2` and the instruction
+  starts with "Edit <image1>. Keep the person's face and identity exactly as in <image2>."
+- **Where it's used:**
+  - Character chat `<pic mode="edit">` (with a previous picture).
+  - A new **Qwen edit** chip in Edit Picture: the prompt becomes the instruction, no mask.
+  - A failed Qwen job retries once with SDXL and is logged.
+- **Info:** engine "Qwen Image 2.1 Turbo", the instruction sent, the references (previous
+  picture, avatar yes/no), the seed and the time.

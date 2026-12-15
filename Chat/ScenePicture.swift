@@ -175,11 +175,23 @@ enum ScenePic {
     }
 }
 
+/// Edit Picture › "Qwen edit" (no mask: the prompt is the instruction), when the active
+/// server has Qwen Image 2.1.
+enum QwenEditOption {
+    static let key = "edit.qwen"
+    static var enabled: Bool {
+        get { UserDefaults.standard.bool(forKey: key) }
+        set { UserDefaults.standard.set(newValue, forKey: key) }
+    }
+}
+
 /// What a chat picture job needs beyond the prompt (looked up by its tag in the generator).
 struct ChatPictureExtra {
     /// Qwen edit: the instruction and the previous picture (nil = SDXL).
     var qwenInstruction: String? = nil
     var previousImage: URL? = nil
+    /// Edit Picture with "Qwen edit": the picture itself.
+    var sourceImage: UIImage? = nil
     /// Fast preset: a speed LoRA with its steps / CFG.
     var fast: Bool = true
     var size: (Int, Int)? = nil

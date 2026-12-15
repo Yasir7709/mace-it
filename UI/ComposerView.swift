@@ -391,6 +391,9 @@ struct QuickChips: View {
                     if app.mode == .edit && models.selectedModel?.isSDXL == true {
                         EditEngineChip()
                     }
+                    if app.mode == .edit && pc.isActive && pc.lists.qwenReady {
+                        QwenEditChip()
+                    }
                 }
                 .padding(.horizontal, 2)
                 .padding(.vertical, 6) // room for the soft shadow

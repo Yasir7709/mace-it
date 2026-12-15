@@ -117,6 +117,8 @@ final class GenerationController: ObservableObject {
     var describeForExtend: ((UIImage) async -> String?)?
     /// Chat character pictures: what each job (by tag) needs beyond the prompt.
     var chatExtras: [String: ChatPictureExtra] = [:]
+    /// A Qwen edit from the Edit screen failed: the retry uses SDXL once.
+    var qwenSkipOnce = false
     /// Opens Settings (Servers) — set by RootView ("Edit address").
     var onOpenServers: (() -> Void)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).

@@ -49,7 +49,8 @@ struct ComfyLists: Codable, Equatable {
     /// IP-Adapter nodes (face reference) are installed.
     var ipAdapter: Bool? = nil
 
-    var qwenReady: Bool { qwenUnet != nil && qwenClip != nil && qwenVae != nil && qwenNode != nil }
+    /// Qwen Image 2.1 Turbo edit is installed (the old Qwen-Image-Edit nodes don't count).
+    var qwenReady: Bool { qwenUnet != nil && qwenClip != nil && qwenVae != nil && qwenNode == "TextEncodeQwenImage21" }
 }
 
 /// Live events of one ComfyUI job.
@@ -275,26 +276,32 @@ struct ComfyClient: Sendable {
 
     /// Qwen Image Edit (TextEncodeQwenImageEdit* + a "qwen_image" diffusion model, its text
     /// encoder and VAE, the Lightning LoRA) and IP-Adapter nodes.
+    /// The file whose name (without folders) starts with `prefix`, preferring an int8 one.
+    static func pick(_ files: [String], prefix: String) -> String? {
+        let matches: [String] = files.filter { (($0 as NSString).lastPathComponent).lowercased().hasPrefix(prefix) }
+        return matches.first { $0.lowercased().contains("int8") } ?? matches.first
+    }
+
     private func detectExtras(_ out: inout ComfyLists, all: Any?) async {
         func exists(_ node: String) async -> Bool {
             if let a = all as? [String: Any] { return a[node] != nil }
             guard let one = try? await json("/object_info/\(node)", timeout: 10) as? [String: Any] else { return false }
             return one[node] != nil
         }
-        for node in ["TextEncodeQwenImageEdit", "TextEncodeQwenImageEditPlus"] where out.qwenNode == nil {
-            if await exists(node) { out.qwenNode = node }
-        }
-        if out.qwenNode != nil {
+        // Qwen Image 2.1 Turbo edit: its own nodes and files (never the old Qwen-Image-Edit nodes).
+        out.qwenNode = nil
+        out.qwenLightning = nil
+        if await exists("TextEncodeQwenImage21"), await exists("QwenImage21Cache") {
             let unets: [String] = (try? await json("/object_info/UNETLoader", timeout: 10)).map { ComfyClient.options($0, node: "UNETLoader", input: "unet_name") } ?? []
             let clips: [String] = (try? await json("/object_info/CLIPLoader", timeout: 10)).map { ComfyClient.options($0, node: "CLIPLoader", input: "clip_name") } ?? []
-            out.qwenUnet = unets.first { $0.lowercased().contains("qwen_image") && $0.lowercased().contains("edit") }
-                ?? unets.first { $0.lowercased().contains("qwen_image") }
-            out.qwenClip = clips.first { $0.lowercased().contains("qwen") }
-            out.qwenVae = out.vaes.first { $0.lowercased().contains("qwen") }
-            out.qwenLightning = out.loras.first { (n: String) -> Bool in
-                let l = n.lowercased()
-                return l.contains("qwen") && l.contains("lightning") && l.contains("4step")
-            } ?? out.loras.first { $0.lowercased().contains("qwen") && $0.lowercased().contains("lightning") }
+            out.qwenUnet = ComfyClient.pick(unets, prefix: "qwen_image_2.1_turbo")
+            out.qwenClip = ComfyClient.pick(clips, prefix: "qwen3vl_8b")
+            out.qwenVae = ComfyClient.pick(out.vaes, prefix: "qwen_image_2.1_vae")
+            if out.qwenUnet != nil && out.qwenClip != nil && out.qwenVae != nil { out.qwenNode = "TextEncodeQwenImage21" }
+        } else {
+            out.qwenUnet = nil
+            out.qwenClip = nil
+            out.qwenVae = nil
         }
         let ip: Bool = await exists("IPAdapterUnifiedLoader")
         let face: Bool = ip ? true : await exists("IPAdapterFaceID")

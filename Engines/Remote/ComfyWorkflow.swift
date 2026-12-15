@@ -129,37 +129,41 @@ enum ComfyWorkflow {
         ]
     }
 
-    /// Qwen Image Edit (like ComfyUI's template): UNETLoader + CLIPLoader (qwen_image) +
-    /// VAELoader, the previous picture encoded with the instruction, Lightning 4 steps · CFG 1
-    /// when that LoRA is there (else 20 steps · CFG 2.5). Same size as the previous picture.
-    static func qwenEdit(lists l: ComfyLists, image: String, instruction: String, seed: UInt32) -> [String: Any]? {
-        guard let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae, let node = l.qwenNode else { return nil }
+    /// Qwen Image 2.1 Turbo edit (the tested workflow): the previous picture (+ the avatar as
+    /// image_2), TextEncodeQwenImage21 at resolution 0 (= the input size), 8 manual sigmas,
+    /// CFG 1, PreviewImage (temp). No prompt-enhancer nodes: the chat model writes it.
+    static func qwenEdit(lists l: ComfyLists, image: String, instruction: String, seed: UInt32,
+                         face: String? = nil) -> [String: Any]? {
+        guard l.qwenReady, let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae else { return nil }
         var g: [String: Any] = [:]
-        g["1"] = ["class_type": "UNETLoader", "inputs": ["unet_name": unet, "weight_dtype": "default"]]
-        g["2"] = ["class_type": "CLIPLoader", "inputs": ["clip_name": clipName, "type": "qwen_image", "device": "default"]]
-        g["3"] = ["class_type": "VAELoader", "inputs": ["vae_name": vaeName]]
-        var model: [Any] = link("1", 0)
-        if let lightning = l.qwenLightning {
-            g["4"] = ["class_type": "LoraLoaderModelOnly", "inputs": ["lora_name": lightning, "strength_model": 1.0, "model": model] as [String: Any]]
-            model = link("4", 0)
+        g["1"] = ["class_type": "LoadImage", "inputs": ["image": image]]
+        g["2"] = ["class_type": "UNETLoader", "inputs": ["unet_name": unet, "weight_dtype": "default"]]
+        g["3"] = ["class_type": "CLIPLoader", "inputs": ["clip_name": clipName, "type": "qwen_image", "device": "default"]]
+        g["4"] = ["class_type": "VAELoader", "inputs": ["vae_name": vaeName]]
+        g["5"] = ["class_type": "QwenImage21Cache", "inputs": ["device": "auto", "dtype": "default", "model": link("2", 0)] as [String: Any]]
+        var encode: [String: Any] = ["prompt": instruction, "negative_prompt": "", "resolution": 0,
+                                     "clip": link("3", 0), "vae": link("4", 0), "images.image_1": link("1", 0)]
+        if let f = face {
+            g["14"] = ["class_type": "LoadImage", "inputs": ["image": f]]
+            encode["images.image_2"] = link("14", 0)
         }
-        g["5"] = ["class_type": "ModelSamplingAuraFlow", "inputs": ["shift": 3.0, "model": model] as [String: Any]]
-        g["6"] = ["class_type": "CFGNorm", "inputs": ["strength": 1.0, "model": link("5", 0)] as [String: Any]]
-        g["10"] = ["class_type": "LoadImage", "inputs": ["image": image]]
-        let imageKey: String = node == "TextEncodeQwenImageEditPlus" ? "image1" : "image"
-        g["12"] = ["class_type": node, "inputs": ["clip": link("2", 0), "prompt": instruction, "vae": link("3", 0),
-                                                  imageKey: link("10", 0)] as [String: Any]]
-        g["13"] = ["class_type": node, "inputs": ["clip": link("2", 0), "prompt": "", "vae": link("3", 0),
-                                                  imageKey: link("10", 0)] as [String: Any]]
-        g["14"] = ["class_type": "VAEEncode", "inputs": ["pixels": link("10", 0), "vae": link("3", 0)] as [String: Any]]
-        let fast: Bool = l.qwenLightning != nil
-        g["15"] = ["class_type": "KSampler",
-                   "inputs": ["seed": Int(seed), "steps": fast ? 4 : 20, "cfg": fast ? 1.0 : 2.5, "sampler_name": "euler",
-                              "scheduler": "simple", "denoise": 1.0, "model": link("6", 0), "positive": link("12", 0),
-                              "negative": link("13", 0), "latent_image": link("14", 0)] as [String: Any]]
-        g["16"] = ["class_type": "VAEDecode", "inputs": ["samples": link("15", 0), "vae": link("3", 0)] as [String: Any]]
-        g["17"] = ["class_type": "SaveImage", "inputs": ["filename_prefix": "MaceItAI-edit", "images": link("16", 0)] as [String: Any]]
+        g["6"] = ["class_type": "TextEncodeQwenImage21", "inputs": encode]
+        g["7"] = ["class_type": "RandomNoise", "inputs": ["noise_seed": Int(seed)]]
+        g["8"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": "euler"]]
+        g["9"] = ["class_type": "ManualSigmas", "inputs": ["sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"]]
+        g["10"] = ["class_type": "CFGGuider", "inputs": ["cfg": 1, "model": link("5", 0), "positive": link("6", 0),
+                                                       "negative": link("6", 1)] as [String: Any]]
+        g["11"] = ["class_type": "SamplerCustomAdvanced", "inputs": ["noise": link("7", 0), "guider": link("10", 0),
+                                                                     "sampler": link("8", 0), "sigmas": link("9", 0),
+                                                                     "latent_image": link("6", 2)] as [String: Any]]
+        g["12"] = ["class_type": "VAEDecode", "inputs": ["samples": link("11", 0), "vae": link("4", 0)] as [String: Any]]
+        g["13"] = ["class_type": "PreviewImage", "inputs": ["images": link("12", 0)] as [String: Any]]
         return g
+    }
+
+    /// The instruction sent: with a face reference it names both images.
+    static func qwenInstruction(_ text: String, withFace: Bool) -> String {
+        withFace ? "Edit <image1>. Keep the person's face and identity exactly as in <image2>. " + text : text
     }
 
     /// Cloud GPU: nothing saved on the rented machine (SaveImage → PreviewImage, temp folder).

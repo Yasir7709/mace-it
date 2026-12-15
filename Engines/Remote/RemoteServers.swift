@@ -116,7 +116,7 @@ final class RemoteServers: ObservableObject {
                 PCLink.shared.setServerState(id, status: .connected(sys), lists: l)
                 gpus[id] = sys.gpu
                 parts.append("ComfyUI: \(sys.summary) · \(l?.checkpoints.count ?? 0) models · \(l?.loras.count ?? 0) LoRAs")
-                parts.append("Qwen edit: " + ((l?.qwenReady ?? false) ? "available" : "not installed")
+                parts.append("Qwen 2.1 edit: " + ((l?.qwenReady ?? false) ? "available" : "not installed")
                              + " · IP-Adapter: " + ((l?.ipAdapter ?? false) ? "available" : "not installed"))
             } catch {
                 PCLink.shared.setServerState(id, status: .failed("Cloud GPU offline"), lists: nil)
