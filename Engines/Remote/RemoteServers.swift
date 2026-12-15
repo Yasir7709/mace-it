@@ -132,6 +132,13 @@ final class RemoteServers: ObservableObject {
             parts.append("Chat: not reachable (or wrong API key)")
         }
         results[id] = parts.joined(separator: "\n")
+        // The active Cloud GPU answered: a new server session; warm its models up in the background.
+        if PCLink.shared.activeCloudID == id, case .connected = PCLink.shared.status(for: id) {
+            PCLink.shared.serverSession.removeAll()
+            PCLink.shared.listsAt[id] = Date()
+            PCLink.shared.warmed.remove(id)
+            PCLink.shared.warmUp()
+        }
     }
 
     /// POST /history {"clear": true}: nothing left on the rented machine.

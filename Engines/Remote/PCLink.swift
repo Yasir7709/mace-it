@@ -113,6 +113,13 @@ final class PCLink: ObservableObject {
     @Published var upscaler: String? {
         didSet { UserDefaults.standard.set(upscaler, forKey: "pc.upscaler") }
     }
+    /// When each server's lists were last read.
+    var listsAt: [String: Date] = [:]
+    /// Files already on the server this session (avatar crops), by "server|avatar" key.
+    var serverSession: [String: String] = [:]
+    /// Servers warmed up this session; a warm-up is running.
+    var warmed: Set<String> = []
+    @Published var warming = false
     /// "my-pc → 100.x.x.x" after Test when the address is a name (resolved fresh each time).
     @Published var resolvedLine: String?
     /// The full text of the last PC error (shown in Settings › Engine).
@@ -195,6 +202,13 @@ final class PCLink: ObservableObject {
     /// Test connection: GPU (GET /system_stats), then the model lists (GET /object_info).
     @discardableResult
     func test() async -> Bool {
+        await test(refreshLists: true)
+    }
+
+    /// Lists (/object_info) are cached per server: read on Test connection, after a missing
+    /// node / model error, or when older than 30 minutes — never before every job.
+    @discardableResult
+    func test(refreshLists: Bool) async -> Bool {
         guard let c = client else {
             status = .failed(isCloud ? "Add the Cloud GPU's address first (Settings › Servers)." : "Add your PC's address first, e.g. 100.101.102.103:8188.")
             lastCheck = Date()
@@ -206,8 +220,19 @@ final class PCLink: ObservableObject {
             let sys = try await c.systemStats()
             status = .connected(sys)
             lastCheck = Date()
-            if let l = try? await c.lists() {
-                lists = l
+            let key = activeKey
+            let stale: Bool = listsAt[key].map { Date().timeIntervalSince($0) > 1800 } ?? true
+            if refreshLists || stale || lists.checkpoints.isEmpty {
+                if let l = try? await c.lists() {
+                    lists = l
+                    listsAt[key] = Date()
+                }
+            }
+            if refreshLists {
+                // Test connection: a fresh server session (re-upload avatars, warm up again).
+                serverSession.removeAll()
+                warmed.remove(key)
+                warmUp()
             }
             return true
         } catch {
@@ -222,7 +247,7 @@ final class PCLink: ObservableObject {
     /// Fast check for Auto (uses the 30 s cache).
     func checkReachable() async -> Bool {
         if let fresh = freshReachability { return fresh }
-        return await test()
+        return await test(refreshLists: false)
     }
 
     func markUnreachable(_ details: String) {

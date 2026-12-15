@@ -374,7 +374,7 @@ struct CharacterPictureCard: View {
                 }
             }
             SettingsHairline()
-            ThemedToggleRow(title: "Fixed seed", subtitle: "Same look every time", isOn: $draft.useFixedSeed)
+            ThemedToggleRow(title: "Same seed for the first picture", subtitle: "The first picture in a chat uses this seed; later ones get new seeds (the look stays from the appearance)", isOn: $draft.useFixedSeed)
             if draft.useFixedSeed {
                 ThemedTextField(placeholder: "Seed", text: seedText)
                     .keyboardType(.numberPad)

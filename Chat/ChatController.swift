@@ -153,6 +153,8 @@ final class ChatController: ObservableObject {
     /// The Chat tab appeared: load the chat model in the background when idle.
     func appeared() {
         isVisible = true
+        // A character chat opened while the Cloud GPU makes pictures: warm it up (background).
+        if PCLink.shared.isCloud && characters.currentCharacter?.isAssistantChat != true { PCLink.shared.warmUp() }
         reloadSoon()
     }
 
@@ -360,6 +362,7 @@ final class ChatController: ObservableObject {
 
     /// Character picker: opens that character's most recent chat (or a new one).
     func selectCharacter(_ id: UUID) {
+        if PCLink.shared.isCloud { PCLink.shared.warmUp() }
         if isReplying { replyTask?.cancel() }
         cancelEdit()
         characters.selectCharacter(id)
@@ -926,9 +929,14 @@ final class ChatController: ObservableObject {
         // A fixed seed keeps the same composition: a new pose or view gets a new seed.
         let poseChanged: Bool = poses.lastPicture.map { (p: PoseState) -> Bool in p != poses.now } ?? false
         if newSeed || poseChanged { settings.seed = -1 }
-        // <pic> chat pictures: one fixed seed per character (the look), the pose comes from the tags.
+        // <pic> chat pictures: the pose comes from the tags.
         if generator.chatExtras[replyID.uuidString] != nil {
-            settings.seed = character.fixedSeed > 0 ? character.fixedSeed : ChatController.stableSeed(character.id)
+            // "Same seed for the first picture": the character's seed only for the first picture of
+            // a chat; after that a new seed each time (the look comes from the appearance tags).
+            let first: Bool = conversation(containing: replyID).map { (c: ChatConversation) -> Bool in
+                ChatPictureSettings.shared.state(c.id).lastPictureID == nil
+            } ?? true
+            settings.seed = (first && character.useFixedSeed) ? max(0, character.fixedSeed) : -1
         }
         var notes: String = built.notes ?? ""
         if !extraNotes.isEmpty { notes = extraNotes + (notes.isEmpty ? "" : "\n" + notes) }

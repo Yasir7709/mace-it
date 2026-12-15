@@ -145,6 +145,7 @@ struct ChatHeader: View {
 
 struct ChatCharacterLabel: View {
     let character: ChatCharacter?
+    @ObservedObject private var pcLink: PCLink = PCLink.shared
     /// Mia: this chat's vibe ("gamer girl"), shown as "Mia · gamer girl".
     var vibe: String? = nil
     @EnvironmentObject private var chat: ChatController
@@ -154,6 +155,7 @@ struct ChatCharacterLabel: View {
     private var statusText: String {
         if !chat.status.isEmpty { return chat.status }
         if chat.isReplying { return "typing…" }
+        if pcLink.warming { return "Warming up \(pcLink.serverName)…" }
         let role: PCChatRole = character?.isAssistantChat == true ? .assistant : .character
         if let pc = PCChat.shared.pcModel(for: role) { return PCChat.shared.serverName + " · " + pc }
         guard let m = chat.currentChatModel else { return "No chat model" }
@@ -479,8 +481,11 @@ struct ChatImageProgress: View {
     /// One line through the stages: Writing prompt… → Getting ready… → Sampling 2/8 → Finishing.
     private var text: String {
         if queued { return "Queued" }
-        guard let j = job else { return note ?? "Writing prompt…" }
-        if j.step == 0 { return "Getting ready…" }
+        guard let j = job else {
+            if active && !generator.statusText.isEmpty { return generator.statusText }
+            return note ?? "Writing prompt…"
+        }
+        if j.step == 0 { return generator.statusText.isEmpty ? "Getting ready…" : generator.statusText }
         if j.step >= j.total { return "Finishing…" }
         return "Sampling \(j.step)/\(j.total)"
     }

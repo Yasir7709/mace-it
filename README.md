@@ -1257,3 +1257,26 @@ character's seed, so chat pictures start from the same look.
   lighting from image1.
 - **Qwen Info:** Qwen settings only (no SDXL model, CLIP skip or SDXL prompt / negative).
 - **Timing in Info:** waiting in queue, loading models, then sampling.
+
+## Update: chat picture speed (less "Getting ready")
+
+- **Info › Time › Getting ready:** server check, avatar crop, picture / avatar uploads,
+  building the workflow and sending the job are timed separately. The placeholder shows
+  the current step ("Checking server…", "Uploading picture…", "Building workflow…",
+  "Sending job…").
+- **No repeated slow work:**
+  - `/object_info` and the model / LoRA lists are cached per server (refreshed on Test
+    connection, after a missing node / model error, or every 30 min); the Auto check only
+    calls `/system_stats`.
+  - The avatar's head crop is made once per character and uploaded once per server
+    session.
+  - The previous chat picture is loaded straight from ComfyUI's temp folder (`name
+    [temp]`). It is uploaded only when it isn't there, as a JPEG (q92, its own size).
+  - Uploads run at the same time.
+  - The 8 GB model swap (unload chat / `/free`) is skipped for a Cloud GPU.
+- **Seeds:** "Same seed for the first picture": the character's seed is used only for the
+  first picture of a chat; later pictures get new random seeds. Info shows the seed.
+- **Warm-up:** after Test connection, or when a character chat opens with the Cloud GPU
+  active, a tiny SDXL + Qwen 2.1 job (1 step, 256×256, thrown away) loads the models in
+  the background. The chat header shows "Warming up Cloud GPU…" and sending is never
+  blocked.

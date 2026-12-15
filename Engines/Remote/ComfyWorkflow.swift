@@ -179,7 +179,8 @@ enum ComfyWorkflow {
     /// Qwen Image 2.1 Turbo text-to-image: the tested edit graph with no image inputs on
     /// TextEncodeQwenImage21 and an EmptyLatentImage (Shape size, Images batch). 8 steps
     /// (manual sigmas), euler, CFG 1; no LoRAs, no CLIP skip.
-    static func qwenGenerate(lists l: ComfyLists, prompt: String, width: Int, height: Int, batch: Int, seed: UInt32) -> [String: Any]? {
+    static func qwenGenerate(lists l: ComfyLists, prompt: String, width: Int, height: Int, batch: Int, seed: UInt32,
+                             sigmas: String = "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0") -> [String: Any]? {
         guard l.qwenReady, let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae else { return nil }
         var g: [String: Any] = [:]
         g["2"] = ["class_type": "UNETLoader", "inputs": ["unet_name": unet, "weight_dtype": "default"]]
@@ -191,7 +192,7 @@ enum ComfyWorkflow {
         g["15"] = ["class_type": "EmptyLatentImage", "inputs": ["width": width, "height": height, "batch_size": max(1, batch)] as [String: Any]]
         g["7"] = ["class_type": "RandomNoise", "inputs": ["noise_seed": Int(seed)]]
         g["8"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": "euler"]]
-        g["9"] = ["class_type": "ManualSigmas", "inputs": ["sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"]]
+        g["9"] = ["class_type": "ManualSigmas", "inputs": ["sigmas": sigmas]]
         g["10"] = ["class_type": "CFGGuider", "inputs": ["cfg": 1, "model": link("5", 0), "positive": link("6", 0),
                                                        "negative": link("6", 1)] as [String: Any]]
         g["11"] = ["class_type": "SamplerCustomAdvanced", "inputs": ["noise": link("7", 0), "guider": link("10", 0),

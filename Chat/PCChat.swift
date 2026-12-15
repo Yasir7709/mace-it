@@ -338,7 +338,8 @@ final class PCChat: ObservableObject {
 
     /// Before a chat message right after a picture: ComfyUI frees its models.
     func prepareForChat() async {
-        guard imageRanSinceChat, let comfy = PCLink.shared.client else { return }
+        // Only the 8 GB My PC swaps; a Cloud GPU keeps chat and picture models loaded.
+        guard imageRanSinceChat, !PCLink.shared.isCloud, activeCloudServer == nil, let comfy = PCLink.shared.client else { return }
         imageRanSinceChat = false
         let body = try? JSONSerialization.data(withJSONObject: ["unload_models": true, "free_memory": true])
         _ = try? await comfy.data("/free", method: "POST", body: body, contentType: "application/json", timeout: 10)

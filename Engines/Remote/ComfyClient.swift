@@ -82,6 +82,8 @@ struct ComfyRunResult: Sendable {
     let started: Date?
     /// The first sampling step (loading models ends here).
     var sampling: Date? = nil
+    /// When ComfyUI accepted the job (POST /prompt answered).
+    var queued: Date? = nil
     let finished: Date
 }
 
@@ -328,7 +330,8 @@ struct ComfyClient: Sendable {
         let boundary = "MaceItAI-" + UUID().uuidString
         var body = Data()
         func add(_ s: String) { body.append(s.data(using: .utf8) ?? Data()) }
-        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"\(name)\"\r\nContent-Type: image/png\r\n\r\n")
+        let mime: String = name.lowercased().hasSuffix(".jpg") ? "image/jpeg" : "image/png"
+        add("--\(boundary)\r\nContent-Disposition: form-data; name=\"image\"; filename=\"\(name)\"\r\nContent-Type: \(mime)\r\n\r\n")
         body.append(png)
         add("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"overwrite\"\r\n\r\ntrue\r\n")
         add("--\(boundary)\r\nContent-Disposition: form-data; name=\"type\"\r\n\r\n\(temp ? "temp" : "input")\r\n--\(boundary)--\r\n")
@@ -418,6 +421,7 @@ struct ComfyClient: Sendable {
         defer { socket?.cancel(with: .goingAway, reason: nil) }
         let sent = Date()
         let promptID = try await queue(graph, clientID: clientID)
+        let queuedAt = Date()
         activity.touch("queued")
         onEvent(.queued(promptID))
         let listener: Task<Void, Never>? = socket.map { (task: URLSessionWebSocketTask) -> Task<Void, Never> in
@@ -453,7 +457,7 @@ struct ComfyClient: Sendable {
                                 throw ComfyError(kind: .comfy, message: "The job finished but no picture came back (does the workflow have a SaveImage node?).")
                             }
                             return ComfyRunResult(promptID: promptID, files: files, sent: sent, started: activity.started,
-                                                  sampling: activity.samplingStarted, finished: Date())
+                                                  sampling: activity.samplingStarted, queued: queuedAt, finished: Date())
                         }
                     }
                     failures = 0

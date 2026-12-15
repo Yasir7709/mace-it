@@ -27,6 +27,8 @@ struct PCRequest {
     var extendDescription: String? = nil
     /// Chat character picture: Qwen edit, fast preset, size, face reference.
     var chatExtra: ChatPictureExtra? = nil
+    /// "Getting ready" steps measured before the job (e.g. the server check).
+    var prepLines: [String] = []
 }
 
 /// What the PC will be asked to do (worked out on the iPhone, before sending).
@@ -56,6 +58,13 @@ struct PCPlan {
     var qwenGenerate: Bool = false
     /// Images > 1: one job with batch_size = Images instead of several jobs.
     var batchTogether: Bool = false
+    /// Uploaded while getting ready (at the same time): the Qwen source picture and the
+    /// face reference (avatar). `existingImageName` = already on the server (no upload).
+    var qwenSourceURL: URL? = nil
+    var qwenSourceImage: UIImage? = nil
+    var faceSourceURL: URL? = nil
+    var faceHeadCrop: Bool = false
+    var existingImageName: String? = nil
 
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
         let g: [String: Any]
@@ -103,10 +112,13 @@ struct PCTiming {
     var sampling: Date? = nil
     /// "batch 2 of 4" when several were made in one job.
     var batchLabel: String? = nil
+    /// Getting ready: server check, avatar crop, uploads, building, sending.
+    var prep: [String] = []
 
     var lines: [String] {
         var out: [String] = []
         if let b = batchLabel { out.append("Made together: " + b) }
+        if !prep.isEmpty { out.append("Getting ready:"); out.append(contentsOf: prep.map { "  · " + $0 }) }
         if let s = started {
             out.append(String(format: "Waiting in queue: %.1f s", s.timeIntervalSince(sent)))
             if let p = sampling {
@@ -204,10 +216,12 @@ extension GenerationController {
                 guard let fresh = pc.freshReachability else {
                     // Auto: check the PC (fast, cached 30 s), then start on the PC or the iPhone.
                     isGenerating = true
-                    statusText = "Checking your PC…"
+                    statusText = "Checking server…"
+                    let checkStarted = Date()
                     Task { [weak self] in
                         let ok: Bool = await pc.checkReachable()
                         guard let self = self else { return }
+                        self.pendingServerCheck = Date().timeIntervalSince(checkStarted)
                         self.isGenerating = false
                         self.statusText = ""
                         self.start(prompt: prompt, mode: mode, inputImage: inputImage, mask: mask, settings: settings,
@@ -242,7 +256,14 @@ extension GenerationController {
                                 promptNotes: promptNotes, stageNotes: stageNotes, originalPrompt: originalPrompt,
                                 extendDescription: extendDescription,
                                 chatExtra: tag.flatMap { chatExtras[$0] } ?? editScreenQwen(mode: mode, input: inputImage, mask: mask, text: text))
-        startOnPC(request)
+        var withPrep = request
+        if let s = pendingServerCheck {
+            withPrep.prepLines.append(String(format: "Server check: %.1f s", s))
+            pendingServerCheck = nil
+        } else {
+            withPrep.prepLines.append("Server check: cached (no request)")
+        }
+        startOnPC(withPrep)
         return true
     }
 
@@ -322,21 +343,29 @@ extension GenerationController {
         var denoise: Double = 1
         var qwen: String? = nil
         var faceRef: Data? = nil
+        var faceSource: URL? = nil
+        var faceHead = false
+        var qwenURL: URL? = nil
+        var qwenImage: UIImage? = nil
+        var existing: String? = nil
         if let x = r.chatExtra {
-            let source: CGImage? = x.sourceImage?.cgImage ?? x.previousImage.flatMap { UIImage(contentsOfFile: $0.path)?.cgImage }
-            if let ins = x.qwenInstruction, pc.lists.qwenReady, let img = source {
+            let size: (Int, Int)? = x.sourceImage.map { (i: UIImage) -> (Int, Int) in
+                (Int(i.size.width * i.scale), Int(i.size.height * i.scale))
+            } ?? x.previousImage.flatMap { PCImages.pixelSize($0) }
+            if let ins = x.qwenInstruction, pc.lists.qwenReady, let sz = size {
                 // Qwen Image 2.1 edit: the previous chat picture (or the Edit picture), same
-                // size; the character's avatar as image_2 when there is one.
-                if let face = x.faceRef, let f = UIImage(contentsOfFile: face.path)?.cgImage {
-                    // Head and neck only (no clothing), so the reference never changes the outfit.
-                    faceRef = PCImages.png(PCImages.headCrop(f))
-                }
-                qwen = ComfyWorkflow.qwenInstruction(ins, withFace: faceRef != nil)
-                imagePNG = PCImages.png(img)
-                width = img.width
-                height = img.height
-            } else if pc.lists.ipAdapter == true, let face = x.faceRef, let img = UIImage(contentsOfFile: face.path)?.cgImage {
-                faceRef = PCImages.png(img)
+                // size; the avatar (head and neck only) as image_2. Both are prepared while
+                // getting ready, at the same time; a picture already on this server is reused.
+                faceSource = x.faceRef
+                faceHead = true
+                qwen = ComfyWorkflow.qwenInstruction(ins, withFace: x.faceRef != nil)
+                qwenURL = x.sourceImage == nil ? x.previousImage : nil
+                qwenImage = x.sourceImage
+                existing = x.previousImage.flatMap { serverFile(for: $0, key: pc.activeKey) }
+                width = sz.0
+                height = sz.1
+            } else if pc.lists.ipAdapter == true, let face = x.faceRef {
+                faceSource = face
             }
         }
         // The Qwen 2.1 model picked in the model menu: Edit Picture (no mask) = an edit,
@@ -345,7 +374,7 @@ extension GenerationController {
         if qwen == nil, pc.lists.qwenReady {
             if pc.usesQwenModel, let photo = r.input?.cgImage, r.mask == nil {
                 qwen = r.text
-                imagePNG = PCImages.png(photo)
+                imagePNG = PCImages.jpeg(photo)
                 width = photo.width
                 height = photo.height
             } else if r.input == nil && (pc.usesQwenModel || r.chatExtra?.qwenGenerate == true) {
@@ -371,7 +400,7 @@ extension GenerationController {
             if r.isExtend, let m = r.mask?.cgImage, let s0 = sent {
                 sent = ExtendBlend.prefill(s0, mask: m) ?? s0
             }
-            imagePNG = sent.flatMap { PCImages.png($0) }
+            imagePNG = sent.flatMap { PCImages.jpeg($0) }
             if let m = r.mask?.cgImage {
                 canvasMask = m
                 // Extend: the new area + a 48 px overlap into the original (scaled to the size sent).
@@ -401,7 +430,9 @@ extension GenerationController {
                       gpu: pc.system?.gpu ?? (pc.isCloud ? "GPU" : "PC"), speedNote: speedNote,
                       cloud: pc.isCloud, serverName: pc.serverName,
                       qwenInstruction: qwen, qwenLists: (qwen == nil && !qwenGen) ? nil : pc.lists, faceRefPNG: faceRef,
-                      qwenGenerate: qwenGen, batchTogether: together)
+                      qwenGenerate: qwenGen, batchTogether: together,
+                      qwenSourceURL: qwenURL, qwenSourceImage: qwenImage, faceSourceURL: faceSource,
+                      faceHeadCrop: faceHead, existingImageName: existing)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -445,18 +476,27 @@ extension GenerationController {
         pcStuck = nil
         do {
             // 8 GB GPU: the PC chat model (LM Studio) goes out before the image model loads.
-            if PCChat.shared.chatRanSinceImage {
+            if PCChat.shared.chatRanSinceImage && !PCLink.shared.isCloud && PCChat.shared.activeCloudServer == nil {
                 statusText = "Switching to image model…"
                 await PCChat.shared.unloadForPicture()
             }
-            if let face = plan.faceRefPNG {
-                spec.faceRefName = try await client.upload(png: face, name: "maceit-face-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
-                                                           temp: plan.cloud)
+            var prep: [String] = r.prepLines
+            if plan.faceSourceURL != nil || plan.qwenSourceURL != nil || plan.qwenSourceImage != nil {
+                // The avatar step and the previous-picture step at the same time.
+                statusText = "Uploading picture…"
+                async let face: PCUpload? = prepareFace(plan, client: client)
+                async let source: PCUpload? = prepareQwenSource(plan, client: client)
+                let f: PCUpload? = try await face
+                let s: PCUpload? = try await source
+                if let f = f { spec.faceRefName = f.name; prep.append(contentsOf: f.lines) }
+                if let s = s { spec.imageName = s.name; prep.append(contentsOf: s.lines) }
             }
             if let image = plan.imagePNG {
-                statusText = "Sending the picture to your PC…"
+                statusText = "Uploading picture…"
+                let started = Date()
                 let stem = "maceit-" + String(UUID().uuidString.prefix(8)).lowercased()
-                spec.imageName = try await client.upload(png: image, name: stem + ".png", temp: plan.cloud)
+                spec.imageName = try await client.upload(png: image, name: stem + ".jpg", temp: plan.cloud)
+                prep.append(String(format: "Upload of the picture: %.1f s", Date().timeIntervalSince(started)))
                 if let mask = plan.maskPNG {
                     spec.maskName = try await client.upload(png: mask, name: stem + "-mask.png", temp: plan.cloud)
                 }
@@ -474,7 +514,11 @@ extension GenerationController {
                 }
                 spec.seed = jobs[i].seed
                 statusText = "PC is loading the model…"
+                statusText = "Building workflow…"
+                let built = Date()
                 let graph: [String: Any] = try plan.graph(spec)
+                let buildLine = String(format: "Building the workflow: %.2f s", Date().timeIntervalSince(built))
+                statusText = "Sending job…"
                 let index: Int = i
                 let result: ComfyRunResult = try await client.runJob(graph, previews: previews) { [weak self] (event: ComfyEvent) in
                     Task { @MainActor in self?.pcEvent(event, index: index) }
@@ -486,8 +530,10 @@ extension GenerationController {
                 let files: [ComfyFile] = plan.batchTogether ? Array(result.files.prefix(jobs.count)) : [result.files[0]]
                 for (k, file) in files.enumerated() {
                     let slot: Int = plan.batchTogether ? k : index
+                    var lines: [String] = prep + [buildLine]
+                    if let q = result.queued { lines.append(String(format: "Sending the job: %.1f s", q.timeIntervalSince(result.sent))) }
                     try await downloadAndSave(file, slot: slot, of: files.count, r: r, plan: plan, spec: spec,
-                                              result: result, client: client)
+                                              result: result, client: client, prep: lines)
                 }
                 if plan.cloud { await client.deleteHistory(result.promptID) }
                 CloudCostReminder.shared.touch()
@@ -517,7 +563,7 @@ extension GenerationController {
     /// One finished picture: quick preview at once, the ORIGINAL PNG at the same time (the
     /// only thing saved). `slot` = which card / batch image.
     func downloadAndSave(_ file: ComfyFile, slot: Int, of total: Int, r: PCRequest, plan: PCPlan, spec: ComfyJobSpec,
-                         result: ComfyRunResult, client: ComfyClient) async throws {
+                         result: ComfyRunResult, client: ComfyClient, prep: [String] = []) async throws {
         statusText = "Loading full quality…"
         async let originalData: Data = ComfyClient.original(client, file)
         var previewShown: Date? = nil
@@ -529,6 +575,7 @@ extension GenerationController {
                               previewShown: previewShown, connection: PCLink.shared.connectionLabel)
         timing.sampling = result.sampling
         if total > 1 { timing.batchLabel = "batch \(slot + 1) of \(total)" }
+        timing.prep = prep
         let original: Data
         do {
             original = try await originalData
@@ -538,7 +585,10 @@ extension GenerationController {
             offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
             return
         }
-        try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: slot)
+        if let saved = try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: slot) {
+            // The picture stays in ComfyUI's temp folder: the next Qwen edit loads it from there.
+            recordServerFile(saved.id, file: file)
+        }
     }
 
     /// Seconds per step on this server (Quality card estimates).
@@ -550,8 +600,9 @@ extension GenerationController {
     }
 
     /// The original PNG → (pasted back for edits) → Gallery with the full Info.
+    @discardableResult
     func savePCPicture(_ original: Data, r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, timing: PCTiming,
-                       index: Int?) async throws {
+                       index: Int?) async throws -> GalleryItem? {
         guard let picture = UIImage(data: original), var cg = picture.cgImage else {
             throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
         }
@@ -580,6 +631,7 @@ extension GenerationController {
             jobs[i].preview = UIImage(cgImage: cg)
             withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) { jobs[i].state = .done }
         }
+        return saved
     }
 
     /// The original couldn't be downloaded (3 retries): never keep the preview; one tap Retry.
@@ -706,6 +758,24 @@ extension GenerationController {
                                       onConfirm: { [weak self] in self?.retry(r, route: .pc) },
                                       onCancel: { [weak self] in self?.retry(r, route: .phone) })
         case .comfy, .bad:
+            // A missing node / model: read the server's lists again (in the background).
+            let lower = e.message.lowercased() + " " + e.details.lowercased()
+            if lower.contains("not in") || lower.contains("does not exist") || lower.contains("missing") || lower.contains("cannot find") {
+                PCLink.shared.refreshListsSoon()
+            }
+            // The previous picture wasn't on the server any more: upload it and try Qwen again once.
+            if var x = r.chatExtra, x.qwenInstruction != nil, let prev = x.previousImage,
+               PCFileCache.shared.files[prev.lastPathComponent] != nil {
+                PCFileCache.shared.files[prev.lastPathComponent] = nil
+                PCLink.shared.serverSession.removeAll()
+                PCLink.shared.logPC("Qwen edit: the server's copy of the previous picture was gone, uploaded it again: " + e.message)
+                var again = r
+                if let tag = r.tag { chatExtras[tag] = x }
+                x.previousImage = prev
+                again.chatExtra = x
+                retry(again, route: .pc)
+                return
+            }
             // A Qwen edit failed: once more with SDXL (the scene tags), and log it.
             if var x = r.chatExtra, x.qwenInstruction != nil {
                 PCLink.shared.logPC("Qwen 2.1 edit failed, retried once with SDXL: " + e.message)
@@ -809,7 +879,7 @@ extension GenerationController {
             lines.append("Engine: Qwen Image 2.1 Turbo · 8 steps · euler · manual sigmas · CFG 1")
             lines.append((plan.qwenInstruction != nil ? "Instruction sent: " : "Prompt sent: ") + sent)
             if plan.qwenInstruction != nil {
-                lines.append("References: previous picture" + (plan.faceRefPNG != nil ? " + avatar (head and neck, face only)" : " · avatar: no"))
+                lines.append("References: previous picture" + ((plan.faceSourceURL != nil || plan.faceRefPNG != nil) ? " + avatar (head and neck, face only)" : " · avatar: no"))
             }
             lines.append("Seed: \(spec.seed)")
         }
@@ -925,5 +995,111 @@ extension PCImages {
             rect = CGRect(x: left, y: top, width: right - left, height: bottom - top)
         }
         return image.cropping(to: rect.integral) ?? image
+    }
+}
+
+// MARK: Getting ready faster (cached crops, files already on the server, parallel uploads)
+
+/// One prepared upload: the LoadImage name and the time lines for Info.
+struct PCUpload {
+    let name: String
+    let lines: [String]
+}
+
+/// What's already done for the server: avatar crops (per character) and files known to be
+/// on a server (chat pictures in ComfyUI's temp folder, uploaded avatars).
+@MainActor
+final class PCFileCache {
+    static let shared = PCFileCache()
+    /// Gallery id → (server key, LoadImage name like "MaceItAI_00012_.png [temp]").
+    var files: [String: (key: String, name: String)] = [:]
+    /// Avatar path + date → head-and-neck JPEG.
+    var crops: [String: Data] = [:]
+    private init() {}
+}
+
+extension PCImages {
+    /// JPEG at quality 92 (uploads are smaller and faster than PNG).
+    static func jpeg(_ image: CGImage) -> Data? {
+        UIImage(cgImage: image).jpegData(compressionQuality: 0.92)
+    }
+
+    /// Pixel size without decoding the picture.
+    static func pixelSize(_ url: URL) -> (Int, Int)? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let w = (props[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue,
+              let h = (props[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue else { return nil }
+        return (w, h)
+    }
+}
+
+extension GenerationController {
+    /// The LoadImage name of a gallery picture still on this server (made there with
+    /// PreviewImage), or nil.
+    func serverFile(for url: URL, key: String) -> String? {
+        guard let f = PCFileCache.shared.files[url.lastPathComponent], f.key == key else { return nil }
+        return f.name
+    }
+
+    func recordServerFile(_ galleryID: String, file: ComfyFile) {
+        let path = file.subfolder.isEmpty ? file.filename : file.subfolder + "/" + file.filename
+        PCFileCache.shared.files[galleryID] = (PCLink.shared.activeKey, path + " [\(file.type)]")
+    }
+
+    /// The face reference: the head-and-neck crop is made once per character (avatar) and
+    /// uploaded once per server session; later jobs reuse the server's file name.
+    func prepareFace(_ plan: PCPlan, client: ComfyClient) async throws -> PCUpload? {
+        guard let url = plan.faceSourceURL else { return nil }
+        let date: Double = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let avatarKey = url.path + "#\(Int(date))#" + (plan.faceHeadCrop ? "head" : "full")
+        let sessionKey = PCLink.shared.activeKey + "|" + avatarKey
+        if let name = PCLink.shared.serverSession[sessionKey] {
+            return PCUpload(name: name, lines: ["Avatar: already on the server (reused)"])
+        }
+        var lines: [String] = []
+        let data: Data
+        if let cached = PCFileCache.shared.crops[avatarKey] {
+            data = cached
+            lines.append("Avatar crop: reused")
+        } else {
+            let started = Date()
+            let head: Bool = plan.faceHeadCrop
+            let made: Data? = await Task.detached(priority: .userInitiated) { () -> Data? in
+                guard let img = UIImage(contentsOfFile: url.path)?.cgImage else { return nil }
+                return PCImages.jpeg(head ? PCImages.headCrop(img) : img)
+            }.value
+            guard let d = made else { return nil }
+            data = d
+            PCFileCache.shared.crops[avatarKey] = d
+            lines.append(String(format: "Avatar crop: %.1f s", Date().timeIntervalSince(started)))
+        }
+        let up = Date()
+        let name = try await client.upload(png: data, name: "maceit-face-" + String(UUID().uuidString.prefix(8)).lowercased() + ".jpg",
+                                           temp: plan.cloud)
+        lines.append(String(format: "Upload of the avatar: %.1f s", Date().timeIntervalSince(up)))
+        PCLink.shared.serverSession[sessionKey] = name
+        return PCUpload(name: name, lines: lines)
+    }
+
+    /// The picture Qwen edits: loaded straight from the server's temp folder when it was
+    /// made there; otherwise uploaded once as a JPEG (quality 92, its own size).
+    func prepareQwenSource(_ plan: PCPlan, client: ComfyClient) async throws -> PCUpload? {
+        if let existing = plan.existingImageName {
+            return PCUpload(name: existing, lines: ["Previous picture: already on the server (no upload)"])
+        }
+        let url: URL? = plan.qwenSourceURL
+        let image: UIImage? = plan.qwenSourceImage
+        guard url != nil || image != nil else { return nil }
+        let started = Date()
+        let data: Data? = await Task.detached(priority: .userInitiated) { () -> Data? in
+            if let i = image { return i.jpegData(compressionQuality: 0.92) }
+            guard let u = url, let img = UIImage(contentsOfFile: u.path)?.cgImage else { return nil }
+            return PCImages.jpeg(img)
+        }.value
+        guard let d = data else { return nil }
+        let name = try await client.upload(png: d, name: "maceit-" + String(UUID().uuidString.prefix(8)).lowercased() + ".jpg",
+                                           temp: plan.cloud)
+        return PCUpload(name: name, lines: [String(format: "Upload of the previous picture: %.1f s", Date().timeIntervalSince(started))])
     }
 }
