@@ -107,16 +107,12 @@ struct ChatHeader: View {
         for m in ChatPictureMode.allCases {
             list.append(ThemedMenuItem(title: m.title, selected: m == mode, action: { picSettings.setMode(m, conv) }))
         }
-        list.append(ThemedMenuItem(title: "Picture model for new pictures", systemImage: "photo", disabled: true))
-        let qwenNew: Bool = picSettings.qwenForNew(conv)
-        list.append(ThemedMenuItem(title: "SDXL", selected: !qwenNew, action: { picSettings.setQwenForNew(false, conv) }))
-        list.append(ThemedMenuItem(title: "Qwen 2.1", subtitle: "When the picture server has Qwen Image 2.1",
-                                   selected: qwenNew, action: { picSettings.setQwenForNew(true, conv) }))
-        list.append(ThemedMenuItem(title: "Picture engine", systemImage: "cpu", disabled: true))
-        for e in ChatPictureEngine.allCases {
-            list.append(ThemedMenuItem(title: e.title, subtitle: e == .qwen ? "Edits the previous picture (server with Qwen Image Edit)" : nil,
-                                       selected: e == engine, action: { picSettings.setEngine(e, conv) }))
-        }
+        list.append(ThemedMenuItem(title: "Pictures in chat", systemImage: "cpu", disabled: true))
+        list.append(ThemedMenuItem(title: "SDXL only", subtitle: "Fast · same model every picture",
+                                   selected: engine == .sdxl, action: { picSettings.setEngine(.sdxl, conv); chat.warmUpPictures() }))
+        list.append(ThemedMenuItem(title: "SDXL + Qwen edits", subtitle: "Slower when switching",
+                                   selected: engine == .sdxlQwen, action: { picSettings.setEngine(.sdxlQwen, conv); chat.warmUpPictures() }))
+        list.append(ThemedMenuItem.note(ChatPictureEngine.note))
         return list
     }
 

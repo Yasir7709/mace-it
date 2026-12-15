@@ -111,6 +111,8 @@ final class RecentPhotosStore: ObservableObject {
 /// Saves images to the photo library using add-only permission.
 enum PhotoSaver {
     static func save(fileURL: URL, completion: @escaping (Bool, String) -> Void) {
+        // A chat picture the person saved is kept when its chat is deleted.
+        ChatPictureKeep.mark(fileURL.lastPathComponent)
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
             guard status == .authorized || status == .limited else {
                 DispatchQueue.main.async {

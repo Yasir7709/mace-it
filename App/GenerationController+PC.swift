@@ -65,9 +65,26 @@ struct PCPlan {
     var faceSourceURL: URL? = nil
     var faceHeadCrop: Bool = false
     var existingImageName: String? = nil
+    /// Z-Image Turbo / Krea 2 Turbo text-to-image (Imagine only).
+    var turbo: TurboModel? = nil
+    /// A chat edit / remix: SDXL img2img from the previous picture.
+    var chatImg2img: Bool = false
+    /// Qwen chat edit: the previous picture shows the face (no avatar sent).
+    var faceShown: Bool? = nil
+
+    /// The model family this job loads (warm-ups for another one are stopped).
+    var engine: ServerEngine {
+        if qwenInstruction != nil || qwenGenerate { return .qwen }
+        return turbo?.engine ?? .sdxl
+    }
 
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
         let g: [String: Any]
+        if let t = turbo, let l = qwenLists,
+           let tg = t.graph(lists: l, prompt: spec.positive, width: spec.width, height: spec.height,
+                            batch: spec.batch, seed: spec.seed) {
+            return cloud ? ComfyWorkflow.toTemp(tg) : tg
+        }
         if qwenGenerate, let l = qwenLists,
            let qg = ComfyWorkflow.qwenGenerate(lists: l, prompt: spec.positive, width: spec.width, height: spec.height,
                                                batch: spec.batch, seed: spec.seed) {
@@ -114,19 +131,34 @@ struct PCTiming {
     var batchLabel: String? = nil
     /// Getting ready: server check, avatar crop, uploads, building, sending.
     var prep: [String] = []
+    /// GET /queue before sending: jobs ahead; warm-ups removed / stopped.
+    var ahead: Int? = nil
+    var queueLines: [String] = []
+
+    /// "Loading models" (execution_start → first sampler step) over 3 s: ComfyUI reloaded.
+    var reloaded: Bool {
+        guard let s = started, let p = sampling else { return false }
+        return p.timeIntervalSince(s) > 3
+    }
 
     var lines: [String] {
         var out: [String] = []
         if let b = batchLabel { out.append("Made together: " + b) }
         if !prep.isEmpty { out.append("Getting ready:"); out.append(contentsOf: prep.map { "  · " + $0 }) }
+        if let a = ahead { out.append("Ahead in queue: \(a)") }
+        out.append(contentsOf: queueLines)
         if let s = started {
             out.append(String(format: "Waiting in queue: %.1f s", s.timeIntervalSince(sent)))
             if let p = sampling {
                 out.append(String(format: "Loading models: %.1f s", p.timeIntervalSince(s)))
+                if reloaded { out.append("Model was reloaded (engine switched)") }
                 out.append(String(format: "Sampling → finished on PC: %.1f s", finished.timeIntervalSince(p)))
             } else {
                 out.append(String(format: "Started → finished on PC: %.1f s", finished.timeIntervalSince(s)))
             }
+        } else if let p = sampling {
+            out.append(String(format: "Waiting in queue + loading models: %.1f s", p.timeIntervalSince(sent)))
+            out.append(String(format: "Sampling → finished on PC: %.1f s", finished.timeIntervalSince(p)))
         } else {
             out.append(String(format: "Sent → finished on PC: %.1f s", finished.timeIntervalSince(sent)))
         }
@@ -248,8 +280,11 @@ extension GenerationController {
         }
         let built: BuiltPrompt = PromptBuilder.engine(prompt: pcText, hiddenSuffix: hiddenSuffix, settings: pcSettings,
                                                       addGlobalPositive: tag == nil)
-        let tagged = QualityTags.apply(positive: built.positive, negative: built.negative, name: pc.effectiveModel ?? "")
-        let request = PCRequest(prompt: prompt, text: text, positive: tagged.positive, negative: tagged.negative,
+        // Chat pictures: the server's SDXL checkpoint; quality tags last; every tag once.
+        let isChat: Bool = tag.flatMap { chatExtras[$0] }?.isChat == true
+        let tagModel: String = (isChat ? pc.chatSDXLModel : pc.effectiveModel) ?? ""
+        let tagged = QualityTags.apply(positive: built.positive, negative: built.negative, name: tagModel, atEnd: isChat)
+        let request = PCRequest(prompt: prompt, text: text, positive: ScenePic.dedupeTags(tagged.positive), negative: tagged.negative,
                                 mode: mode, input: mode == .edit ? inputImage : nil, mask: mode == .edit ? mask : nil,
                                 settings: settings, model: model, loras: loras, gallery: gallery,
                                 hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag, characterName: characterName,
@@ -348,17 +383,23 @@ extension GenerationController {
         var qwenURL: URL? = nil
         var qwenImage: UIImage? = nil
         var existing: String? = nil
+        var faceShown: Bool? = nil
+        let isChat: Bool = r.chatExtra?.isChat == true
         if let x = r.chatExtra {
             let size: (Int, Int)? = x.sourceImage.map { (i: UIImage) -> (Int, Int) in
                 (Int(i.size.width * i.scale), Int(i.size.height * i.scale))
             } ?? x.previousImage.flatMap { PCImages.pixelSize($0) }
             if let ins = x.qwenInstruction, pc.lists.qwenReady, let sz = size {
                 // Qwen Image 2.1 edit: the previous chat picture (or the Edit picture), same
-                // size; the avatar (head and neck only) as image_2. Both are prepared while
-                // getting ready, at the same time; a picture already on this server is reused.
-                faceSource = x.faceRef
+                // size. Chat: when the previous picture shows the face, no avatar ("keep the
+                // same person"); otherwise the avatar (head and neck only) as image_2. Both are
+                // prepared while getting ready, at the same time; a file already on the server is reused.
+                let shown: Bool = isChat && x.previousImage.map { PCImages.showsFace($0) } == true
+                faceShown = isChat ? shown : nil
+                faceSource = shown ? nil : x.faceRef
                 faceHead = true
-                qwen = ComfyWorkflow.qwenInstruction(ins, withFace: x.faceRef != nil)
+                qwen = ComfyWorkflow.qwenInstruction(isChat ? ScenePic.naturalSentence(ins) : ins,
+                                                     withFace: faceSource != nil, samePerson: isChat)
                 qwenURL = x.sourceImage == nil ? x.previousImage : nil
                 qwenImage = x.sourceImage
                 existing = x.previousImage.flatMap { serverFile(for: $0, key: pc.activeKey) }
@@ -370,8 +411,9 @@ extension GenerationController {
         }
         // The Qwen 2.1 model picked in the model menu: Edit Picture (no mask) = an edit,
         // new pictures (and chat "new" pictures with Qwen chosen) = Qwen text-to-image.
+        // Chat pictures never use Imagine's Qwen / Z-Image / Krea model (always SDXL unless a Qwen edit).
         var qwenGen = false
-        if qwen == nil, pc.lists.qwenReady {
+        if qwen == nil, pc.lists.qwenReady, !isChat {
             if pc.usesQwenModel, let photo = r.input?.cgImage, r.mask == nil {
                 qwen = r.text
                 imagePNG = PCImages.jpeg(photo)
@@ -384,7 +426,30 @@ extension GenerationController {
                 height = max(256, height / 16 * 16)
             }
         }
-        if qwen != nil || qwenGen {
+        // Chat edit / remix: SDXL img2img from the previous picture, at its size (the file
+        // already on the server is reused).
+        var chatImg2img = false
+        if qwen == nil, !qwenGen, isChat, let x = r.chatExtra, let src = x.sdxlSource, let sz = PCImages.pixelSize(src) {
+            chatImg2img = true
+            qwenURL = src
+            existing = serverFile(for: src, key: pc.activeKey)
+            width = max(256, sz.0 / 8 * 8)
+            height = max(256, sz.1 / 8 * 8)
+            denoise = min(1, max(0.05, x.denoise ?? 0.45))
+        }
+        // Z-Image Turbo / Krea 2 Turbo (Imagine new pictures): their own recommended settings.
+        var turbo: TurboModel? = nil
+        if !isChat, r.input == nil, qwen == nil, !qwenGen, let t = pc.turboModel {
+            turbo = t
+            (width, height) = t.size(width: s.width, height: s.height)
+            steps = t.steps
+            cfg = 1
+            mapped = (name: t.sampler, scheduler: t.scheduler)
+            loraList = []
+            hires = false
+            speedNote = "\(t.title) recommended settings: " + t.recommended
+        }
+        if qwen != nil || qwenGen || chatImg2img || turbo != nil {
             // (size and upload set above)
         } else if let photo = r.input?.cgImage {
             canvas = photo
@@ -414,25 +479,29 @@ extension GenerationController {
             (width, height) = PCImages.capped(width: width, height: height, sdxl: xl)
         }
         let seed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
-        let spec = ComfyJobSpec(model: model, loras: loraList, positive: r.positive, negative: r.negative,
+        // Qwen / Z-Image / Krea: no SDXL weights, one natural sentence, no negative.
+        let natural: Bool = qwenGen || turbo != nil
+        let spec = ComfyJobSpec(model: model, loras: loraList, positive: natural ? ScenePic.naturalSentence(r.positive) : r.positive,
+                                negative: turbo != nil ? "" : r.negative,
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
                                 scheduler: mapped.scheduler, seed: seed, clipSkip: max(1, s.clipSkip), denoise: denoise,
                                 inpaintConditioning: r.isExtend && r.mask != nil)
         let count: Int = max(1, min(4, s.batchSize))
         let together: Bool = count > 1 && qwen == nil && r.chatExtra == nil && r.input == nil
         var spec2 = spec
-        spec2.hires = hires && !qwenGen
+        spec2.hires = hires && !qwenGen && turbo == nil
         spec2.batch = together ? count : 1
-        let workflow: CustomWorkflow? = (r.input == nil && !qwenGen) ? pc.activeWorkflow : nil
+        let workflow: CustomWorkflow? = (r.input == nil && !qwenGen && turbo == nil && !isChat) ? pc.activeWorkflow : nil
         return PCPlan(spec: spec2, count: count, baseSeed: seed,
                       workflowText: workflow.flatMap { pc.workflowText($0.id) }, workflowName: workflow?.name,
                       canvas: canvas, canvasMask: canvasMask, imagePNG: imagePNG, maskPNG: maskPNG,
                       gpu: pc.system?.gpu ?? (pc.isCloud ? "GPU" : "PC"), speedNote: speedNote,
                       cloud: pc.isCloud, serverName: pc.serverName,
-                      qwenInstruction: qwen, qwenLists: (qwen == nil && !qwenGen) ? nil : pc.lists, faceRefPNG: faceRef,
-                      qwenGenerate: qwenGen, batchTogether: together,
+                      qwenInstruction: qwen, qwenLists: (qwen == nil && !qwenGen && turbo == nil) ? nil : pc.lists,
+                      faceRefPNG: faceRef, qwenGenerate: qwenGen, batchTogether: together,
                       qwenSourceURL: qwenURL, qwenSourceImage: qwenImage, faceSourceURL: faceSource,
-                      faceHeadCrop: faceHead, existingImageName: existing)
+                      faceHeadCrop: faceHead, existingImageName: existing, turbo: turbo, chatImg2img: chatImg2img,
+                      faceShown: faceShown)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -441,8 +510,15 @@ extension GenerationController {
             failOnPC("Add your PC's address in Settings › Engine (e.g. 100.101.102.103:8188).", tag: r.tag)
             return
         }
-        guard let model = pc.effectiveModel else {
+        // Chat pictures: always the server's SDXL checkpoint (same model every time, nothing reloads).
+        let isChat: Bool = r.chatExtra?.isChat == true
+        guard let model = isChat ? pc.chatSDXLModel : pc.effectiveModel else {
             failOnPC("No PC model yet. Open Settings › Engine and tap Test connection to read your PC's models.", tag: r.tag)
+            return
+        }
+        // Z-Image / Krea: the nodes must exist on this server's ComfyUI.
+        if !isChat, r.input == nil, let t = pc.turboModel, let missing = t.missingMessage(pc.lists) {
+            failOnPC(missing + ".", tag: r.tag)
             return
         }
         let plan = planForPC(r, model: model, pc: pc)
@@ -452,7 +528,7 @@ extension GenerationController {
         activePrompt = r.text
         activeWidth = plan.spec.width
         activeHeight = plan.spec.height
-        activeInfo = "\(pc.serverName) · \(PCLink.displayName(model)) · \(plan.spec.steps) steps · CFG \(GenerationController.format(plan.spec.cfg))"
+        activeInfo = "\(pc.serverName) · \(plan.engine == .qwen ? "Qwen Image 2.1 Turbo" : PCLink.displayName(model)) · \(plan.spec.steps) steps · CFG \(GenerationController.format(plan.spec.cfg))"
         if !plan.spec.loras.isEmpty { activeInfo += " · \(plan.spec.loras.count) LoRA" + (plan.spec.loras.count == 1 ? "" : "s") }
         statusText = "Sending to your PC…"
         errorMessage = nil
@@ -518,8 +594,13 @@ extension GenerationController {
                 let built = Date()
                 let graph: [String: Any] = try plan.graph(spec)
                 let buildLine = String(format: "Building the workflow: %.2f s", Date().timeIntervalSince(built))
+                // Warm-ups waiting in the queue leave it; one running for another engine stops.
+                statusText = "Checking the server queue…"
+                let queueInfo: (ahead: Int?, lines: [String]) = await PCLink.shared.clearWarmUps(for: plan.engine, client: client)
                 statusText = "Sending job…"
                 let index: Int = i
+                pcPromptID = nil
+                pcServerStarted = false
                 let result: ComfyRunResult = try await client.runJob(graph, previews: previews) { [weak self] (event: ComfyEvent) in
                     Task { @MainActor in self?.pcEvent(event, index: index) }
                 }
@@ -533,27 +614,29 @@ extension GenerationController {
                     var lines: [String] = prep + [buildLine]
                     if let q = result.queued { lines.append(String(format: "Sending the job: %.1f s", q.timeIntervalSince(result.sent))) }
                     try await downloadAndSave(file, slot: slot, of: files.count, r: r, plan: plan, spec: spec,
-                                              result: result, client: client, prep: lines)
+                                              result: result, client: client, prep: lines, queue: queueInfo)
                 }
                 if plan.cloud { await client.deleteHistory(result.promptID) }
                 CloudCostReminder.shared.touch()
             }
         } catch let e as ComfyError {
             if Task.isCancelled || pcAfterStop != nil {
-                Task.detached { await client.interrupt() }
+                interruptUnlessSkipped(client)
             } else {
                 handlePCError(e, r)
             }
         } catch is CancellationError {
-            Task.detached { await client.interrupt() }
+            interruptUnlessSkipped(client)
         } catch {
             if Task.isCancelled || pcAfterStop != nil {
-                Task.detached { await client.interrupt() }
+                interruptUnlessSkipped(client)
             } else {
                 handlePCError(ComfyError(kind: .bad, message: error.localizedDescription), r)
             }
         }
         pcStuck = nil
+        pcSkipInterrupt = false
+        pcPromptID = nil
         let after: PCAfterStop? = pcAfterStop
         pcAfterStop = nil
         finish(unloadEngine: false)
@@ -563,7 +646,8 @@ extension GenerationController {
     /// One finished picture: quick preview at once, the ORIGINAL PNG at the same time (the
     /// only thing saved). `slot` = which card / batch image.
     func downloadAndSave(_ file: ComfyFile, slot: Int, of total: Int, r: PCRequest, plan: PCPlan, spec: ComfyJobSpec,
-                         result: ComfyRunResult, client: ComfyClient, prep: [String] = []) async throws {
+                         result: ComfyRunResult, client: ComfyClient, prep: [String] = [],
+                         queue: (ahead: Int?, lines: [String]) = (nil, [])) async throws {
         statusText = "Loading full quality…"
         async let originalData: Data = ComfyClient.original(client, file)
         var previewShown: Date? = nil
@@ -576,6 +660,8 @@ extension GenerationController {
         timing.sampling = result.sampling
         if total > 1 { timing.batchLabel = "batch \(slot + 1) of \(total)" }
         timing.prep = prep
+        timing.ahead = queue.ahead
+        timing.queueLines = queue.lines
         let original: Data
         do {
             original = try await originalData
@@ -662,11 +748,13 @@ extension GenerationController {
         switch event {
         case .queued(let id):
             pcStuck = nil
-            _ = id
-            if jobs[index].step == 0 { statusText = "PC is loading the model…" }
+            pcPromptID = id
+            if jobs[index].step == 0 { statusText = "Waiting in the server queue…" }
         case .started:
+            pcServerStarted = true
             if jobs[index].step == 0 { statusText = "PC is loading the model…" }
         case .progress(let step, let total):
+            pcServerStarted = true
             pcStuck = nil
             jobs[index].step = step
             jobs[index].total = total
@@ -780,6 +868,12 @@ extension GenerationController {
             if var x = r.chatExtra, x.qwenInstruction != nil {
                 PCLink.shared.logPC("Qwen 2.1 edit failed, retried once with SDXL: " + e.message)
                 x.qwenInstruction = nil
+                // Chat: SDXL img2img from the same previous picture instead.
+                if x.isChat, let prev = x.previousImage {
+                    x.sdxlSource = prev
+                    x.denoise = x.denoise ?? 0.45
+                    x.modeReason += " · Qwen failed, SDXL img2img instead"
+                }
                 var again = r
                 if let tag = r.tag {
                     chatExtras[tag] = x
@@ -828,10 +922,11 @@ extension GenerationController {
     /// scheduler, seed, size, time on the PC, the full prompts.
     func pcMetadata(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, image: CGImage, seconds: Double,
                     timing: PCTiming? = nil, colourMatched: Bool? = nil) -> ImageMetadata {
-        let edit = r.input != nil
+        // A Qwen edit or a chat img2img is an edit too (the Mode row says so).
+        let edit = r.input != nil || plan.qwenInstruction != nil || plan.chatImg2img
         var m = ImageMetadata(prompt: r.text, negativePrompt: r.settings.negativePrompt, width: image.width, height: image.height,
                               steps: spec.steps, cfgScale: spec.cfg, sampler: r.settings.sampler, seed: spec.seed,
-                              strength: edit ? spec.denoise : nil, mode: edit ? r.mode : .generate,
+                              strength: edit && plan.qwenInstruction == nil ? spec.denoise : nil, mode: edit ? .edit : .generate,
                               modelName: PCLink.displayName(spec.model), engine: .mlx, clipSkip: spec.clipSkip,
                               tiledVAE: false,
                               loras: spec.loras.map { (l: (name: String, weight: Double)) -> ImageMetadata.LoRAUse in
@@ -878,10 +973,25 @@ extension GenerationController {
             lines = lines.filter { !$0.hasPrefix("PC model:") && !$0.contains(" preset") && !$0.contains(" on \(plan.serverName):") }
             lines.append("Engine: Qwen Image 2.1 Turbo · 8 steps · euler · manual sigmas · CFG 1")
             lines.append((plan.qwenInstruction != nil ? "Instruction sent: " : "Prompt sent: ") + sent)
-            if plan.qwenInstruction != nil {
+            if plan.qwenInstruction != nil && r.chatExtra?.isChat != true {
                 lines.append("References: previous picture" + ((plan.faceSourceURL != nil || plan.faceRefPNG != nil) ? " + avatar (head and neck, face only)" : " · avatar: no"))
             }
+            if r.chatExtra?.isChat != true { lines.append("Seed: \(spec.seed)") }
+        }
+        if let t = plan.turbo {
+            m.modelName = t.title
+            m.remoteSampler = "\(t.sampler) · \(t.scheduler)"
+            m.loras = []
+            m.negativePrompt = ""
+            m.finalNegativePrompt = nil
+            m.qwen = true
+            lines = lines.filter { !$0.hasPrefix("PC model:") }
+            lines.append("Engine: \(t.title) · \(t.steps) steps · \(t.sampler) · \(t.scheduler) · CFG 1")
+            lines.append("Prompt sent: " + spec.positive)
             lines.append("Seed: \(spec.seed)")
+        }
+        if let x = r.chatExtra, x.isChat {
+            lines.append(contentsOf: chatPictureLines(x, plan: plan, spec: spec))
         }
         if r.isExtend && r.mask != nil {
             lines.append("Extend context sent: whole canvas \(spec.width)×\(spec.height) (InpaintModelConditioning)")
@@ -971,6 +1081,7 @@ extension PCLink {
     /// "SDXL/waiIllustrious_v140.safetensors" → "waiIllustrious_v140"
     static func displayName(_ file: String) -> String {
         if file == PCLink.qwenModelID { return "Qwen Image 2.1 Turbo" }
+        if let t = TurboModel(rawValue: file) { return t.title }
         return ((file as NSString).lastPathComponent as NSString).deletingPathExtension
     }
 }
@@ -1015,6 +1126,8 @@ final class PCFileCache {
     var files: [String: (key: String, name: String)] = [:]
     /// Avatar path + date → head-and-neck JPEG.
     var crops: [String: Data] = [:]
+    /// Gallery file → the picture shows a face (Qwen chat edits: avatar only when it doesn't).
+    var faces: [String: Bool] = [:]
     private init() {}
 }
 
@@ -1101,5 +1214,77 @@ extension GenerationController {
         let name = try await client.upload(png: d, name: "maceit-" + String(UUID().uuidString.prefix(8)).lowercased() + ".jpg",
                                            temp: plan.cloud)
         return PCUpload(name: name, lines: [String(format: "Upload of the previous picture: %.1f s", Date().timeIntervalSince(started))])
+    }
+}
+
+// MARK: One chat picture at a time per chat
+
+extension GenerationController {
+    /// Stops the server job without POST /interrupt when it was only taken out of the queue.
+    func interruptUnlessSkipped(_ client: ComfyClient) {
+        if pcSkipInterrupt {
+            pcSkipInterrupt = false
+            return
+        }
+        Task.detached { await client.interrupt() }
+    }
+
+    /// A newer chat message needs a picture: the running chat picture `tag` is dropped if the
+    /// server hasn't started it yet (POST /queue delete; never an interrupt).
+    func dropIfNotStartedOnServer(tag: String) {
+        guard isGenerating, activeTag == tag, !pcServerStarted, let id = pcPromptID, let client = pcClient else { return }
+        pcSkipInterrupt = true
+        taggedFailures[tag] = "Skipped: a newer picture replaced it."
+        Task.detached { await client.deleteFromQueue(id) }
+        runTask?.cancel()
+    }
+}
+
+extension PCImages {
+    /// The picture shows a face (Vision), cached per file.
+    @MainActor
+    static func showsFace(_ url: URL) -> Bool {
+        if let known = PCFileCache.shared.faces[url.lastPathComponent] { return known }
+        var found = false
+        if let image = UIImage(contentsOfFile: url.path)?.cgImage {
+            let request = VNDetectFaceRectanglesRequest()
+            let handler = VNImageRequestHandler(cgImage: image, options: [:])
+            if (try? handler.perform([request])) != nil {
+                found = (request.results ?? []).contains { $0.boundingBox.width > 0.04 }
+            }
+        }
+        PCFileCache.shared.faces[url.lastPathComponent] = found
+        return found
+    }
+}
+
+extension GenerationController {
+    /// Info for a chat picture: mode, the engine actually used, why that mode, references,
+    /// denoise (edit / remix) and seed.
+    func chatPictureLines(_ x: ChatPictureExtra, plan: PCPlan, spec: ComfyJobSpec) -> [String] {
+        var out: [String] = []
+        let mode: String = x.picMode?.rawValue ?? "new"
+        out.append("Chat picture mode: \(mode) · chosen by: " + (x.modeReason.isEmpty ? "model" : x.modeReason))
+        let engine: String
+        if plan.qwenInstruction != nil {
+            engine = "Qwen Image 2.1 Turbo (edit)"
+        } else if plan.chatImg2img {
+            engine = "SDXL img2img · " + PCLink.displayName(spec.model)
+        } else {
+            engine = "SDXL text-to-image · " + PCLink.displayName(spec.model)
+        }
+        out.append("Engine used: " + engine)
+        var refs: [String] = []
+        if plan.qwenInstruction != nil || plan.chatImg2img { refs.append("previous picture") }
+        if plan.qwenInstruction != nil {
+            if plan.faceSourceURL != nil { refs.append("avatar face crop (image_2: the previous picture shows no face)") }
+            else if plan.faceShown == true { refs.append("no avatar (the previous picture shows the face)") }
+        } else if spec.faceRefName != nil {
+            refs.append("avatar (IP-Adapter face)")
+        }
+        out.append("References: " + (refs.isEmpty ? "none" : refs.joined(separator: " + ")))
+        if plan.chatImg2img { out.append(String(format: "Denoise: %.2f", spec.denoise)) }
+        out.append("Seed: \(spec.seed)")
+        return out
     }
 }

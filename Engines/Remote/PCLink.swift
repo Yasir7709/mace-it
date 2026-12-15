@@ -89,6 +89,7 @@ final class PCLink: ObservableObject {
         get { modelByKey[activeKey] }
         set {
             modelByKey[activeKey] = newValue
+            rememberSDXL(newValue)
             UserDefaults.standard.set(newValue, forKey: activeKey == "mypc" ? "pc.model" : "pc.model." + activeKey)
         }
     }
@@ -181,6 +182,7 @@ final class PCLink: ObservableObject {
     /// The PC model to use: the remembered one if the PC still has it, else the first.
     var effectiveModel: String? {
         if let m = model, m == PCLink.qwenModelID { return lists.qwenReady ? m : lists.checkpoints.first }
+        if let m = model, let t = TurboModel(rawValue: m) { return t.installed(lists) ? m : lists.checkpoints.first }
         if let m = model, lists.checkpoints.isEmpty || lists.checkpoints.contains(m) { return m }
         return lists.checkpoints.first
     }
@@ -231,7 +233,7 @@ final class PCLink: ObservableObject {
             if refreshLists {
                 // Test connection: a fresh server session (re-upload avatars, warm up again).
                 serverSession.removeAll()
-                warmed.remove(key)
+                resetWarm(key)
                 warmUp()
             }
             return true

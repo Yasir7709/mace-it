@@ -50,6 +50,12 @@ struct ComfyLists: Codable, Equatable {
     var ipAdapter: Bool? = nil
     /// The Fooocus inpaint patch nodes (comfyui-inpaint-nodes) are installed.
     var inpaintPatch: Bool? = nil
+    /// Diffusion models / text encoders (Z-Image, Krea), the CLIPLoader types and which of
+    /// the nodes those graphs need exist (nil = not read yet).
+    var unets: [String]? = nil
+    var clips: [String]? = nil
+    var clipTypes: [String]? = nil
+    var nodes: [String]? = nil
 
     /// Qwen Image 2.1 Turbo edit is installed (the old Qwen-Image-Edit nodes don't count).
     var qwenReady: Bool { qwenUnet != nil && qwenClip != nil && qwenVae != nil && qwenNode == "TextEncodeQwenImage21" }
@@ -110,7 +116,6 @@ final class ComfyActivity: @unchecked Sendable {
     func markSampling() {
         lock.lock(); defer { lock.unlock() }
         sampling = true
-        if startedAt == nil { startedAt = Date() }
         if samplingAt == nil { samplingAt = Date() }
     }
 
@@ -305,9 +310,24 @@ struct ComfyClient: Sendable {
         // Qwen Image 2.1 Turbo edit: its own nodes and files (never the old Qwen-Image-Edit nodes).
         out.qwenNode = nil
         out.qwenLightning = nil
+        // Diffusion models and text encoders (Qwen, Z-Image, Krea) and the CLIPLoader types.
+        let unetInfo: Any? = try? await json("/object_info/UNETLoader", timeout: 10)
+        let clipInfo: Any? = try? await json("/object_info/CLIPLoader", timeout: 10)
+        let unets: [String] = unetInfo.map { ComfyClient.options($0, node: "UNETLoader", input: "unet_name") } ?? []
+        let clips: [String] = clipInfo.map { ComfyClient.options($0, node: "CLIPLoader", input: "clip_name") } ?? []
+        out.unets = unets
+        out.clips = clips
+        out.clipTypes = clipInfo.map { ComfyClient.options($0, node: "CLIPLoader", input: "type") } ?? []
+        // The nodes the Z-Image / Krea graphs need (only when one of them is installed).
+        if TurboModel.allCases.contains(where: { $0.installed(out) }) {
+            var have: [String] = []
+            for n in ["UNETLoader", "CLIPLoader", "VAELoader", "EmptySD3LatentImage", "KSampler", "CLIPTextEncode",
+                      "VAEDecode", "ModelSamplingAuraFlow"] {
+                if await exists(n) { have.append(n) }
+            }
+            out.nodes = have
+        }
         if await exists("TextEncodeQwenImage21"), await exists("QwenImage21Cache") {
-            let unets: [String] = (try? await json("/object_info/UNETLoader", timeout: 10)).map { ComfyClient.options($0, node: "UNETLoader", input: "unet_name") } ?? []
-            let clips: [String] = (try? await json("/object_info/CLIPLoader", timeout: 10)).map { ComfyClient.options($0, node: "CLIPLoader", input: "clip_name") } ?? []
             out.qwenUnet = ComfyClient.pick(unets, prefix: "qwen_image_2.1_turbo")
             out.qwenClip = ComfyClient.pick(clips, prefix: "qwen3vl_8b")
             out.qwenVae = ComfyClient.pick(out.vaes, prefix: "qwen_image_2.1_vae")
@@ -417,6 +437,9 @@ struct ComfyClient: Sendable {
             let task = URLSession.shared.webSocketTask(with: ws)
             task.resume()
             socket = task
+            // The WebSocket must be open before the job is sent, or ComfyUI's
+            // "execution_start" for it is missed (and "Waiting in queue" / "Loading models" are wrong).
+            await ComfyClient.waitForSocket(task)
         }
         defer { socket?.cancel(with: .goingAway, reason: nil) }
         let sent = Date()
@@ -613,8 +636,14 @@ struct ComfyClient: Sendable {
                 let m = (data["max"] as? NSNumber)?.intValue ?? 0
                 if m > 0 { onEvent(.progress(step: v, total: m)) }
             case "executing":
-                // node = null: the whole job is done.
-                if data["node"] is NSNull || (data.keys.contains("node") && data["node"] == nil) { activity.markDone() }
+                // node = null: the whole job is done; a node: it runs (started, if missed).
+                if data["node"] is NSNull || (data.keys.contains("node") && data["node"] == nil) {
+                    activity.markDone()
+                } else if !node.isEmpty {
+                    activity.markStarted()
+                }
+            case "execution_cached":
+                activity.markStarted()
             case "executed", "execution_success", "execution_error", "execution_interrupted":
                 activity.markDone()
             default:
@@ -629,6 +658,38 @@ struct ComfyClient: Sendable {
             if type == 1 { onEvent(.preview(d.subdata(in: (d.startIndex + 8)..<d.endIndex))) }
         @unknown default:
             break
+        }
+    }
+}
+
+// MARK: WebSocket ready before sending
+
+/// Resumes a continuation once (the pong or the time limit, whichever comes first).
+final class OnceGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cont: CheckedContinuation<Void, Never>?
+
+    func set(_ c: CheckedContinuation<Void, Never>) {
+        lock.lock(); cont = c; lock.unlock()
+    }
+
+    func fire() {
+        lock.lock()
+        let c = cont
+        cont = nil
+        lock.unlock()
+        c?.resume()
+    }
+}
+
+extension ComfyClient {
+    /// Waits until the WebSocket answers a ping (the handshake is done), at most 3 s.
+    static func waitForSocket(_ task: URLSessionWebSocketTask) async {
+        let gate = OnceGate()
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            gate.set(c)
+            task.sendPing { (_: Error?) in gate.fire() }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 3) { gate.fire() }
         }
     }
 }

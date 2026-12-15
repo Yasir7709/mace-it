@@ -49,9 +49,15 @@ struct ThemedMenuItem: Identifiable {
     var leading: AnyView? = nil
     var isDivider: Bool = false
     var action: () -> Void = {}
+    /// A small grey note (several lines, not tappable).
+    var isNote: Bool = false
 
     static func divider() -> ThemedMenuItem {
         ThemedMenuItem(title: "", isDivider: true)
+    }
+
+    static func note(_ text: String) -> ThemedMenuItem {
+        ThemedMenuItem(title: text, isNote: true)
     }
 }
 
@@ -182,6 +188,8 @@ struct ThemedMenuRows: View {
             ForEach(items) { (item: ThemedMenuItem) in
                 if item.isDivider {
                     Rectangle().fill(Theme.border).frame(height: 0.5).padding(.vertical, 3)
+                } else if item.isNote {
+                    ThemedMenuNote(text: item.title)
                 } else {
                     ThemedMenuRow(item: item) {
                         dismiss()
@@ -885,5 +893,20 @@ extension View {
     /// Put on every screen root and sheet root (see PopupCenter).
     func themedPopupHost() -> some View {
         modifier(ThemedPopupHost())
+    }
+}
+
+/// A small grey note inside a menu (wraps to several lines).
+struct ThemedMenuNote: View {
+    let text: String
+
+    var body: some View {
+        Text(text)
+            .font(.system(size: 12))
+            .foregroundStyle(Theme.textTertiary)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

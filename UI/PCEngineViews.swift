@@ -390,6 +390,15 @@ extension PCLink {
                 if self?.mode == .phone && self?.isCloud == false { self?.mode = .pc }
             }))
         }
+        // Z-Image Turbo / Krea 2 Turbo: only when their files are on this server (text-to-image).
+        for t in TurboModel.allCases where t.installed(lists) {
+            items.append(ThemedMenuItem(title: t.title + " (text-to-image)", subtitle: "Recommended: " + t.recommended,
+                                        systemImage: icon, selected: isActive && current == t.rawValue,
+                                        action: { [weak self] in
+                self?.model = t.rawValue
+                if self?.mode == .phone && self?.isCloud == false { self?.mode = .pc }
+            }))
+        }
         for name in lists.checkpoints {
             items.append(ThemedMenuItem(title: PCLink.displayName(name),
                                         subtitle: (PCLink.isSDXLName(name) ? "SDXL · " : "SD 1.5 · ") + serverName,
@@ -794,6 +803,23 @@ struct ServerQualityNote: View {
             Text("Made on \(pc.serverName) · times from its last jobs")
                 .font(Theme.caption)
                 .foregroundStyle(Theme.textTertiary)
+        }
+    }
+}
+
+/// Quality card with Z-Image Turbo / Krea 2 Turbo picked: their recommended settings.
+struct TurboModelNote: View {
+    let model: TurboModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(model.title) · recommended settings")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+            Text(model.recommended + " · natural-sentence prompt · no negative prompt. Text-to-image only (not used in chat). The first picture reloads the model.")
+                .font(Theme.caption)
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 }

@@ -1280,3 +1280,39 @@ character's seed, so chat pictures start from the same look.
   active, a tiny SDXL + Qwen 2.1 job (1 step, 256×256, thrown away) loads the models in
   the background. The chat header shows "Warming up Cloud GPU…" and sending is never
   blocked.
+
+## Update: chat pictures (edit / remix / new), chat history select, Z-Image & Krea
+
+- **Pictures in chat** (chat menu, per chat): "SDXL only (fast)" (default) or "SDXL + Qwen
+  edits (slower when switching)", with the note "Switching between SDXL and Qwen reloads
+  the model (~20 s on a 32 GB GPU)." Chat pictures always use the server's SDXL checkpoint
+  (Imagine's server model when it's a checkpoint, else the last SDXL picked there), never
+  Qwen / Z-Image / Krea text-to-image. This fixes "new picture made with Qwen while Info
+  said SDXL".
+- **Three modes in the `<pic>` line:** `edit` (small non-explicit change: SDXL img2img from
+  the previous picture at the character's Edit strength 0.3–0.6, default 0.45; or Qwen 2.1
+  edit with "SDXL + Qwen edits"), `remix` (same pose / place / framing, clothing changed:
+  SDXL img2img, Remix strength 0.4–0.8, default 0.6, same size), `new` (SDXL text-to-image;
+  appearance → act / position → camera / POV → outfit / place → quality tags). SDXL lines
+  are short Danbooru tags; Qwen edit lines one natural sentence. The app switches
+  automatically: a sexual act or position (in the `<pic>` line or your message) → new;
+  undressing / nudity in the same pose → remix. Explicit content never goes to Qwen.
+- **Face:** a Qwen edit whose previous picture shows a face gets no avatar ("Edit <image1>.
+  Keep the same person, face, hair and body exactly as in <image1>."); the avatar face crop
+  is image_2 only when it doesn't.
+- **Warm-up / queue:** only the engines the chat uses are warmed up. Before a real picture,
+  waiting warm-ups are removed from ComfyUI's queue and a running warm-up for another
+  engine is interrupted. A newer chat picture drops an older one of the same chat that
+  hasn't started.
+- **Timing:** the WebSocket is open before the job is sent. "Waiting in queue" = sent →
+  execution_start, "Loading models" = execution_start → first sampler step; over 3 s Info
+  says "Model was reloaded (engine switched)". "Ahead in queue: N" from GET /queue.
+- **Info** for chat pictures: mode and why (model / auto switch), engine actually used,
+  references (previous picture / avatar / none), denoise, seed; the Mode row says Edit for
+  edits.
+- **Chat history:** Select → tap chats to check them, Select all / Cancel, "Delete (N)" with
+  one confirmation. Deleting a chat also deletes its chat pictures you didn't save (Save →
+  Photos) and that no other chat shows.
+- **Z-Image Turbo / Krea 2 Turbo** (Cloud GPU, Imagine text-to-image only): listed when their
+  files are on the server, with recommended settings; natural-sentence prompt, no negative;
+  missing nodes show "This server's ComfyUI doesn't have <node>; update ComfyUI".

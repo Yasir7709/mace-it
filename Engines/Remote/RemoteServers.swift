@@ -136,7 +136,7 @@ final class RemoteServers: ObservableObject {
         if PCLink.shared.activeCloudID == id, case .connected = PCLink.shared.status(for: id) {
             PCLink.shared.serverSession.removeAll()
             PCLink.shared.listsAt[id] = Date()
-            PCLink.shared.warmed.remove(id)
+            PCLink.shared.resetWarm(id)
             PCLink.shared.warmUp()
         }
     }

@@ -154,7 +154,7 @@ final class ChatController: ObservableObject {
     func appeared() {
         isVisible = true
         // A character chat opened while the Cloud GPU makes pictures: warm it up (background).
-        if PCLink.shared.isCloud && characters.currentCharacter?.isAssistantChat != true { PCLink.shared.warmUp() }
+        if PCLink.shared.isCloud && characters.currentCharacter?.isAssistantChat != true { warmUpPictures() }
         reloadSoon()
     }
 
@@ -362,7 +362,7 @@ final class ChatController: ObservableObject {
 
     /// Character picker: opens that character's most recent chat (or a new one).
     func selectCharacter(_ id: UUID) {
-        if PCLink.shared.isCloud { PCLink.shared.warmUp() }
+        if PCLink.shared.isCloud { warmUpPictures(soon: true) }
         if isReplying { replyTask?.cancel() }
         cancelEdit()
         characters.selectCharacter(id)
@@ -892,7 +892,7 @@ final class ChatController: ObservableObject {
 
     /// Queues the picture for a reply (the generation queue does the rest).
     func requestPicture(replyID: UUID, character: ChatCharacter, scene: String, userText: String, newSeed: Bool,
-                        extraNotes: String = "", pose overridePose: PoseState? = nil) {
+                        extraNotes: String = "", pose overridePose: PoseState? = nil, leadingTags: [String] = []) {
         guard let generator = generator, let models = models, let settingsStore = settingsStore,
               let gallery = gallery else { return }
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(scene)
@@ -922,8 +922,9 @@ final class ChatController: ObservableObject {
         let poses = poseBefore(replyID)
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene,
                                                            outfit: outfitBefore(replyID), pose: overridePose ?? poses.now,
-                                                           style: style, settings: base)
-        let prompt = built.positive
+                                                           style: style, settings: base, leading: leadingTags)
+        // Every tag once (the first one is kept).
+        let prompt = ScenePic.dedupeTags(built.positive)
         var settings = ChatController.pictureSettings(base: base, character: character, model: model)
         settings.negativePrompt = built.negative
         // A fixed seed keeps the same composition: a new pose or view gets a new seed.
@@ -946,13 +947,23 @@ final class ChatController: ObservableObject {
         if generator.chatExtras[replyID.uuidString]?.fast == true, model?.isSDXL == true {
             ChatController.applyFastPreset(settings: &settings, loras: &loras, models: models)
         }
+        // edit / remix: SDXL img2img from the previous picture (its seed, the character's denoise).
+        if let x = generator.chatExtras[replyID.uuidString], let src = x.sdxlSource,
+           let source = UIImage(contentsOfFile: src.path) {
+            settings.strength = x.denoise ?? character.chatEditDenoise
+            if let prev = gallery.items.first(where: { $0.imageURL == src }) { settings.seed = Int(prev.metadata.seed) }
+            enqueuePicture(replyID: replyID, character: character, scene: scene, prompt: prompt,
+                           settings: settings, model: model, loras: loras, notes: notes, source: source)
+            return
+        }
         enqueuePicture(replyID: replyID, character: character, scene: scene, prompt: prompt,
                        settings: settings, model: model, loras: loras, notes: notes)
     }
 
     /// Puts a chat picture in the generation queue (the chat model goes out of memory first).
     private func enqueuePicture(replyID: UUID, character: ChatCharacter, scene: String, prompt: String,
-                                settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA], notes: String) {
+                                settings: GenerationSettings, model: ImportedModel?, loras: [ImportedLoRA], notes: String,
+                                source: UIImage? = nil) {
         guard let generator = generator, let gallery = gallery else { return }
         characters.update(replyID) { (e: inout ChatEntry) in
             e.imageStatus = .queued
@@ -964,7 +975,8 @@ final class ChatController: ObservableObject {
         clearTag(replyID.uuidString)
         // Never stop a reply that is still streaming on this iPhone.
         if !(isReplying && !PCChat.shared.routing) { engine.unload() }
-        let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
+        let ok = generator.enqueue(prompt: prompt, mode: source == nil ? .generate : .edit, inputImage: source, mask: nil,
+                                   settings: settings,
                                    model: model, loras: loras, gallery: gallery,
                                    tag: replyID.uuidString, characterName: character.name,
                                    promptNotes: notes.isEmpty ? nil : notes,
@@ -1756,17 +1768,46 @@ extension ChatController {
     fileprivate func picInstruction(_ replyID: UUID) -> String {
         guard picEnabled.contains(replyID), let conv = conversation(containing: replyID)?.id else { return "" }
         let s = ChatPictureSettings.shared
+        let qwenEdits: Bool = s.engine(conv) == .sdxlQwen && PCLink.shared.isActive && PCLink.shared.lists(for: PCLink.shared.activeKey).qwenReady
         guard let rule = ScenePic.instruction(mode: s.mode(conv), forced: picForced.contains(replyID),
                                               hasPrevious: s.state(conv).lastPictureID != nil,
-                                              lastView: s.state(conv).lastView) else { return "" }
+                                              lastView: s.state(conv).lastView, qwenEdits: qwenEdits) else { return "" }
         return "\n\n" + rule
+    }
+
+    /// The person's message this reply answers ("" if none).
+    fileprivate func userText(before replyID: UUID) -> String {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        guard let i = entries.firstIndex(where: { $0.id == replyID }) else { return "" }
+        return entries[..<i].last { $0.role == .user }?.text ?? ""
+    }
+
+    /// One chat picture at a time per chat: older pictures of this chat that haven't started
+    /// yet leave the queue (a newer message needs a picture).
+    fileprivate func dropOlderWaitingPictures(conversation conv: UUID, newer replyID: UUID) {
+        guard let generator = generator else { return }
+        let entries: [ChatEntry] = characters.entries(conversation: conv)
+        for e in entries where e.id != replyID && e.imageStatus == .queued {
+            let tag: String = e.id.uuidString
+            if generator.isQueued(tag: tag) {
+                generator.cancelTagged(tag)
+                characters.update(e.id) { (x: inout ChatEntry) in
+                    x.imageStatus = .failed
+                    x.imageNote = "Skipped: a newer picture replaced it."
+                }
+                JobBreadcrumb.finish(tag: tag)
+            } else if generator.activeTag == tag {
+                generator.dropIfNotStartedOnServer(tag: tag)
+            }
+        }
     }
 
     /// The <pic> line closed while the reply streams: the picture job starts right away (on
     /// the active picture server), with the same look (appearance + outfit + scene state).
-    func startScenePicture(replyID: UUID, pic: PicLine) {
+    func startScenePicture(replyID: UUID, pic line: PicLine) {
         guard let character = characterOwning(replyID), let conv = conversation(containing: replyID)?.id else { return }
-        if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(pic.text) {
+        let said: String = userText(before: replyID)
+        if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(line.text) || ChatPrompts.mentionsMinor(said) {
             characters.update(replyID) { (e: inout ChatEntry) in
                 e.imageStatus = .refused
                 e.imageNote = "No picture: images of anyone under 18 are never made."
@@ -1779,45 +1820,49 @@ extension ChatController {
         let previous: URL? = state.lastPictureID.flatMap { (id: String) -> URL? in
             gallery?.items.first { $0.id == id }?.imageURL
         }
+        // The app's own check: a sexual act or position → new; undressing / nudity in the same
+        // pose → remix; otherwise the model's choice.
+        let decided = ScenePic.decide(line, userText: said, hasPrevious: previous != nil)
+        var pic = line
+        pic.mode = decided.mode
         let qwenReady: Bool = PCLink.shared.isActive && PCLink.shared.lists.qwenReady
-        let useQwen: Bool = pic.mode == .edit && engineChoice != .sdxl && previous != nil && qwenReady
-        // SDXL: new = the tags; edit = the scene state's tags + the instruction.
-        // View / pose only from this <pic> line; the scene state adds outfit, place and time.
-        let scene: String
-        if pic.mode == .edit {
-            let base: String = ScenePic.stateTags(state)
-            scene = base.isEmpty ? pic.text : base + ", " + pic.text
-            let l = pic.text.lowercased()
-            if l.contains("back") && (l.contains("turn") || l.contains("show") || l.contains("behind")) {
-                state.lastView = ["from behind", state.location].filter { !$0.isEmpty }.joined(separator: ", ")
-            } else if l.contains("face") || l.contains("front") || l.contains("turn around") {
-                state.lastView = ["front view, looking at viewer", state.location].filter { !$0.isEmpty }.joined(separator: ", ")
-            }
-        } else {
-            scene = ScenePic.withDefaultView(pic.text)
-            state = ScenePic.updated(state, tags: scene)
-        }
+        let explicit: Bool = ScenePic.isExplicit(pic.text) || ScenePic.isExplicit(said)
+        // Explicit content never goes to Qwen.
+        let useQwen: Bool = pic.mode == .edit && engineChoice == .sdxlQwen && previous != nil && qwenReady && !explicit
+        let made = ScenePic.sceneTags(pic, state: state)
+        state = made.state
+        state.lastTags = made.scene
         store.setState(state, conv)
-        let qwenNew: Bool = pic.mode == .new && store.qwenForNew(conv) && qwenReady
-        var notes: [String] = [pic.raw]
-        var engineLine = "Mode: \(pic.mode.rawValue) · engine: " + (useQwen || qwenNew ? "Qwen Image 2.1 Turbo" : "SDXL")
-        if engineChoice == .qwen && !useQwen { engineLine += " (Qwen edit isn't available here)" }
-        notes.append(engineLine)
+        var notes: [String] = [line.raw]
+        notes.append("Picture mode: \(pic.mode.rawValue) · chosen by: \(decided.reason)")
+        if engineChoice == .sdxlQwen && pic.mode == .edit && !useQwen {
+            notes.append(explicit ? "Qwen not used: explicit content never goes to Qwen" : "Qwen not used: not available on this server")
+        }
         notes.append("Scene: " + state.summary)
         if let t = replyStartedAt[replyID] {
             notes.append(String(format: "Picture started %.1f s after the message", Date().timeIntervalSince(t)))
         }
         var extra = ChatPictureExtra()
-        extra.size = ScenePic.size(for: scene)
+        extra.isChat = true
+        extra.picMode = pic.mode
+        extra.modeReason = decided.reason
+        extra.size = ScenePic.size(for: made.scene)
         if useQwen {
-            extra.qwenInstruction = pic.text
+            extra.qwenInstruction = ScenePic.naturalSentence(pic.text)
             extra.previousImage = previous
+            extra.faceRef = character.avatarURL
+        } else if pic.mode != .new, let prev = previous {
+            // SDXL img2img from the previous picture, at its size.
+            extra.sdxlSource = prev
+            extra.denoise = pic.mode == .edit ? character.chatEditDenoise : character.chatRemixDenoise
+            if let size = PCImages.pixelSize(prev) { extra.size = size }
+            notes.append(String(format: "Denoise: %.2f", extra.denoise ?? 0))
         }
-        extra.qwenGenerate = qwenNew
-        // The avatar: image_2 for Qwen 2.1, or an IP-Adapter face reference for SDXL.
-        if PCLink.shared.isActive, useQwen || PCLink.shared.lists.ipAdapter == true, let avatar = character.avatarURL {
+        // SDXL: the avatar as an IP-Adapter face reference when the server has it.
+        if !useQwen, PCLink.shared.isActive, PCLink.shared.lists.ipAdapter == true, let avatar = character.avatarURL {
             extra.faceRef = avatar
         }
+        dropOlderWaitingPictures(conversation: conv, newer: replyID)
         generator?.chatExtras[replyID.uuidString] = extra
         warnSamePCOnce()
         characters.update(replyID) { (e: inout ChatEntry) in
@@ -1826,9 +1871,12 @@ extension ChatController {
             e.wantsPicture = true
         }
         let notesText: String = notes.joined(separator: "\n")
+        let scene: String = made.scene
+        let leading: [String] = made.leading
         let go: () -> Void = { [weak self] in
             self?.requestPicture(replyID: replyID, character: character, scene: scene, userText: "", newSeed: false,
-                                 extraNotes: notesText, pose: PosePrompt.apply(message: scene, to: PoseState()))
+                                 extraNotes: notesText, pose: PosePrompt.apply(message: scene, to: PoseState()),
+                                 leadingTags: leading)
         }
         // A server makes it at once; iPhone chat + iPhone pictures share the memory, so the
         // picture starts when the reply is done.
@@ -1871,5 +1919,60 @@ extension ChatController {
         var h: UInt32 = 2166136261
         for b in id.uuidString.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
         return Int(h % 2_000_000_000)
+    }
+}
+
+extension ChatController {
+    /// Warm up only the engines this chat's "Pictures in chat" setting uses.
+    func warmUpPictures(soon: Bool = false) {
+        guard PCLink.shared.isCloud else { return }
+        let run: () -> Void = { [weak self] in
+            guard let self = self, self.characters.currentCharacter?.isAssistantChat != true else { return }
+            PCLink.shared.warmUpForChat(ChatPictureSettings.shared.engine(self.characters.currentConversationID))
+        }
+        // After a character switch the new chat is open a moment later.
+        if soon { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: run) } else { run() }
+    }
+}
+
+/// Chat pictures the person saved (Save → Photos): kept when their chat is deleted.
+enum ChatPictureKeep {
+    private static let key = "chatpic.kept"
+
+    static func mark(_ fileName: String) {
+        var list: [String] = UserDefaults.standard.stringArray(forKey: key) ?? []
+        guard !list.contains(fileName) else { return }
+        list.append(fileName)
+        UserDefaults.standard.set(list, forKey: key)
+    }
+
+    static func isKept(_ fileName: String) -> Bool {
+        (UserDefaults.standard.stringArray(forKey: key) ?? []).contains(fileName)
+    }
+}
+
+extension ChatController {
+    /// Deletes chats (one confirmation in the history drawer) and their chat pictures that
+    /// weren't saved (Save → Photos); a picture another chat still shows stays.
+    func deleteConversations(_ ids: [UUID]) {
+        let gone: Set<UUID> = Set(ids)
+        var files: Set<String> = []
+        for id in ids {
+            for e in characters.entries(conversation: id) {
+                if let f = e.imageFile { files.insert(f) }
+            }
+        }
+        for id in ids { deleteConversation(id) }
+        var stillUsed: Set<String> = []
+        for c in characters.conversations where !gone.contains(c.id) {
+            for e in c.messages { if let f = e.imageFile { stillUsed.insert(f) } }
+        }
+        guard let gallery = gallery else { return }
+        for f in files where !stillUsed.contains(f) && !ChatPictureKeep.isKept(f) {
+            if let item = gallery.items.first(where: { $0.id == f }) {
+                gallery.delete(item)
+                PCFileCache.shared.files[f] = nil
+            }
+        }
     }
 }

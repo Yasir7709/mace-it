@@ -10,6 +10,9 @@ struct ChatHistoryDrawer: View {
     @State private var renaming: ChatConversation?
     @State private var renameText = ""
     @State private var deleting: ChatConversation?
+    @State private var selecting = false
+    @State private var selection: Set<UUID> = []
+    @State private var confirmBulk = false
 
     var body: some View {
         GeometryReader { (geo: GeometryProxy) in
@@ -26,7 +29,9 @@ struct ChatHistoryDrawer: View {
                                  onRename: { (c: ChatConversation) in startRename(c) },
                                  onPin: { (c: ChatConversation) in characters.togglePin(c.id) },
                                  onDelete: { (c: ChatConversation) in deleting = c },
-                                 onModels: { openModels() })
+                                 onModels: { openModels() },
+                                 selecting: $selecting, selection: $selection,
+                                 onDeleteSelected: { confirmBulk = true })
                     .frame(width: width)
                     .offset(x: shown ? 0 : -width - 20)
             }
@@ -37,12 +42,22 @@ struct ChatHistoryDrawer: View {
             renaming = nil
         }
         .themedConfirm(isPresented: deleteBinding, title: "Delete this chat?",
-                       message: "The messages are removed. Pictures stay in the Gallery.",
+                       message: "The messages and the chat's pictures you didn't save are removed.",
                        confirmTitle: "Delete") {
             if let c = deleting {
-                withAnimation(appSpring) { chat.deleteConversation(c.id) }
+                withAnimation(appSpring) { chat.deleteConversations([c.id]) }
             }
             deleting = nil
+        }
+        .themedConfirm(isPresented: $confirmBulk, title: "Delete \(selection.count) chat\(selection.count == 1 ? "" : "s")?",
+                       message: "This can't be undone.", confirmTitle: "Delete") {
+            let ids: [UUID] = Array(selection)
+            Haptics.light()
+            withAnimation(appSpring) {
+                chat.deleteConversations(ids)
+                selection = []
+                selecting = false
+            }
         }
         .onAppear {
             withAnimation(.spring(response: 0.36, dampingFraction: 0.86)) { shown = true }
@@ -100,26 +115,32 @@ struct ChatHistoryPanel: View {
     let onPin: (ChatConversation) -> Void
     let onDelete: (ChatConversation) -> Void
     let onModels: () -> Void
+    @Binding var selecting: Bool
+    @Binding var selection: Set<UUID>
+    let onDeleteSelected: () -> Void
     @EnvironmentObject private var characters: CharacterStore
 
     private var groups: [ChatHistoryGroup] {
         ChatHistoryGroup.make(from: characters.sortedConversations, search: search)
     }
 
+    private var allIDs: [UUID] {
+        groups.flatMap { (g: ChatHistoryGroup) -> [UUID] in g.items.map { $0.id } }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Chats")
-                    .font(.system(size: 22, weight: .bold))
-                    .foregroundStyle(Theme.textPrimary)
-                Spacer()
-                ThemedCloseButton(action: onClose)
-            }
+            ChatHistoryHeader(selecting: $selecting, selection: $selection, allIDs: allIDs, onClose: onClose)
             ChatSearchField(text: $search)
-            ThemedPillButton(title: "New chat", systemImage: "square.and.pencil", style: .gradient, height: 42,
-                             action: onNewChat)
+            if selecting {
+                ChatDeleteSelectedButton(count: selection.count, action: onDeleteSelected)
+            } else {
+                ThemedPillButton(title: "New chat", systemImage: "square.and.pencil", style: .gradient, height: 42,
+                                 action: onNewChat)
+            }
             ChatHistoryList(groups: groups, currentID: characters.currentConversationID,
-                            onOpen: onOpen, onRename: onRename, onPin: onPin, onDelete: onDelete)
+                            onOpen: onOpen, onRename: onRename, onPin: onPin, onDelete: onDelete,
+                            selecting: selecting, selection: $selection)
             ChatDrawerModelsRow(action: onModels)
         }
         .padding(.horizontal, 16)
@@ -203,6 +224,8 @@ struct ChatHistoryList: View {
     let onRename: (ChatConversation) -> Void
     let onPin: (ChatConversation) -> Void
     let onDelete: (ChatConversation) -> Void
+    var selecting: Bool = false
+    @Binding var selection: Set<UUID>
 
     var body: some View {
         if groups.isEmpty {
@@ -232,12 +255,13 @@ struct ChatHistoryList: View {
     }
 
     private func row(_ c: ChatConversation) -> some View {
-        ChatHistoryRow(conversation: c, selected: c.id == currentID)
+        ChatHistoryRow(conversation: c, selected: !selecting && c.id == currentID,
+                       checked: selecting ? selection.contains(c.id) : nil)
             .listRowInsets(EdgeInsets(top: 3, leading: 0, bottom: 3, trailing: 0))
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
             .contentShape(Rectangle())
-            .onTapGesture { onOpen(c) }
+            .onTapGesture { tap(c) }
             .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                 Button { onDelete(c) } label: { Label("Delete", systemImage: "trash") }
                     .tint(Theme.danger)
@@ -253,12 +277,21 @@ struct ChatHistoryList: View {
             }
             .tint(Color.primary)
     }
+
+    /// Select mode: a tap toggles the checkmark; otherwise it opens the chat.
+    private func tap(_ c: ChatConversation) {
+        guard selecting else { onOpen(c); return }
+        Haptics.light()
+        if selection.contains(c.id) { selection.remove(c.id) } else { selection.insert(c.id) }
+    }
 }
 
 /// Avatar, title, last message, time.
 struct ChatHistoryRow: View {
     let conversation: ChatConversation
     let selected: Bool
+    /// Select mode: checked or not (nil = not selecting).
+    var checked: Bool? = nil
     @EnvironmentObject private var characters: CharacterStore
 
     private var timeText: String {
@@ -269,6 +302,9 @@ struct ChatHistoryRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
+            if let on = checked {
+                ChatSelectCheck(on: on)
+            }
             ChatAvatar(character: characters.effectiveCharacter(conversation: conversation.id) ?? characters.character(conversation.characterID), size: 36)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
@@ -327,5 +363,94 @@ struct ChatDrawerModelsRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(PressableStyle())
+    }
+}
+
+/// "Chats" + Select + close; in select mode "Select all" and "Cancel".
+struct ChatHistoryHeader: View {
+    @Binding var selecting: Bool
+    @Binding var selection: Set<UUID>
+    let allIDs: [UUID]
+    let onClose: () -> Void
+
+    private var allSelected: Bool { !allIDs.isEmpty && Set(allIDs).isSubset(of: selection) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(selecting ? "\(selection.count) selected" : "Chats")
+                .font(.system(size: 22, weight: .bold))
+                .foregroundStyle(Theme.textPrimary)
+                .lineLimit(1)
+            Spacer(minLength: 6)
+            if selecting {
+                ChatHeaderPill(title: allSelected ? "Select none" : "Select all") {
+                    Haptics.light()
+                    selection = allSelected ? [] : Set(allIDs)
+                }
+                ChatHeaderPill(title: "Cancel") {
+                    withAnimation(appSpring) {
+                        selecting = false
+                        selection = []
+                    }
+                }
+            } else {
+                ChatHeaderPill(title: "Select") {
+                    Haptics.light()
+                    withAnimation(appSpring) { selecting = true }
+                }
+                .disabled(allIDs.isEmpty)
+                ThemedCloseButton(action: onClose)
+            }
+        }
+    }
+}
+
+/// A small glass pill in the drawer header.
+struct ChatHeaderPill: View {
+    let title: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.textPrimary)
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .background(Capsule().fill(.ultraThinMaterial))
+                .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
+        }
+        .buttonStyle(PressableStyle())
+    }
+}
+
+/// "Delete (N)" (red, off until something is selected).
+struct ChatDeleteSelectedButton: View {
+    let count: Int
+    let action: () -> Void
+
+    var body: some View {
+        ThemedPillButton(title: "Delete (\(count))", systemImage: "trash", style: .destructive, height: 42, action: action)
+            .disabled(count == 0)
+            .opacity(count == 0 ? 0.45 : 1)
+    }
+}
+
+/// The round checkmark in select mode (gradient when checked).
+struct ChatSelectCheck: View {
+    let on: Bool
+
+    var body: some View {
+        ZStack {
+            if on {
+                Circle().fill(Theme.accentGradient)
+                Image(systemName: "checkmark")
+                    .font(.system(size: 11, weight: .bold))
+                    .foregroundStyle(Color.white)
+            } else {
+                Circle().stroke(Theme.textTertiary, lineWidth: 1.5)
+            }
+        }
+        .frame(width: 22, height: 22)
     }
 }

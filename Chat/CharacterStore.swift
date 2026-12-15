@@ -35,6 +35,12 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var isAssistant: Bool? = nil
     /// "female" (default) or "male".
     var gender: String? = nil
+    /// Chat pictures: SDXL img2img strength for "edit" (0.3–0.6) and "remix" (0.4–0.8).
+    var editDenoise: Double? = nil
+    var remixDenoise: Double? = nil
+
+    var chatEditDenoise: Double { min(0.6, max(0.3, editDenoise ?? 0.45)) }
+    var chatRemixDenoise: Double { min(0.8, max(0.4, remixDenoise ?? 0.6)) }
 
     var makesRandomPersonas: Bool { isRandomPersona == true }
     var isAssistantChat: Bool { isAssistant == true }

@@ -109,33 +109,4 @@ extension PCLink {
         Task { [weak self] in _ = await self?.test(refreshLists: false) }
     }
 
-    /// A tiny job per model (SDXL and Qwen 2.1: 1 step, 256×256, thrown away), so the first
-    /// real picture doesn't pay the full model load. Once per server session; never blocks.
-    func warmUp() {
-        let key = activeKey
-        guard isActive, !warmed.contains(key), !warming, let c = client else { return }
-        warmed.insert(key)
-        let l = lists
-        let checkpoint: String? = (model != nil && model != PCLink.qwenModelID ? model : nil) ?? l.checkpoints.first
-        let cloud = isCloud
-        warming = true
-        Task { [weak self] in
-            var graphs: [[String: Any]] = []
-            if let ckpt = checkpoint {
-                let spec = ComfyJobSpec(model: ckpt, loras: [], positive: "warm up", negative: "", width: 256, height: 256,
-                                        steps: 1, cfg: 1, sampler: "euler", scheduler: "normal", seed: 1, clipSkip: 1)
-                graphs.append(ComfyWorkflow.toTemp(ComfyWorkflow.txt2img(spec)))
-            }
-            if let q = ComfyWorkflow.qwenGenerate(lists: l, prompt: "warm up", width: 256, height: 256, batch: 1, seed: 1,
-                                                  sigmas: "1.0, 0") {
-                graphs.append(q)
-            }
-            for g in graphs {
-                if let result = try? await c.runJob(g, previews: false, onEvent: { (_: ComfyEvent) in }), cloud {
-                    await c.deleteHistory(result.promptID)
-                }
-            }
-            self?.warming = false
-        }
-    }
 }

@@ -582,7 +582,7 @@ enum PromptBuilder {
     /// then the photo style. Same for every model.
     static func chatPicture(character c: ChatCharacter, scene: String, outfit state: OutfitState,
                             pose: PoseState = PoseState(),
-                            style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
+                            style: ChatPromptStyle, settings: GenerationSettings, leading: [String] = []) -> BuiltPrompt {
         let safe = settings.safeMode
         var o: OutfitState = adopt(scene: scene, into: state)
         // "Take off your shirt / top" before the outfit was known: nothing else covers the
@@ -613,6 +613,8 @@ enum PromptBuilder {
         // A pose or focus asked for: normal appearance weight, so the face doesn't take over.
         if !appearance.isEmpty { parts.append(pose.hasPoseOrFocus ? appearance : "(\(appearance):1.2)") }
         if male && !containsPhrase(" " + appearance.lowercased() + " ", "man") { parts.append("man, male") }
+        // Chat <pic> "new": act and position, then camera / POV tags, right after the appearance.
+        parts.append(contentsOf: leading.filter { (t: String) -> Bool in !safe || !ScenePic.isExplicit(t) })
         parts.append(contentsOf: pose.weightedTags)
         if !trigger.isEmpty { parts.append(trigger) }
         if let tags = nudityTags(level, male: male) { parts.append(tags) }

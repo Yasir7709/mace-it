@@ -399,7 +399,38 @@ struct CharacterPictureCard: View {
                     .padding(.bottom, 8)
             }
             SettingsNote(text: "Pictures use the image model, LoRAs and quality chosen in Imagine. The character's LoRA is added on top (MLX models only).")
+            SettingsHairline()
+            CharacterDenoiseRow(title: "Edit strength", value: editBinding, range: 0.3...0.6)
+            CharacterDenoiseRow(title: "Remix strength", value: remixBinding, range: 0.4...0.8)
+            SettingsNote(text: "Chat pictures: \"edit\" (small change of the previous picture) and \"remix\" (same pose, clothing changed) are SDXL img2img from the previous picture. Higher = more change.")
         }
+    }
+
+    private var editBinding: Binding<Double> {
+        Binding(get: { draft.chatEditDenoise }, set: { (v: Double) in draft.editDenoise = v })
+    }
+
+    private var remixBinding: Binding<Double> {
+        Binding(get: { draft.chatRemixDenoise }, set: { (v: Double) in draft.remixDenoise = v })
+    }
+}
+
+/// "Edit strength  [slider]  0.45"
+struct CharacterDenoiseRow: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Text(title).font(Theme.body).foregroundStyle(Theme.textPrimary)
+            Slider(value: $value, in: range, step: 0.05).tint(Theme.accent)
+            Text(String(format: "%.2f", value))
+                .font(.system(size: 14, weight: .medium).monospacedDigit())
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 44, alignment: .trailing)
+        }
+        .frame(minHeight: 44)
     }
 }
 

@@ -204,7 +204,11 @@ enum ComfyWorkflow {
     }
 
     /// The instruction sent: with a face reference it names both images.
-    static func qwenInstruction(_ text: String, withFace: Bool) -> String {
+    /// Chat edits whose previous picture shows the face: no avatar, "keep the same person".
+    static func qwenInstruction(_ text: String, withFace: Bool, samePerson: Bool = false) -> String {
+        if samePerson && !withFace {
+            return "Edit <image1>. Keep the same person, face, hair and body exactly as in <image1>. " + text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
         guard withFace else { return text }
         let clothes: [String] = ["cloth", "outfit", "dress", "shirt", "top", "skirt", "jeans", "bikini", "wearing", "naked",
                                  "nude", "undress", "lingerie", "jacket", "pants", "shorts"]

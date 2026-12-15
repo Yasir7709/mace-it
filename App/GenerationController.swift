@@ -121,6 +121,11 @@ final class GenerationController: ObservableObject {
     var pendingServerCheck: Double?
     /// A Qwen edit from the Edit screen failed: the retry uses SDXL once.
     var qwenSkipOnce = false
+    /// The running server job: its prompt id, whether the server started it, and "don't
+    /// interrupt" (it was only taken out of the queue).
+    var pcPromptID: String?
+    var pcServerStarted = false
+    var pcSkipInterrupt = false
     /// Opens Settings (Servers) — set by RootView ("Edit address").
     var onOpenServers: (() -> Void)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).

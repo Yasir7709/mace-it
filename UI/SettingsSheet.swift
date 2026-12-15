@@ -159,14 +159,16 @@ struct QualityCard: View {
 
     private var isCustom: Bool { settingsStore.settings.qualityLevel == nil }
     /// A server (Cloud GPU / My PC) makes the pictures: its own presets and timings.
-    private var onServer: Bool { pc.isActive && !pc.usesQwenModel }
+    private var onServer: Bool { pc.isActive && !pc.usesNonSDXLModel }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             QualityOptionsStrip(options: options, selectedID: selectedID) { (option: QualityOption) in
                 select(option)
             }
-            if onServer {
+            if pc.isActive, let t = pc.turboModel {
+                TurboModelNote(model: t)
+            } else if onServer {
                 ServerQualityNote()
             } else if speed != nil {
                 Text("A speed LoRA is on, so every level uses its steps. Turn it off for the normal levels.")

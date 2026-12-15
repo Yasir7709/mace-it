@@ -47,13 +47,15 @@ enum QualityTags {
     }
 
     /// The prompt and negative with this family's tags (positive at the start, missing only).
-    static func apply(positive: String, negative: String, name: String, style: SDXLStyle? = nil) -> (positive: String, negative: String) {
+    static func apply(positive: String, negative: String, name: String, style: SDXLStyle? = nil,
+                      atEnd: Bool = false) -> (positive: String, negative: String) {
         guard enabled, let fam = family(name: name, style: style), fam != .realistic else { return (positive, negative) }
         let pos: [String] = fam == .pony ? ponyPositive : animePositive
         let neg: [String] = fam == .pony ? ponyNegative : animeNegative
         let have: Set<String> = Set(tags(positive).map { plain($0) })
         let missing: [String] = pos.filter { !have.contains($0) }
-        let newPositive: String = missing.isEmpty ? positive : missing.joined(separator: ", ") + ", " + positive
+        let newPositive: String = missing.isEmpty ? positive
+            : (atEnd ? positive + ", " + missing.joined(separator: ", ") : missing.joined(separator: ", ") + ", " + positive)
         let haveNeg: Set<String> = Set(tags(negative).map { plain($0) })
         let missingNeg: [String] = neg.filter { !haveNeg.contains($0) }
         let base = negative.trimmingCharacters(in: .whitespacesAndNewlines)
