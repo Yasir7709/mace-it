@@ -30,7 +30,7 @@ enum TurboModel: String, CaseIterable {
     var steps: Int { self == .zImage ? 9 : 8 }
     var sampler: String { self == .zImage ? "res_multistep" : "euler" }
     var scheduler: String { "simple" }
-    var defaultSize: (Int, Int) { self == .zImage ? (1024, 1536) : (960, 1440) }
+    var defaultSize: (Int, Int) { self == .zImage ? (1088, 1632) : (960, 1440) }
 
     /// The nodes the graph needs (checked against the cached /object_info before sending).
     var nodes: [String] {
@@ -265,4 +265,39 @@ extension ComfyClient {
               let obj = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any] else { return false }
         return obj[id] != nil
     }
+}
+
+extension PCLink {
+    /// "Upscale + refine" on the server (default off).
+    static var upscaleRefine: Bool {
+        get { UserDefaults.standard.bool(forKey: "pc.upscaleRefine") }
+        set { UserDefaults.standard.set(newValue, forKey: "pc.upscaleRefine") }
+    }
+
+    /// The server makes the pictures and has upscale models.
+    var canUpscale: Bool { isActive && effectiveUpscaler != nil }
+}
+
+// MARK: One engine at a time
+
+extension PCLink {
+    /// A server model was picked: that server is the engine now (the phone model unchecks).
+    func selectServerModel(key: String, name: String) {
+        if key == "mypc" {
+            activeCloudID = nil
+            if mode == .phone { mode = .pc }
+        } else {
+            activeCloudID = key
+        }
+        model = name
+        if listsByKeyIsEmpty(key) == false { objectWillChange.send() }
+    }
+
+    /// A phone model was picked: the phone is the engine (no server checkmark).
+    func usePhone() {
+        activeCloudID = nil
+        mode = .phone
+    }
+
+    private func listsByKeyIsEmpty(_ key: String) -> Bool { lists(for: key).checkpoints.isEmpty }
 }

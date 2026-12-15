@@ -1316,3 +1316,47 @@ character's seed, so chat pictures start from the same look.
 - **Z-Image Turbo / Krea 2 Turbo** (Cloud GPU, Imagine text-to-image only): listed when their
   files are on the server, with recommended settings; natural-sentence prompt, no negative;
   missing nodes show "This server's ComfyUI doesn't have <node>; update ComfyUI".
+
+## Update: chat server, one engine, chat picture settings, sizes, Cloud upscale, storage
+
+- **Chat server:** a picked chat model remembers its server. Every message, with Think on or
+  off, goes to that model's server, chosen at the moment of sending: Cloud GPU = Ollama at
+  `http://<cloud address>:11434/v1/chat/completions` (no LM Studio token), PC = LM Studio.
+  Think off sends `"reasoning_effort":"none"`; Think on leaves it out. Errors name the
+  server and address that were tried. The "warm model" short timeout only counts after a
+  reply really finished. Settings › Servers › Test also checks chat (`GET /api/version` on
+  11434): "Pictures: OK · Chat: OK". Info under a reply shows "Chat server: … · address"
+  and "Think: on/off".
+- **One model at a time:** the model menu lists every server's models (My PC and each Cloud
+  GPU) and the phone models; only the selected one is checked. Picking a phone model makes
+  the phone the engine; picking a server model makes that server the engine. LoRA chips,
+  the Settings header ("model · engine") and Info follow it. Settings are saved per model.
+- **Chat picture settings** (Edit character, and per chat in the chat menu, overriding the
+  character): SDXL (steps, CFG, sampler, scheduler, size, speed LoRA + strength, edit / remix
+  denoise, Edit from, hires fix scale / steps / denoise, CLIP skip, negative, face reference
+  + weight) and Qwen (steps, CFG, sampler, sigmas or scheduler, resolution, seed mode).
+  Nothing is forced; unusual combinations show a warning. Each value shows its recommended
+  value; "Reset to recommended" per group. New defaults: SDXL 28 steps, CFG 5.5,
+  euler_ancestral / normal, no speed LoRA, hires ×1.5 · 12 steps · 0.35, face reference 0.7,
+  remix 0.75; Qwen 8 steps, manual turbo sigmas, CFG 1, euler.
+- **Chat pictures:** every SDXL chat picture uses IP-Adapter Face (PLUS FACE) from the
+  avatar's face crop (Info says "not installed on server" when the nodes / files are
+  missing). Turning around, other poses and fully nude → mode new with the face reference,
+  keeping place, outfit state and framing. The picture now starts when the reply is written
+  and matches it (new place → new; clothes the reply names; no nudity it doesn't describe).
+  Outfit state per chat, with negative tags for removed clothes. Edits use the
+  full-quality original, uploaded as PNG, scaled to SDXL's base size, then hires fix.
+- **Sizes:** on a server, the size menu shows only the selected model's sizes: SDXL "Full
+  quality" (e.g. 2:3 · 832×1216 → 1248×1824 with hires fix) and "Fast"; Qwen, Z-Image and
+  Krea native sizes.
+- **Recommended model / LoRA settings** (Settings › Generation, below Seed): built-in table
+  first, then Civitai (phone models by file fingerprint, server models by name, the match
+  you pick is remembered). Shown in a sheet with the source; Apply / Undo.
+- **Characters…** (chat header menu): swipe to delete, or Select → Select all / Cancel →
+  "Delete (N)" with one confirmation.
+- **Upscale on the Cloud GPU:** original PNG → the server's upscale model (default
+  RealESRGAN_x4plus) → ImageScaleBy to 2× / 4×, optional "Upscale + refine" (SDXL img2img
+  0.3, tiled VAE). Info: "Upscaled on: Cloud GPU · model · ×4 · time". The iPhone upscaler
+  is used only when the phone is the engine or the server can't be reached (with a note).
+- **GitHub storage:** only the .ipa files are uploaded, kept 1 day; no build log artifact
+  (the log's end is printed on failure); one package cache per branch.

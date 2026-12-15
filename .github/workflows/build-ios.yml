@@ -70,9 +70,8 @@ jobs:
         uses: actions/cache@v4
         with:
           path: SourcePackages
-          key: spm-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-${{ hashFiles('project.yml') }}
-          restore-keys: |
-            spm-${{ runner.os }}-xcode${{ env.XCODE_VERSION }}-
+          # One cache per branch (keeps the 0.5 GB Actions storage free).
+          key: spm-${{ github.ref_name }}
 
       - name: Resolve Swift packages
         run: |
@@ -166,13 +165,12 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: Mace-it-AI-Offline-ipa
+          # Only the final .ipa files (no build folders, logs, .xcarchive or dSYMs), kept 1 day.
           path: output/*.ipa
           if-no-files-found: error
+          retention-days: 1
+          compression-level: 0
 
-      - name: Upload build log (on failure)
+      - name: Show the end of the build log (on failure, nothing uploaded)
         if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: build-log
-          path: build.log
-          if-no-files-found: ignore
+        run: tail -n 200 build.log || true

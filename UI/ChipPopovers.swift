@@ -168,6 +168,8 @@ struct AspectChipContent: View {
                 PopoverRow(title: "Fixed", detail: "\(locked.width)×\(locked.height)", selected: true, disabled: true,
                            icon: { AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 16) }) {}
             }
+        } else if PCLink.shared.isActive, let server = ServerSizeMenu.groups(PCLink.shared) {
+            ServerSizeMenu(title: server.title, note: server.note, groups: server.groups, close: close)
         } else {
             let s = settingsStore.settings
             ChipPopoverPanel(title: isXL ? "SDXL size" : "Image shape",
@@ -292,5 +294,76 @@ struct ImageCountPill: View {
         .disabled(disabled)
         .opacity(disabled ? 0.35 : 1)
         .accessibilityLabel(number == 1 ? "1 image" : "\(number) images")
+    }
+}
+
+/// The size menu for the selected server model: SDXL "Full quality" (base → hires ×1.5) and
+/// "Fast"; Qwen 2.1, Z-Image and Krea their own native sizes. Custom sizes stay in Advanced.
+struct ServerSizeMenu: View {
+    let title: String
+    let note: String
+    let groups: [(title: String, sizes: [ServerSizeChoice])]
+    let close: () -> Void
+    @EnvironmentObject private var settingsStore: SettingsStore
+
+    static func groups(_ pc: PCLink) -> (title: String, note: String, groups: [(title: String, sizes: [ServerSizeChoice])])? {
+        if pc.usesQwenModel {
+            return ("Qwen 2.1 size", "Qwen Image 2.1's native sizes.", [(title: "Native", sizes: ServerSizes.qwen)])
+        }
+        if let t = pc.turboModel {
+            return ("\(t.title) size", "\(t.title)'s native sizes.", [(title: "Native", sizes: ServerSizes.turbo(t))])
+        }
+        guard let m = pc.effectiveModel, PCLink.isSDXLName(m) else { return nil }
+        return ("SDXL size", "Full quality = SDXL's base size, then hires fix ×1.5 (SDXL is never made directly above its base size). Fast = no hires fix.",
+                [(title: "Full quality", sizes: ServerSizes.sdxlFull), (title: "Fast", sizes: ServerSizes.sdxlFast)])
+    }
+
+    private func isSelected(_ c: ServerSizeChoice) -> Bool {
+        let s = settingsStore.settings
+        return s.width == c.width && s.height == c.height && (!c.hires || s.hiresFix)
+    }
+
+    var body: some View {
+        ChipPopoverPanel(title: title, note: note) {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(groups.indices, id: \.self) { (i: Int) in
+                    ServerSizeGroup(title: groups.count > 1 ? groups[i].title : nil, sizes: groups[i].sizes,
+                                    isSelected: isSelected, onPick: pick)
+                }
+            }
+        }
+    }
+
+    private func pick(_ c: ServerSizeChoice) {
+        Haptics.light()
+        settingsStore.silently { (s: inout GenerationSettings) in
+            s.width = c.width
+            s.height = c.height
+            s.hiresFix = c.hires
+            if c.hires {
+                s.hiresSteps = 12
+                s.hiresStrength = 0.35
+            }
+        }
+        close()
+    }
+}
+
+struct ServerSizeGroup: View {
+    let title: String?
+    let sizes: [ServerSizeChoice]
+    let isSelected: (ServerSizeChoice) -> Bool
+    let onPick: (ServerSizeChoice) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let t = title { ThemedMenuHeader(text: t) }
+            ForEach(sizes) { (c: ServerSizeChoice) in
+                PopoverRow(title: c.label, detail: c.detail, selected: isSelected(c),
+                           icon: { AspectShapeIcon(width: CGFloat(c.width), height: CGFloat(c.height), maxSide: 16) }) {
+                    onPick(c)
+                }
+            }
+        }
     }
 }

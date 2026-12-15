@@ -147,7 +147,7 @@ struct CloudServerEditor: View {
                 ServerField(placeholder: "ComfyUI port (8188)",
                             text: binding({ String($0.comfyPort) }, { $0.comfyPort = Int($1.filter { $0.isNumber }) ?? 8188 }),
                             numbers: true)
-                ServerField(placeholder: "Chat base URL, e.g. http://100.x.x.x:8080/v1", text: binding({ $0.chatBase }, { $0.chatBase = $1 }))
+                ServerField(placeholder: "Chat (Ollama), empty = same address :11434", text: binding({ $0.chatBase }, { $0.chatBase = $1 }))
                 ServerKeyRow(keyName: s.keyName, keyText: $keyText, keySaved: $keySaved)
                 CloudServerActions(serverID: s.id)
                 if let result = store.results[s.id] {

@@ -108,3 +108,59 @@ final class SettingsStore: ObservableObject {
         settings = GenerationSettings()
     }
 }
+
+// MARK: Settings per model
+
+/// The quality values one model keeps (switching models restores its own values).
+struct ModelQualityValues: Codable {
+    var steps: Int
+    var cfgScale: Double
+    var sampler: Sampler
+    var clipSkip: Int
+    var width: Int
+    var height: Int
+    var hiresFix: Bool
+    var hiresSteps: Int
+    var hiresStrength: Double
+    var qualityLevel: QualityLevel?
+    var presetName: String?
+
+    init(_ s: GenerationSettings) {
+        steps = s.steps; cfgScale = s.cfgScale; sampler = s.sampler; clipSkip = s.clipSkip
+        width = s.width; height = s.height; hiresFix = s.hiresFix; hiresSteps = s.hiresSteps
+        hiresStrength = s.hiresStrength; qualityLevel = s.qualityLevel; presetName = s.presetName
+    }
+
+    func apply(to s: inout GenerationSettings) {
+        s.steps = steps; s.cfgScale = cfgScale; s.sampler = sampler; s.clipSkip = clipSkip
+        s.width = width; s.height = height; s.hiresFix = hiresFix; s.hiresSteps = hiresSteps
+        s.hiresStrength = hiresStrength; s.qualityLevel = qualityLevel; s.presetName = presetName
+    }
+}
+
+extension SettingsStore {
+    /// The selected model changed (phone model or a server model): the old model's values
+    /// are saved, the new model's own values come back (first time: the values stay).
+    func switchModelSettings(from old: String, to new: String) {
+        guard old != new else { return }
+        let d = UserDefaults.standard
+        if !old.isEmpty, let data = try? JSONEncoder().encode(ModelQualityValues(settings)) {
+            d.set(data, forKey: "settings.model." + old)
+        }
+        guard let data = d.data(forKey: "settings.model." + new),
+              let saved = try? JSONDecoder().decode(ModelQualityValues.self, from: data) else { return }
+        silently { (s: inout GenerationSettings) in
+            saved.apply(to: &s)
+            s.clamp()
+        }
+    }
+}
+
+/// "phone|<model id>" or "server|<server key>|<model file>": the one selected model.
+@MainActor
+enum SelectedModelKey {
+    static func current(models: ModelStore, pc: PCLink) -> String {
+        if pc.isActive { return "server|" + pc.activeKey + "|" + (pc.effectiveModel ?? "") }
+        return "phone|" + (models.selectedModelID?.uuidString ?? "preview")
+    }
+}

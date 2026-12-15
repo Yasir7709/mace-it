@@ -10,7 +10,7 @@ enum PCChatError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unreachable(let d): return "PC chat not reachable — is the PC on, LM Studio's server running and Tailscale on? (\(d))"
+        case .unreachable(let d): return "Chat server not reachable: \(d). Is the server on and Tailscale connected?"
         case .unauthorized: return "Wrong or missing API key (Settings › Engine › Chat server API key)."
         case .server(let m): return "LM Studio: \(m)"
         case .noModel: return "Pick a PC chat model in Models › Chat models (tap Test in Settings › Engine first)."
@@ -35,6 +35,23 @@ final class PCChatStats: @unchecked Sendable {
     func record(firstToken f: Double?, tokens t: Int, seconds s: Double, thinking th: Double?, ranOut: Bool = false) {
         lock.lock(); defer { lock.unlock() }
         firstToken = f; tokens = t; seconds = s; thinking = th; outOfSpace = ranOut
+        if let k = serverKey { finished[k] = Date() }
+    }
+
+    private var serverKey: String?
+    private var finished: [String: Date] = [:]
+
+    /// The server of the request being streamed (set before it starts).
+    var server: String? {
+        get { lock.lock(); defer { lock.unlock() }; return serverKey }
+        set { lock.lock(); serverKey = newValue; lock.unlock() }
+    }
+
+    /// A reply on that server finished within `seconds` (the model is loaded).
+    func succeeded(key: String, within seconds: Double) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard let d = finished[key] else { return false }
+        return Date().timeIntervalSince(d) < seconds
     }
 
     /// The reply ended while still thinking (token limit, or reasoning but no answer).
@@ -75,6 +92,8 @@ struct PCChatRequest: Sendable {
     let firstTokenTimeout: TimeInterval
     /// Cloud servers: also send "think" (servers ignore what they don't support).
     var sendThinkField: Bool = false
+    /// "Cloud GPU · http://100.x.x.x:11434" (error messages).
+    var serverLabel: String = ""
 }
 
 /// "Chat on my PC": LM Studio's OpenAI-compatible server (e.g. http://100.x.x.x:1234),
@@ -114,9 +133,13 @@ final class PCChat: ObservableObject {
         didSet { UserDefaults.standard.set(chatServerKey, forKey: "pcchat.serverKey") }
     }
 
+    /// The server of the picked chat model ("mypc" or a cloud id), set when the model is
+    /// picked, at app start and again for every message (never a cached default).
+    var requestKey: String?
+
     /// The enabled cloud server chat goes to (nil = My PC / iPhone).
     var activeCloudServer: RemoteServer? {
-        guard let k = chatServerKey, k != "phone", k != "mypc", let s = RemoteServers.shared.server(k), s.enabled else { return nil }
+        guard let k = requestKey ?? chatServerKey, k != "phone", k != "mypc", let s = RemoteServers.shared.server(k), s.enabled else { return nil }
         return s
     }
 
@@ -177,6 +200,9 @@ final class PCChat: ObservableObject {
             modelsByKey[s.id] = d.stringArray(forKey: "pcchat.models." + s.id) ?? []
             if let m = d.string(forKey: "pcchat.model." + s.id) { modelByKey[s.id] = m }
         }
+        // The app starts with a server model picked: chat goes to that model's server.
+        requestKey = d.string(forKey: "pcchat.roleServer." + PCChatRole.character.rawValue)
+            ?? d.string(forKey: "pcchat.roleServer." + PCChatRole.assistant.rawValue)
     }
 
     var apiKey: String? {
@@ -281,18 +307,50 @@ final class PCChat: ObservableObject {
         UserDefaults.standard.string(forKey: "pcchat.role." + role.rawValue)
     }
 
-    func choose(_ model: String?, for role: PCChatRole) {
+    /// Picks a server model for a role, remembered with its server ("mypc" or a cloud id).
+    func choose(_ model: String?, for role: PCChatRole, server: String? = nil) {
         UserDefaults.standard.set(model, forKey: "pcchat.role." + role.rawValue)
-        if model != nil { forceLocal = false }
+        let key: String? = model == nil ? nil : (server ?? activeKey)
+        UserDefaults.standard.set(key, forKey: "pcchat.roleServer." + role.rawValue)
+        if model != nil {
+            forceLocal = false
+            requestKey = key
+            if let k = key, let m = model { modelByKey[k] = m }
+        }
         objectWillChange.send()
+    }
+
+    /// The server the role's picked model is on (nil = none picked or saved before this).
+    func pcServer(for role: PCChatRole) -> String? {
+        UserDefaults.standard.string(forKey: "pcchat.roleServer." + role.rawValue)
+    }
+
+    /// "http://100.x.x.x:11434" of the server chat goes to now.
+    var address: String { baseURL?.absoluteString ?? "no address" }
+
+    /// "Cloud GPU · http://100.x.x.x:11434"
+    var serverLabel: String { serverName + " · " + address }
+
+    /// Servers with chat models (My PC first, then each enabled Cloud GPU).
+    var chatServers: [ChatServerEntry] {
+        var out: [ChatServerEntry] = []
+        if myPCBaseURL != nil, let m = modelsByKey["mypc"], !m.isEmpty {
+            out.append(ChatServerEntry(key: "mypc", name: "My PC", kind: "LM Studio", icon: "desktopcomputer", models: m))
+        }
+        for s in RemoteServers.shared.enabledServers {
+            guard let m = modelsByKey[s.id], !m.isEmpty else { continue }
+            out.append(ChatServerEntry(key: s.id, name: s.name, kind: "Ollama", icon: "cloud", models: m))
+        }
+        return out
     }
 
     /// This role's chats go to the PC (a PC model is picked, or the engine is My PC / Auto).
     func usesPC(_ role: PCChatRole) -> Bool {
-        guard !forceLocal, baseURL != nil else { return false }
+        guard !forceLocal else { return false }
+        if pcModel(for: role) != nil { return true }
+        guard baseURL != nil else { return false }
         if chatServerKey == "phone" { return false }
         if chatServerKey != nil && role != .helper { return true }
-        if pcModel(for: role) != nil { return true }
         return role != .helper && isAvailable
     }
 
@@ -301,7 +359,10 @@ final class PCChat: ObservableObject {
 
     /// Where this role's message goes. A picked PC model always means the PC.
     func decide(role: PCChatRole) async -> Route {
-        if forceLocal || baseURL == nil || chatServerKey == "phone" { activeModel = nil; return .phone }
+        // The server comes from the picked model's engine at the moment of sending (Think on
+        // or off alike), never from a cached / default value.
+        requestKey = pcModel(for: role) != nil ? pcServer(for: role) : nil
+        if forceLocal || baseURL == nil || chatServerKey == "phone" && requestKey == nil { activeModel = nil; return .phone }
         if let m = pcModel(for: role) {
             let fresh: Bool = lastCheck.map { Date().timeIntervalSince($0) < 30 } ?? false
             var ok: Bool
@@ -383,12 +444,15 @@ final class PCChat: ObservableObject {
             }
         }
         // 10 s to the first token when the model was just used, 90 s when it may be loading.
-        let warm: Bool = lastSuccess.map { Date().timeIntervalSince($0) < 240 } ?? false
+        // Warm = a reply on this server really finished in the last 4 minutes (not just "sent").
+        let warm: Bool = stats.succeeded(key: activeKey, within: 240)
         // Thinking needs room: at least 4096 tokens so it can't use up the whole budget.
         let request = PCChatRequest(base: base, key: apiKey, model: m, turns: turns,
                                     maxTokens: thinking ? max(4096, maxTokens) : maxTokens,
                                     temperature: temperature, topP: topP, thinking: thinking,
-                                    firstTokenTimeout: warm ? 10 : 90, sendThinkField: activeCloudServer != nil)
+                                    firstTokenTimeout: warm ? 20 : 120, sendThinkField: activeCloudServer != nil,
+                                    serverLabel: serverLabel)
+        stats.server = activeKey
         CloudCostReminder.shared.touch()
         chatRanSinceImage = true
         lastSuccess = Date()
@@ -441,8 +505,9 @@ final class PCChat: ObservableObject {
                                    "chat_template_kwargs": ["enable_thinking": r.thinking],
                                    "stream_options": ["include_usage": true]]
         if r.sendThinkField { body["think"] = r.thinking }
-        // Ollama (and other OpenAI-compatible servers) switch thinking with reasoning_effort.
-        body["reasoning_effort"] = PCChat.reasoningEffort(r.thinking)
+        // Ollama (and other OpenAI-compatible servers): Think off adds reasoning_effort "none";
+        // Think on leaves it out.
+        if !r.thinking { body["reasoning_effort"] = "none" }
         return body
     }
 
@@ -480,7 +545,7 @@ final class PCChat: ObservableObject {
         } catch let e as URLError where e.code == .cancelled {
             throw CancellationError()
         } catch {
-            throw PCChatError.unreachable(error.localizedDescription)
+            throw PCChatError.unreachable(r.serverLabel + " — " + error.localizedDescription)
         }
         let code = (response as? HTTPURLResponse)?.statusCode ?? 0
         if code == 401 || code == 403 { throw PCChatError.unauthorized }
@@ -545,7 +610,7 @@ final class PCChat: ObservableObject {
         } catch let e as URLError where e.code == .cancelled {
             throw CancellationError()
         } catch let e as URLError {
-            throw PCChatError.unreachable(e.localizedDescription)
+            throw PCChatError.unreachable(r.serverLabel + " — " + e.localizedDescription)
         }
         let inThinkingAtEnd: Bool = inThinking
         if inThinking {
@@ -573,4 +638,13 @@ extension ChatController {
         f.dateFormat = "HH:mm"
         return (gpu.map { " · " + $0 } ?? "") + " · at " + f.string(from: Date())
     }
+}
+
+/// One chat server in the model menus.
+struct ChatServerEntry {
+    let key: String
+    let name: String
+    let kind: String
+    let icon: String
+    let models: [String]
 }

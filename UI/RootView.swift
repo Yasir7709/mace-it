@@ -157,6 +157,7 @@ struct RootView: View {
             .modifier(SettingsObservers(onLoRAsChanged: speedLoRAsChanged,
                                         onModelChanged: modelChanged,
                                         onPreload: preloadSelectedModel))
+            .modifier(PerModelSettingsObserver())
     }
 
     // MARK: Actions used by the body
@@ -444,5 +445,22 @@ private struct SettingsObservers: ViewModifier {
             .onChange(of: settingsStore.settings.coreMLCompute) { (_: CoreMLCompute, _: CoreMLCompute) in onPreload() }
             // Core ML: reload with or without the safety checker.
             .onChange(of: settingsStore.settings.safeMode) { (_: Bool, _: Bool) in onPreload() }
+    }
+}
+
+/// Settings are kept per model: switching the selected model (phone or server) saves the
+/// old model's values and restores the new one's.
+private struct PerModelSettingsObserver: ViewModifier {
+    @EnvironmentObject private var settingsStore: SettingsStore
+    @EnvironmentObject private var models: ModelStore
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var key: String { SelectedModelKey.current(models: models, pc: pc) }
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: key) { (old: String, new: String) in
+                settingsStore.switchModelSettings(from: old, to: new)
+            }
     }
 }

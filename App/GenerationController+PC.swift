@@ -71,6 +71,8 @@ struct PCPlan {
     var chatImg2img: Bool = false
     /// Qwen chat edit: the previous picture shows the face (no avatar sent).
     var faceShown: Bool? = nil
+    /// Qwen chat edit values (steps, CFG, sampler, sigmas, resolution).
+    var qwenConfig: QwenPictureConfig? = nil
 
     /// The model family this job loads (warm-ups for another one are stopped).
     var engine: ServerEngine {
@@ -91,7 +93,8 @@ struct PCPlan {
             return qg
         }
         if let q = qwenInstruction, let l = qwenLists, let image = spec.imageName,
-           let qg = ComfyWorkflow.qwenEdit(lists: l, image: image, instruction: q, seed: spec.seed, face: spec.faceRefName) {
+           let qg = ComfyWorkflow.qwenEdit(lists: l, image: image, instruction: q, seed: spec.seed, face: spec.faceRefName,
+                                           config: qwenConfig ?? QwenPictureConfig()) {
             return cloud ? ComfyWorkflow.toTemp(qg) : qg
         }
         if let text = workflowText, spec.imageName == nil {
@@ -405,9 +408,32 @@ extension GenerationController {
                 existing = x.previousImage.flatMap { serverFile(for: $0, key: pc.activeKey) }
                 width = sz.0
                 height = sz.1
-            } else if pc.lists.ipAdapter == true, let face = x.faceRef {
+            } else if let face = x.faceRef, isChat ? pc.lists.faceRefReady : pc.lists.ipAdapter == true {
+                // SDXL: the avatar's face crop as the IP-Adapter face reference.
                 faceSource = face
+                faceHead = isChat
             }
+        }
+        // Chat picture settings: every SDXL value exactly as set; a speed LoRA only when chosen.
+        var chatHires: (scale: Double, steps: Int, denoise: Double)? = nil
+        var clipSkip: Int = max(1, s.clipSkip)
+        if isChat, qwen == nil, let c = r.chatExtra?.config?.sdxl {
+            steps = c.steps
+            cfg = c.cfg
+            mapped = (name: c.sampler, scheduler: c.scheduler)
+            clipSkip = max(1, c.clipSkip)
+            loraList = loraList.filter { SpeedLoRAInfo.detect(($0.name as NSString).lastPathComponent) == nil }
+            speedNote = nil
+            if c.speedLoRA != .none {
+                let want: SpeedLoRAKind = c.speedLoRA == .dmd2 ? .dmd2 : .hyper
+                if let file = pc.lists.loras.first(where: { SpeedLoRAInfo.detect(($0 as NSString).lastPathComponent)?.kind == want }) {
+                    loraList.append((name: file, weight: c.speedLoRAStrength))
+                    speedNote = "Chat speed LoRA: \(PCLink.displayName(file)) · strength \(GenerationController.format(c.speedLoRAStrength))"
+                } else {
+                    speedNote = "Chat speed LoRA \(c.speedLoRA.title): not on \(pc.serverName)"
+                }
+            }
+            if c.hires { chatHires = (scale: c.hiresScale, steps: c.hiresSteps, denoise: c.hiresDenoise) }
         }
         // The Qwen 2.1 model picked in the model menu: Edit Picture (no mask) = an edit,
         // new pictures (and chat "new" pictures with Qwen chosen) = Qwen text-to-image.
@@ -416,7 +442,7 @@ extension GenerationController {
         if qwen == nil, pc.lists.qwenReady, !isChat {
             if pc.usesQwenModel, let photo = r.input?.cgImage, r.mask == nil {
                 qwen = r.text
-                imagePNG = PCImages.jpeg(photo)
+                imagePNG = PCImages.png(photo)
                 width = photo.width
                 height = photo.height
             } else if r.input == nil && (pc.usesQwenModel || r.chatExtra?.qwenGenerate == true) {
@@ -429,19 +455,29 @@ extension GenerationController {
         // Chat edit / remix: SDXL img2img from the previous picture, at its size (the file
         // already on the server is reused).
         var chatImg2img = false
+        var scaleSource: (Int, Int)? = nil
         if qwen == nil, !qwenGen, isChat, let x = r.chatExtra, let src = x.sdxlSource, let sz = PCImages.pixelSize(src) {
             chatImg2img = true
             qwenURL = src
             existing = serverFile(for: src, key: pc.activeKey)
-            width = max(256, sz.0 / 8 * 8)
-            height = max(256, sz.1 / 8 * 8)
+            // The full-quality previous picture is scaled to SDXL's base size (never made
+            // directly above it), then the hires fix brings it back up.
+            let base: (Int, Int) = PCImages.nearestTableSize(width: sz.0, height: sz.1, sdxl: true)
+            width = base.0
+            height = base.1
+            scaleSource = base
             denoise = min(1, max(0.05, x.denoise ?? 0.45))
         }
         // Z-Image Turbo / Krea 2 Turbo (Imagine new pictures): their own recommended settings.
         var turbo: TurboModel? = nil
         if !isChat, r.input == nil, qwen == nil, !qwenGen, let t = pc.turboModel {
             turbo = t
-            (width, height) = t.size(width: s.width, height: s.height)
+            // Its own sizes (1:1, 2:3, 3:2), else Imagine's shape at its default area.
+            if let own = ServerSizes.turbo(t).first(where: { $0.width == s.width && $0.height == s.height }) {
+                (width, height) = (own.width, own.height)
+            } else {
+                (width, height) = t.size(width: s.width, height: s.height)
+            }
             steps = t.steps
             cfg = 1
             mapped = (name: t.sampler, scheduler: t.scheduler)
@@ -465,7 +501,7 @@ extension GenerationController {
             if r.isExtend, let m = r.mask?.cgImage, let s0 = sent {
                 sent = ExtendBlend.prefill(s0, mask: m) ?? s0
             }
-            imagePNG = sent.flatMap { PCImages.jpeg($0) }
+            imagePNG = sent.flatMap { PCImages.png($0) }
             if let m = r.mask?.cgImage {
                 canvasMask = m
                 // Extend: the new area + a 48 px overlap into the original (scaled to the size sent).
@@ -478,18 +514,44 @@ extension GenerationController {
         } else {
             (width, height) = PCImages.capped(width: width, height: height, sdxl: xl)
         }
-        let seed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
+        var seed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
+        // Qwen chat edit: its seed mode (new each time / same as the previous picture / fixed).
+        let qwenConfig: QwenPictureConfig? = (isChat && qwen != nil) ? r.chatExtra?.config?.qwen : nil
+        if let q = qwenConfig {
+            switch q.seedMode {
+            case .random: seed = UInt32.random(in: 0...UInt32.max)
+            case .fixed: seed = UInt32(max(0, min(Int(UInt32.max), q.fixedSeed)))
+            case .previous:
+                if let prev = r.chatExtra?.previousImage, let item = r.gallery.items.first(where: { $0.imageURL == prev }) {
+                    seed = item.metadata.seed
+                }
+            }
+        }
         // Qwen / Z-Image / Krea: no SDXL weights, one natural sentence, no negative.
         let natural: Bool = qwenGen || turbo != nil
         let spec = ComfyJobSpec(model: model, loras: loraList, positive: natural ? ScenePic.naturalSentence(r.positive) : r.positive,
                                 negative: turbo != nil ? "" : r.negative,
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
-                                scheduler: mapped.scheduler, seed: seed, clipSkip: max(1, s.clipSkip), denoise: denoise,
+                                scheduler: mapped.scheduler, seed: seed, clipSkip: clipSkip, denoise: denoise,
                                 inpaintConditioning: r.isExtend && r.mask != nil)
         let count: Int = max(1, min(4, s.batchSize))
         let together: Bool = count > 1 && qwen == nil && r.chatExtra == nil && r.input == nil
         var spec2 = spec
-        spec2.hires = hires && !qwenGen && turbo == nil
+        spec2.hires = (hires || chatHires != nil) && !qwenGen && turbo == nil
+        // Imagine on a server: "Full quality" SDXL sizes = base size + hires fix ×1.5 (its own steps / denoise).
+        if !isChat, chatHires == nil, s.hiresFix, xl, r.input == nil, !qwenGen, turbo == nil, pc.activeWorkflow == nil {
+            spec2.hires = true
+            spec2.hiresScale = 1.5
+            spec2.hiresSteps = max(1, s.hiresSteps)
+            spec2.hiresDenoise = min(1, max(0.05, s.hiresStrength))
+        }
+        if let h = chatHires {
+            spec2.hiresScale = h.scale
+            spec2.hiresSteps = h.steps
+            spec2.hiresDenoise = h.denoise
+        }
+        if let fw = r.chatExtra?.config?.sdxl.faceWeight, isChat { spec2.faceWeight = fw }
+        spec2.scaleSourceTo = scaleSource
         spec2.batch = together ? count : 1
         let workflow: CustomWorkflow? = (r.input == nil && !qwenGen && turbo == nil && !isChat) ? pc.activeWorkflow : nil
         return PCPlan(spec: spec2, count: count, baseSeed: seed,
@@ -501,7 +563,7 @@ extension GenerationController {
                       faceRefPNG: faceRef, qwenGenerate: qwenGen, batchTogether: together,
                       qwenSourceURL: qwenURL, qwenSourceImage: qwenImage, faceSourceURL: faceSource,
                       faceHeadCrop: faceHead, existingImageName: existing, turbo: turbo, chatImg2img: chatImg2img,
-                      faceShown: faceShown)
+                      faceShown: faceShown, qwenConfig: qwenConfig)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -571,7 +633,7 @@ extension GenerationController {
                 statusText = "Uploading picture…"
                 let started = Date()
                 let stem = "maceit-" + String(UUID().uuidString.prefix(8)).lowercased()
-                spec.imageName = try await client.upload(png: image, name: stem + ".jpg", temp: plan.cloud)
+                spec.imageName = try await client.upload(png: image, name: stem + ".png", temp: plan.cloud)
                 prep.append(String(format: "Upload of the picture: %.1f s", Date().timeIntervalSince(started)))
                 if let mask = plan.maskPNG {
                     spec.maskName = try await client.upload(png: mask, name: stem + "-mask.png", temp: plan.cloud)
@@ -962,16 +1024,18 @@ extension GenerationController {
         if plan.qwenInstruction != nil || plan.qwenGenerate {
             let sent: String = plan.qwenInstruction ?? spec.positive
             m.modelName = "Qwen Image 2.1 Turbo"
-            m.steps = 8
-            m.cfgScale = 1
-            m.remoteSampler = "euler · manual sigmas"
+            let q: QwenPictureConfig = plan.qwenConfig ?? QwenPictureConfig()
+            m.steps = q.manualSigmas ? 8 : q.steps
+            m.cfgScale = q.cfg
+            m.remoteSampler = q.sampler + " · " + (q.manualSigmas ? "manual turbo sigmas" : q.scheduler)
             m.loras = []
             m.negativePrompt = ""
             m.finalPrompt = sent
             m.finalNegativePrompt = nil
             m.qwen = true
             lines = lines.filter { !$0.hasPrefix("PC model:") && !$0.contains(" preset") && !$0.contains(" on \(plan.serverName):") }
-            lines.append("Engine: Qwen Image 2.1 Turbo · 8 steps · euler · manual sigmas · CFG 1")
+            lines.append("Engine: Qwen Image 2.1 Turbo · \(m.steps) steps · \(m.remoteSampler ?? "") · CFG \(GenerationController.format(q.cfg))"
+                         + (q.resolution > 0 ? " · resolution \(q.resolution)" : " · resolution: same as input"))
             lines.append((plan.qwenInstruction != nil ? "Instruction sent: " : "Prompt sent: ") + sent)
             if plan.qwenInstruction != nil && r.chatExtra?.isChat != true {
                 lines.append("References: previous picture" + ((plan.faceSourceURL != nil || plan.faceRefPNG != nil) ? " + avatar (head and neck, face only)" : " · avatar: no"))
@@ -1008,54 +1072,60 @@ extension GenerationController {
 
     // MARK: Upscale on the PC
 
-    /// Upscale with the PC's upscale model (UpscaleModelLoader + ImageUpscaleWithModel).
+    /// Upscale on the server: the original PNG → the server's upscale model → ImageScaleBy
+    /// (the chosen factor) → optional "Upscale + refine" (SDXL img2img 0.3, tiled VAE) → download.
     func upscaleOnPC(_ item: GalleryItem, factor: Int, gallery: GalleryStore) {
         let pc = PCLink.shared
         guard !isGenerating else {
-            notice = "Wait for the current picture, then upscale on your PC."
+            notice = "Wait for the current picture, then upscale on \(pc.serverName)."
             return
         }
         guard let client = pc.client, let model = pc.effectiveUpscaler else {
-            notice = "Your PC has no upscale models (ComfyUI/models/upscale_models)."
+            notice = "\(pc.serverName) has no upscale models (ComfyUI/models/upscale_models)."
             return
         }
-        guard let source = UIImage(contentsOfFile: item.imageURL.path)?.cgImage, let png = PCImages.png(source) else {
+        guard let png: Data = try? Data(contentsOf: item.imageURL), let source = UIImage(data: png)?.cgImage else {
             notice = "Couldn't open the image to upscale."
             return
         }
+        let refine: UpscaleRefine? = PCLink.upscaleRefine ? upscaleRefine(for: item, pc: pc) : nil
+        let serverName: String = pc.serverName
         isGenerating = true
-        statusText = "Upscaling on your PC…"
+        statusText = "Upscaling on \(serverName)…"
         runTask = Task { [weak self] in
             guard let self = self else { return }
             let started = Date()
             do {
                 let cloud: Bool = PCLink.shared.isCloud
-                let name = try await client.upload(png: png, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                let pngData: Data = item.imageURL.pathExtension.lowercased() == "png" ? png : (PCImages.png(source) ?? png)
+                let name = try await client.upload(png: pngData, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                    temp: cloud)
-                let graph: [String: Any] = ComfyWorkflow.upscale(imageName: name, model: model)
+                let graph: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: model, factor: factor, refine: refine)
                 let datas = try await client.run(cloud ? ComfyWorkflow.toTemp(graph) : graph, deleteAfter: cloud) { [weak self] (e: ComfyEvent) in
                     Task { @MainActor in
-                        if case .progress(let s, let t) = e { self?.statusText = "Upscaling on your PC… \(s)/\(t)" }
+                        if case .progress(let s, let t) = e { self?.statusText = "Upscaling on \(serverName)… \(s)/\(t)" }
                     }
                 }
                 guard let d = datas.first, let ui = UIImage(data: d), let big = ui.cgImage else {
                     throw ComfyError(kind: .bad, message: "The upscaled picture couldn't be read.")
                 }
-                let target = UpscaleRunner.targetSize(width: source.width, height: source.height, factor: factor)
-                let final: CGImage = EditPadding.resample(big, width: target.width, height: target.height) ?? big
+                let seconds: Double = Date().timeIntervalSince(started)
                 var m = item.metadata
                 m.upscaledFrom = "\(m.width)×\(m.height)"
-                m.width = final.width
-                m.height = final.height
+                m.width = big.width
+                m.height = big.height
                 m.createdAt = Date()
-                m.durationSeconds = Date().timeIntervalSince(started)
-                m.upscaledWith = PCLink.displayName(model) + " (My PC)"
+                m.durationSeconds = seconds
+                m.upscaledWith = PCLink.displayName(model) + " (\(serverName))"
                 m.upscaleFactor = factor
-                m.upscaleNote = target.capped ? "Capped at \(UpscaleRunner.maxSide) px" : nil
+                m.upscaleNote = "Upscaled on: \(serverName) · \(PCLink.displayName(model)) · ×\(factor) · "
+                    + String(format: "%.1f s", seconds)
+                    + (refine.map { " · refined (SDXL img2img, denoise \(GenerationController.format($0.denoise)), tiled VAE)" } ?? "")
                 m.safeHidden = nil
-                let saved = try await gallery.add(image: final, metadata: m, original: nil)
+                let saved = try await gallery.add(image: big, metadata: m, original: nil)
                 Haptics.light()
-                self.lastUpscaled = UpscaleDone(id: UUID(), item: saved, factor: factor, capped: target.capped)
+                CloudCostReminder.shared.touch()
+                self.lastUpscaled = UpscaleDone(id: UUID(), item: saved, factor: factor, capped: false)
             } catch is CancellationError {
                 Task.detached { await client.interrupt() }
                 self.notice = "Upscale stopped. The original is unchanged."
@@ -1064,7 +1134,7 @@ extension GenerationController {
                 if Task.isCancelled {
                     Task.detached { await client.interrupt() }
                 } else {
-                    PopupCenter.shared.notice(e.kind == .unreachable ? "PC disconnected" : "Your PC couldn't upscale it", message: e.message)
+                    PopupCenter.shared.notice(e.kind == .unreachable ? "\(serverName) not reachable" : "\(serverName) couldn't upscale it", message: e.message)
                 }
             } catch {
                 self.notice = "Upscale failed: \(error.localizedDescription)"
@@ -1074,6 +1144,19 @@ extension GenerationController {
             self.runTask = nil
             self.startNextIfIdle()
         }
+    }
+
+    /// "Upscale + refine": the original prompt and model (when the server has it, else its
+    /// SDXL checkpoint), denoise 0.3.
+    func upscaleRefine(for item: GalleryItem, pc: PCLink) -> UpscaleRefine? {
+        let m = item.metadata
+        let byName: String? = pc.lists.checkpoints.first { PCLink.displayName($0) == m.modelName }
+        guard let ckpt = byName ?? pc.chatSDXLModel else { return nil }
+        let mapped = ComfyWorkflow.sampler(m.sampler)
+        let positive: String = m.finalPrompt ?? m.prompt
+        let negative: String = m.finalNegativePrompt ?? m.negativePrompt
+        return UpscaleRefine(checkpoint: ckpt, positive: positive, negative: negative, steps: max(8, min(30, m.steps)),
+                             cfg: m.cfgScale, sampler: mapped.name, scheduler: mapped.scheduler, seed: m.seed)
     }
 }
 
@@ -1205,13 +1288,16 @@ extension GenerationController {
         let image: UIImage? = plan.qwenSourceImage
         guard url != nil || image != nil else { return nil }
         let started = Date()
+        // Edits always start from the full-quality original, uploaded as PNG (never the preview).
         let data: Data? = await Task.detached(priority: .userInitiated) { () -> Data? in
-            if let i = image { return i.jpegData(compressionQuality: 0.92) }
-            guard let u = url, let img = UIImage(contentsOfFile: u.path)?.cgImage else { return nil }
-            return PCImages.jpeg(img)
+            if let i = image { return i.pngData() }
+            guard let u = url else { return nil }
+            if u.pathExtension.lowercased() == "png", let raw = try? Data(contentsOf: u) { return raw }
+            guard let img = UIImage(contentsOfFile: u.path)?.cgImage else { return nil }
+            return PCImages.png(img)
         }.value
         guard let d = data else { return nil }
-        let name = try await client.upload(png: d, name: "maceit-" + String(UUID().uuidString.prefix(8)).lowercased() + ".jpg",
+        let name = try await client.upload(png: d, name: "maceit-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                            temp: plan.cloud)
         return PCUpload(name: name, lines: [String(format: "Upload of the previous picture: %.1f s", Date().timeIntervalSince(started))])
     }
@@ -1284,6 +1370,31 @@ extension GenerationController {
         }
         out.append("References: " + (refs.isEmpty ? "none" : refs.joined(separator: " + ")))
         if plan.chatImg2img { out.append(String(format: "Denoise: %.2f", spec.denoise)) }
+        out.append("Outfit state: " + (x.outfitState.isEmpty ? "(not set)" : x.outfitState))
+        out.append("Location: " + (x.location.isEmpty ? "(not set)" : x.location))
+        if !x.extraNegative.isEmpty { out.append("Negative for removed clothes: " + x.extraNegative) }
+        if plan.qwenInstruction == nil {
+            let c: SDXLPictureConfig = x.config?.sdxl ?? SDXLPictureConfig()
+            let face: String
+            if !c.faceRef {
+                face = "off"
+            } else if spec.faceRefName != nil {
+                face = "on · weight \(GenerationController.format(spec.faceWeight)) (avatar face crop, PLUS FACE)"
+            } else {
+                face = "not installed on server"
+            }
+            out.append("Face reference: " + face)
+            if spec.hires {
+                let fw = Int(Double(spec.width) * spec.hiresScale) / 8 * 8, fh = Int(Double(spec.height) * spec.hiresScale) / 8 * 8
+                out.append("Hires fix: \(spec.width)×\(spec.height) → \(fw)×\(fh) · ×\(GenerationController.format(spec.hiresScale)) · "
+                           + "\(spec.hiresSteps ?? max(10, spec.steps / 2)) steps · denoise \(GenerationController.format(spec.hiresDenoise))")
+            } else {
+                out.append("Hires fix: off (\(spec.width)×\(spec.height))")
+            }
+            out.append("Sent: \(spec.steps) steps · CFG \(GenerationController.format(spec.cfg)) · \(spec.sampler) · \(spec.scheduler) · CLIP skip \(spec.clipSkip)"
+                       + (spec.loras.isEmpty ? "" : " · LoRAs: " + spec.loras.map { "\(PCLink.displayName($0.name)) \(GenerationController.format($0.weight))" }.joined(separator: ", ")))
+            if !c.warnings.isEmpty { out.append("Note: " + c.warnings.joined(separator: " ")) }
+        }
         out.append("Seed: \(spec.seed)")
         return out
     }

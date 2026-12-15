@@ -56,6 +56,11 @@ struct ComfyLists: Codable, Equatable {
     var clips: [String]? = nil
     var clipTypes: [String]? = nil
     var nodes: [String]? = nil
+    /// The IP-Adapter Face files (ip-adapter-plus-face_sdxl_vit-h + CLIP-ViT-H-14 vision) are on the server.
+    var ipAdapterFaceFiles: Bool? = nil
+
+    /// IP-Adapter Face can run (nodes and files; files unknown on older lists = assume yes).
+    var faceRefReady: Bool { ipAdapter == true && ipAdapterFaceFiles != false }
 
     /// Qwen Image 2.1 Turbo edit is installed (the old Qwen-Image-Edit nodes don't count).
     var qwenReady: Bool { qwenUnet != nil && qwenClip != nil && qwenVae != nil && qwenNode == "TextEncodeQwenImage21" }
@@ -341,6 +346,17 @@ struct ComfyClient: Sendable {
         let ip: Bool = await exists("IPAdapterUnifiedLoader")
         let face: Bool = ip ? true : await exists("IPAdapterFaceID")
         out.ipAdapter = ip || face
+        if ip {
+            let ipFiles: [String] = (try? await json("/object_info/IPAdapterModelLoader", timeout: 10))
+                .map { ComfyClient.options($0, node: "IPAdapterModelLoader", input: "ipadapter_file") } ?? []
+            let vision: [String] = (try? await json("/object_info/CLIPVisionLoader", timeout: 10))
+                .map { ComfyClient.options($0, node: "CLIPVisionLoader", input: "clip_name") } ?? []
+            let hasIP: Bool = ipFiles.contains { $0.lowercased().contains("ip-adapter-plus-face_sdxl_vit-h") }
+            let hasVision: Bool = vision.contains { $0.lowercased().contains("clip-vit-h-14-laion2b-s32b-b79k") }
+            out.ipAdapterFaceFiles = (ipFiles.isEmpty && vision.isEmpty) ? nil : (hasIP && hasVision)
+        } else {
+            out.ipAdapterFaceFiles = false
+        }
     }
 
     // MARK: Jobs

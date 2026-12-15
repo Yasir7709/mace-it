@@ -475,14 +475,16 @@ struct QuickChips: View {
 
     private var modelItems: [ThemedMenuItem] {
         var items: [ThemedMenuItem] = [ThemedMenuItem(title: "Preview", subtitle: "Test images, no model",
-                                                      systemImage: "sparkles", selected: models.selectedModelID == nil,
+                                                      systemImage: "sparkles", selected: !pc.isActive && models.selectedModelID == nil,
                                                       action: {
+            pc.usePhone()
             models.selectPreview()
             settingsStore.ensureSamplerSupported(by: .preview)
         })]
         for model in models.models {
             items.append(ThemedMenuItem(title: model.displayName, subtitle: models.loraSummary(for: model),
-                                        systemImage: "cube", selected: models.selectedModelID == model.id, action: {
+                                        systemImage: "cube", selected: !pc.isActive && models.selectedModelID == model.id, action: {
+                pc.usePhone()
                 models.select(model)
                 settingsStore.ensureSamplerSupported(by: model.engine)
             }))

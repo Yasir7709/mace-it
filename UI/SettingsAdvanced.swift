@@ -82,6 +82,7 @@ struct GenerationSettingsContent: View {
         }
         SettingsHairline()
         SeedRow()
+        RecommendedAdviceButtons()
         SettingsHairline()
         PositivePromptRow()
         AutoImproveRow()

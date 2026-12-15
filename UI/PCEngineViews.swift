@@ -371,42 +371,46 @@ struct PCLoRARow: View {
 }
 
 extension PCLink {
-    /// Model menu rows for the PC's models (the "PC" section).
+    /// Model menu rows for every server's models (My PC and each Cloud GPU). Exactly one
+    /// model is checked in the whole menu: a server model only while that server is the engine.
     func modelMenuItems() -> [ThemedMenuItem] {
-        guard mode != .phone || isCloud else { return [] }
+        var items: [ThemedMenuItem] = []
+        var servers: [(key: String, name: String, icon: String)] = []
+        if !address.trimmingCharacters(in: .whitespaces).isEmpty { servers.append((key: "mypc", name: "My PC", icon: "desktopcomputer")) }
+        for s in RemoteServers.shared.enabledServers { servers.append((key: s.id, name: s.name, icon: "cloud")) }
+        for server in servers {
+            items.append(contentsOf: serverModelItems(key: server.key, name: server.name, icon: server.icon))
+        }
+        return items
+    }
+
+    private func serverModelItems(key: String, name serverName: String, icon: String) -> [ThemedMenuItem] {
+        let l: ComfyLists = lists(for: key)
+        let here: Bool = isActive && activeKey == key
+        let current: String? = here ? effectiveModel : nil
         var items: [ThemedMenuItem] = [ThemedMenuItem.divider(),
-                                       ThemedMenuItem(title: "On " + serverName, subtitle: system?.gpu ?? "ComfyUI",
+                                       ThemedMenuItem(title: "On " + serverName, subtitle: here ? (system?.gpu ?? "ComfyUI") : "ComfyUI",
                                                       systemImage: icon, disabled: true)]
-        if lists.checkpoints.isEmpty {
-            items.append(ThemedMenuItem(title: "No models on \(serverName) yet", subtitle: "Settings › Engine › Test",
+        if l.checkpoints.isEmpty {
+            items.append(ThemedMenuItem(title: "No models on \(serverName) yet", subtitle: "Settings › Servers › Test",
                                         systemImage: "exclamationmark.triangle", disabled: true))
         }
-        let current: String? = effectiveModel
-        if lists.qwenReady {
+        if l.qwenReady {
             items.append(ThemedMenuItem(title: "Qwen Image 2.1 Turbo (edit + generate)", subtitle: "Qwen · " + serverName,
-                                        systemImage: icon, selected: isActive && current == PCLink.qwenModelID,
-                                        action: { [weak self] in
-                self?.model = PCLink.qwenModelID
-                if self?.mode == .phone && self?.isCloud == false { self?.mode = .pc }
-            }))
+                                        systemImage: icon, selected: current == PCLink.qwenModelID,
+                                        action: { [weak self] in self?.selectServerModel(key: key, name: PCLink.qwenModelID) }))
         }
         // Z-Image Turbo / Krea 2 Turbo: only when their files are on this server (text-to-image).
-        for t in TurboModel.allCases where t.installed(lists) {
+        for t in TurboModel.allCases where t.installed(l) {
             items.append(ThemedMenuItem(title: t.title + " (text-to-image)", subtitle: "Recommended: " + t.recommended,
-                                        systemImage: icon, selected: isActive && current == t.rawValue,
-                                        action: { [weak self] in
-                self?.model = t.rawValue
-                if self?.mode == .phone && self?.isCloud == false { self?.mode = .pc }
-            }))
+                                        systemImage: icon, selected: current == t.rawValue,
+                                        action: { [weak self] in self?.selectServerModel(key: key, name: t.rawValue) }))
         }
-        for name in lists.checkpoints {
-            items.append(ThemedMenuItem(title: PCLink.displayName(name),
-                                        subtitle: (PCLink.isSDXLName(name) ? "SDXL · " : "SD 1.5 · ") + serverName,
-                                        systemImage: icon, selected: isActive && current == name,
-                                        action: { [weak self] in
-                self?.model = name
-                if self?.mode == .phone { self?.mode = .pc }
-            }))
+        for file in l.checkpoints {
+            items.append(ThemedMenuItem(title: PCLink.displayName(file),
+                                        subtitle: (PCLink.isSDXLName(file) ? "SDXL · " : "SD 1.5 · ") + serverName,
+                                        systemImage: icon, selected: current == file,
+                                        action: { [weak self] in self?.selectServerModel(key: key, name: file) }))
         }
         return items
     }
@@ -628,15 +632,21 @@ struct PCThinkChip: View {
 extension PCChat {
     /// "On my PC" rows (top of every chat model menu), selectable like iPhone models.
     func pcMenuItems(for role: PCChatRole) -> [ThemedMenuItem] {
-        guard baseURL != nil, !models.isEmpty else { return [] }
         let picked: String? = pcModel(for: role)
-        var items: [ThemedMenuItem] = [ThemedMenuItem(title: "On " + serverName, subtitle: activeCloudServer == nil ? "LM Studio" : "Ollama", systemImage: icon,
-                                                      disabled: true)]
-        for name in models {
-            items.append(ThemedMenuItem(title: name, subtitle: serverName + " · thinking and photos", systemImage: icon,
-                                        selected: picked == name,
-                                        action: { [weak self] in self?.choose(name, for: role) }))
+        let pickedServer: String = pcServer(for: role) ?? activeKey
+        var items: [ThemedMenuItem] = []
+        // Every server with chat models: My PC (LM Studio) and each Cloud GPU (Ollama). The
+        // pick remembers its server, so messages always go where the model is.
+        for server in chatServers {
+            items.append(ThemedMenuItem(title: "On " + server.name, subtitle: server.kind, systemImage: server.icon,
+                                        disabled: true))
+            for name in server.models {
+                items.append(ThemedMenuItem(title: name, subtitle: server.name + " · thinking and photos", systemImage: server.icon,
+                                            selected: picked == name && pickedServer == server.key,
+                                            action: { [weak self] in self?.choose(name, for: role, server: server.key) }))
+            }
         }
+        guard !items.isEmpty else { return [] }
         items.append(ThemedMenuItem.divider())
         items.append(ThemedMenuItem(title: "On this iPhone", systemImage: "iphone", disabled: true))
         return items

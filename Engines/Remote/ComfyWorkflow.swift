@@ -28,6 +28,14 @@ struct ComfyJobSpec {
     var batch: Int = 1
     /// Ultra on a server: 1.5× latent upscale + a second pass at denoise 0.35.
     var hires: Bool = false
+    /// Hires fix values (chat picture settings): scale, second-pass steps (nil = half) and denoise.
+    var hiresScale: Double = 1.5
+    var hiresSteps: Int? = nil
+    var hiresDenoise: Double = 0.35
+    /// IP-Adapter face weight.
+    var faceWeight: Double = 0.6
+    /// img2img: the uploaded picture is scaled to this (SDXL base) size first.
+    var scaleSourceTo: (Int, Int)? = nil
 }
 
 /// Builds ComfyUI API-format graphs ({"id": {"class_type", "inputs"}}) in code.
@@ -70,7 +78,7 @@ enum ComfyWorkflow {
             g["31"] = ["class_type": "IPAdapterUnifiedLoader", "inputs": ["preset": "PLUS FACE (portraits)", "model": model] as [String: Any]]
             g["32"] = ["class_type": "IPAdapter",
                        "inputs": ["model": link("31", 0), "ipadapter": link("31", 1), "image": link("30", 0),
-                                  "weight": 0.6, "start_at": 0.0, "end_at": 1.0, "weight_type": "standard"] as [String: Any]]
+                                  "weight": j.faceWeight, "start_at": 0.0, "end_at": 1.0, "weight_type": "standard"] as [String: Any]]
             model = link("32", 0)
         }
         g["2"] = ["class_type": "CLIPSetLastLayer", "inputs": ["stop_at_clip_layer": -max(1, min(12, j.clipSkip)), "clip": clip] as [String: Any]]
@@ -87,11 +95,11 @@ enum ComfyWorkflow {
                              "positive": positive, "negative": negative, "latent_image": latent] as [String: Any]]
         var samples: [Any] = link("6", 0)
         if j.hires {
-            g["40"] = ["class_type": "LatentUpscaleBy", "inputs": ["upscale_method": "nearest-exact", "scale_by": 1.5,
+            g["40"] = ["class_type": "LatentUpscaleBy", "inputs": ["upscale_method": "nearest-exact", "scale_by": j.hiresScale,
                                                                    "samples": link("6", 0)] as [String: Any]]
             g["41"] = ["class_type": "KSampler",
-                       "inputs": ["seed": Int(j.seed), "steps": max(10, j.steps / 2), "cfg": j.cfg, "sampler_name": j.sampler,
-                                  "scheduler": j.scheduler, "denoise": 0.35, "model": model,
+                       "inputs": ["seed": Int(j.seed), "steps": j.hiresSteps ?? max(10, j.steps / 2), "cfg": j.cfg, "sampler_name": j.sampler,
+                                  "scheduler": j.scheduler, "denoise": j.hiresDenoise, "model": model,
                                   "positive": positive, "negative": negative, "latent_image": link("40", 0)] as [String: Any]]
             samples = link("41", 0)
         }
@@ -113,7 +121,14 @@ enum ComfyWorkflow {
     static func inpaint(_ j: ComfyJobSpec) -> [String: Any] {
         var b = base(j)
         b.graph["20"] = ["class_type": "LoadImage", "inputs": ["image": j.imageName ?? ""]]
-        b.graph["22"] = ["class_type": "VAEEncode", "inputs": ["pixels": link("20", 0), "vae": b.vae] as [String: Any]]
+        var pixels: [Any] = link("20", 0)
+        if let to = j.scaleSourceTo, j.maskName == nil {
+            // img2img at SDXL's base size (never directly above it), then the hires fix.
+            b.graph["25"] = ["class_type": "ImageScale", "inputs": ["upscale_method": "lanczos", "width": to.0, "height": to.1,
+                                                                    "crop": "disabled", "image": link("20", 0)] as [String: Any]]
+            pixels = link("25", 0)
+        }
+        b.graph["22"] = ["class_type": "VAEEncode", "inputs": ["pixels": pixels, "vae": b.vae] as [String: Any]]
         var latent: [Any] = link("22", 0)
         if let m = j.maskName, j.inpaintConditioning {
             b.graph["21"] = ["class_type": "LoadImageMask", "inputs": ["image": m, "channel": "red"]]
@@ -148,7 +163,7 @@ enum ComfyWorkflow {
     /// image_2), TextEncodeQwenImage21 at resolution 0 (= the input size), 8 manual sigmas,
     /// CFG 1, PreviewImage (temp). No prompt-enhancer nodes: the chat model writes it.
     static func qwenEdit(lists l: ComfyLists, image: String, instruction: String, seed: UInt32,
-                         face: String? = nil) -> [String: Any]? {
+                         face: String? = nil, config q: QwenPictureConfig = QwenPictureConfig()) -> [String: Any]? {
         guard l.qwenReady, let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae else { return nil }
         var g: [String: Any] = [:]
         g["1"] = ["class_type": "LoadImage", "inputs": ["image": image]]
@@ -156,7 +171,7 @@ enum ComfyWorkflow {
         g["3"] = ["class_type": "CLIPLoader", "inputs": ["clip_name": clipName, "type": "qwen_image", "device": "default"]]
         g["4"] = ["class_type": "VAELoader", "inputs": ["vae_name": vaeName]]
         g["5"] = ["class_type": "QwenImage21Cache", "inputs": ["device": "auto", "dtype": "default", "model": link("2", 0)] as [String: Any]]
-        var encode: [String: Any] = ["prompt": instruction, "negative_prompt": "", "resolution": 0,
+        var encode: [String: Any] = ["prompt": instruction, "negative_prompt": "", "resolution": max(0, q.resolution),
                                      "clip": link("3", 0), "vae": link("4", 0), "images.image_1": link("1", 0)]
         if let f = face {
             g["14"] = ["class_type": "LoadImage", "inputs": ["image": f]]
@@ -164,9 +179,14 @@ enum ComfyWorkflow {
         }
         g["6"] = ["class_type": "TextEncodeQwenImage21", "inputs": encode]
         g["7"] = ["class_type": "RandomNoise", "inputs": ["noise_seed": Int(seed)]]
-        g["8"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": "euler"]]
-        g["9"] = ["class_type": "ManualSigmas", "inputs": ["sigmas": "1.0, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568, 0"]]
-        g["10"] = ["class_type": "CFGGuider", "inputs": ["cfg": 1, "model": link("5", 0), "positive": link("6", 0),
+        g["8"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": q.sampler]]
+        if q.manualSigmas {
+            g["9"] = ["class_type": "ManualSigmas", "inputs": ["sigmas": QwenPictureConfig.turboSigmas]]
+        } else {
+            g["9"] = ["class_type": "BasicScheduler", "inputs": ["scheduler": q.scheduler, "steps": max(1, q.steps), "denoise": 1.0,
+                                                              "model": link("5", 0)] as [String: Any]]
+        }
+        g["10"] = ["class_type": "CFGGuider", "inputs": ["cfg": q.cfg, "model": link("5", 0), "positive": link("6", 0),
                                                        "negative": link("6", 1)] as [String: Any]]
         g["11"] = ["class_type": "SamplerCustomAdvanced", "inputs": ["noise": link("7", 0), "guider": link("10", 0),
                                                                      "sampler": link("8", 0), "sigmas": link("9", 0),
@@ -289,5 +309,64 @@ enum ComfyWorkflow {
         guard let d = try? JSONSerialization.data(withJSONObject: [s]), let json = String(data: d, encoding: .utf8),
               json.count >= 4 else { return s }
         return String(json.dropFirst(2).dropLast(2))
+    }
+}
+
+// MARK: Upscale on the server (Cloud GPU / My PC)
+
+/// "Upscale + refine": SDXL img2img at a low denoise after the upscale (tiled VAE).
+struct UpscaleRefine {
+    var checkpoint: String
+    var positive: String
+    var negative: String
+    var steps: Int
+    var cfg: Double
+    var sampler: String
+    var scheduler: String
+    var seed: UInt32
+    var denoise: Double = 0.3
+}
+
+extension ComfyWorkflow {
+    /// The upscale model's own factor from its name ("x2" → 2, else 4).
+    static func modelScale(_ name: String) -> Int {
+        let n = name.lowercased()
+        if n.contains("x2") || n.contains("2x") { return 2 }
+        if n.contains("x8") || n.contains("8x") { return 8 }
+        if n.contains("x1") || n.contains("1x") { return 1 }
+        return 4
+    }
+
+    /// LoadImage (original PNG) → UpscaleModelLoader → ImageUpscaleWithModel → ImageScaleBy
+    /// (to the chosen factor) → [VAEEncodeTiled → KSampler (denoise 0.3) → VAEDecodeTiled] → SaveImage.
+    static func serverUpscale(imageName: String, model: String, factor: Int, refine: UpscaleRefine?) -> [String: Any] {
+        let scaleBy: Double = Double(factor) / Double(max(1, modelScale(model)))
+        var g: [String: Any] = [
+            "1": ["class_type": "LoadImage", "inputs": ["image": imageName]],
+            "2": ["class_type": "UpscaleModelLoader", "inputs": ["model_name": model]],
+            "3": ["class_type": "ImageUpscaleWithModel", "inputs": ["upscale_model": ["2", 0] as [Any], "image": ["1", 0] as [Any]] as [String: Any]],
+            "4": ["class_type": "ImageScaleBy", "inputs": ["upscale_method": "lanczos", "scale_by": scaleBy,
+                                                           "image": ["3", 0] as [Any]] as [String: Any]]
+        ]
+        var out: [Any] = ["4", 0]
+        if let r = refine {
+            g["10"] = ["class_type": "CheckpointLoaderSimple", "inputs": ["ckpt_name": r.checkpoint]]
+            g["11"] = ["class_type": "CLIPTextEncode", "inputs": ["text": r.positive, "clip": ["10", 1] as [Any]] as [String: Any]]
+            g["12"] = ["class_type": "CLIPTextEncode", "inputs": ["text": r.negative, "clip": ["10", 1] as [Any]] as [String: Any]]
+            g["13"] = ["class_type": "VAEEncodeTiled", "inputs": ["pixels": ["4", 0] as [Any], "vae": ["10", 2] as [Any],
+                                                                  "tile_size": 1024, "overlap": 64, "temporal_size": 64,
+                                                                  "temporal_overlap": 8] as [String: Any]]
+            g["14"] = ["class_type": "KSampler",
+                       "inputs": ["seed": Int(r.seed), "steps": r.steps, "cfg": r.cfg, "sampler_name": r.sampler,
+                                  "scheduler": r.scheduler, "denoise": r.denoise, "model": ["10", 0] as [Any],
+                                  "positive": ["11", 0] as [Any], "negative": ["12", 0] as [Any],
+                                  "latent_image": ["13", 0] as [Any]] as [String: Any]]
+            g["15"] = ["class_type": "VAEDecodeTiled", "inputs": ["samples": ["14", 0] as [Any], "vae": ["10", 2] as [Any],
+                                                                  "tile_size": 1024, "overlap": 64, "temporal_size": 64,
+                                                                  "temporal_overlap": 8] as [String: Any]]
+            out = ["15", 0]
+        }
+        g["9"] = ["class_type": "SaveImage", "inputs": ["filename_prefix": "MaceItAI-upscaled", "images": out] as [String: Any]]
+        return g
     }
 }

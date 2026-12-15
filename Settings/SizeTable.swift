@@ -71,3 +71,44 @@ enum SizeTable {
         (full(sdxl: true) + fast + full(sdxl: false)).first { $0.width == width && $0.height == height }
     }
 }
+
+// MARK: Server sizes (the selected server model's own sizes)
+
+/// One size of a server model. `hires` = made at the base size, then hires fix ×1.5.
+struct ServerSizeChoice: Identifiable, Hashable {
+    let label: String
+    let width: Int
+    let height: Int
+    var hires: Bool = false
+
+    var id: String { "\(label)|\(width)x\(height)|\(hires)" }
+    var finalWidth: Int { hires ? Int(Double(width) * 1.5) / 8 * 8 : width }
+    var finalHeight: Int { hires ? Int(Double(height) * 1.5) / 8 * 8 : height }
+    /// "832×1216 → 1248×1824" or "1328×1328"
+    var detail: String { hires ? "\(width)×\(height) → \(finalWidth)×\(finalHeight)" : "\(width)×\(height)" }
+}
+
+enum ServerSizes {
+    /// SDXL "Full quality": base size + hires fix ×1.5 (SDXL never directly above its base size).
+    static let sdxlFull: [ServerSizeChoice] = [
+        ServerSizeChoice(label: "1:1", width: 1024, height: 1024, hires: true),
+        ServerSizeChoice(label: "2:3", width: 832, height: 1216, hires: true),
+        ServerSizeChoice(label: "3:2", width: 1216, height: 832, hires: true),
+        ServerSizeChoice(label: "9:16", width: 768, height: 1344, hires: true),
+        ServerSizeChoice(label: "16:9", width: 1344, height: 768, hires: true)]
+    static var sdxlFast: [ServerSizeChoice] {
+        SizeTable.fast.map { (c: SizeChoice) -> ServerSizeChoice in ServerSizeChoice(label: c.label, width: c.width, height: c.height) }
+    }
+    static let qwen: [ServerSizeChoice] = [
+        ServerSizeChoice(label: "1:1", width: 1328, height: 1328), ServerSizeChoice(label: "2:3", width: 1056, height: 1584),
+        ServerSizeChoice(label: "3:2", width: 1584, height: 1056), ServerSizeChoice(label: "9:16", width: 928, height: 1664),
+        ServerSizeChoice(label: "16:9", width: 1664, height: 928)]
+    static let zImage: [ServerSizeChoice] = [
+        ServerSizeChoice(label: "1:1", width: 1280, height: 1280), ServerSizeChoice(label: "2:3", width: 1088, height: 1632),
+        ServerSizeChoice(label: "3:2", width: 1632, height: 1088)]
+    static let krea: [ServerSizeChoice] = [
+        ServerSizeChoice(label: "1:1", width: 1280, height: 1280), ServerSizeChoice(label: "2:3", width: 960, height: 1440),
+        ServerSizeChoice(label: "3:2", width: 1440, height: 960)]
+
+    static func turbo(_ t: TurboModel) -> [ServerSizeChoice] { t == .zImage ? zImage : krea }
+}

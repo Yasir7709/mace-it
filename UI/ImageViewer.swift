@@ -356,7 +356,7 @@ struct ImageViewer: View {
     }
 
     private func upscaleTapped() {
-        if models.activeUpscaler == nil {
+        if models.activeUpscaler == nil && !PCLink.shared.canUpscale {
             app.showToast(UpscaleActions.noUpscalerNote)
         } else {
             withAnimation(.spring(response: 0.32, dampingFraction: 0.78)) { showUpscale.toggle() }

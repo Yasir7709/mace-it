@@ -68,6 +68,8 @@ struct ChatHeader: View {
     @EnvironmentObject private var characters: CharacterStore
     @EnvironmentObject private var chat: ChatController
     @ObservedObject private var picSettings: ChatPictureSettings = ChatPictureSettings.shared
+    @State private var showPictureSettings = false
+    @State private var showCharacters = false
 
     /// Every character the same way (avatar + name, the selected one checked), then actions.
     private var items: [ThemedMenuItem] {
@@ -84,6 +86,8 @@ struct ChatHeader: View {
         }
         list.append(ThemedMenuItem.divider())
         list.append(ThemedMenuItem(title: "Create character", systemImage: "person.badge.plus", action: onCreate))
+        list.append(ThemedMenuItem(title: "Characters…", subtitle: "Edit, select and delete", systemImage: "person.2",
+                                   action: { showCharacters = true }))
         if let p = characters.currentPersona, let id = characters.currentConversationID {
             list.append(ThemedMenuItem(title: "Save as character", subtitle: "Keep this \(p.vibe) (\(p.background)) as a character",
                                        systemImage: "person.crop.circle.badge.plus",
@@ -113,6 +117,8 @@ struct ChatHeader: View {
         list.append(ThemedMenuItem(title: "SDXL + Qwen edits", subtitle: "Slower when switching",
                                    selected: engine == .sdxlQwen, action: { picSettings.setEngine(.sdxlQwen, conv); chat.warmUpPictures() }))
         list.append(ThemedMenuItem.note(ChatPictureEngine.note))
+        list.append(ThemedMenuItem(title: "Chat picture settings…", subtitle: picSettings.config(conv) == nil ? "Character's settings" : "This chat's own settings",
+                                   systemImage: "slider.horizontal.3", action: { showPictureSettings = true }))
         return list
     }
 
@@ -136,6 +142,17 @@ struct ChatHeader: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+        .sheet(isPresented: $showCharacters) {
+            CharactersManageSheet(onClose: { showCharacters = false }, onEdit: onEdit)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
+        .sheet(isPresented: $showPictureSettings) {
+            if let id = characters.currentConversationID {
+                ChatPictureSettingsSheet(conversationID: id, character: characters.currentCharacter,
+                                         onClose: { showPictureSettings = false })
+                    .themedSheetStyle(detents: [.large])
+            }
+        }
     }
 }
 

@@ -97,17 +97,29 @@ enum UpscaleActions {
 
     static func start(_ item: GalleryItem, factor: Int, models: ModelStore, generator: GenerationController,
                       gallery: GalleryStore, app: AppState) {
-        // "Use my PC": the PC's upscale model when the PC makes the pictures.
-        if PCLink.shared.isActive && PCLink.shared.effectiveUpscaler != nil {
+        // The server (Cloud GPU / My PC) is the engine: its upscale model. The iPhone's
+        // upscaler only when the phone is the engine or the server can't be reached.
+        let pc = PCLink.shared
+        if pc.canUpscale {
             Haptics.light()
-            generator.upscaleOnPC(item, factor: factor, gallery: gallery)
+            Task { @MainActor in
+                if await pc.checkReachable() {
+                    generator.upscaleOnPC(item, factor: factor, gallery: gallery)
+                } else if let upscaler = models.activeUpscaler {
+                    app.showToast("\(pc.serverName) isn't reachable, so this was upscaled on the iPhone.")
+                    generator.upscale(item, factor: factor, upscaler: upscaler, gallery: gallery)
+                } else {
+                    app.showToast("\(pc.serverName) isn't reachable. " + noUpscalerNote)
+                }
+            }
             return
         }
         guard let upscaler = models.activeUpscaler else {
-            app.showToast(noUpscalerNote)
+            app.showToast(pc.isActive ? "\(pc.serverName) has no upscale models. " + noUpscalerNote : noUpscalerNote)
             return
         }
         Haptics.light()
+        if pc.isActive { app.showToast("\(pc.serverName) has no upscale models, so this is upscaled on the iPhone.") }
         generator.upscale(item, factor: factor, upscaler: upscaler, gallery: gallery)
     }
 }
@@ -122,7 +134,7 @@ struct UpscaleContextButtons: View {
     @EnvironmentObject private var gallery: GalleryStore
 
     var body: some View {
-        if models.activeUpscaler == nil && !(PCLink.shared.isActive && PCLink.shared.effectiveUpscaler != nil) {
+        if models.activeUpscaler == nil && !PCLink.shared.canUpscale {
             Button {
                 app.showToast(UpscaleActions.noUpscalerNote)
             } label: {

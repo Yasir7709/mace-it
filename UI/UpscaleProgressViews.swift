@@ -296,11 +296,16 @@ struct UpscalePopover: View {
 
     var body: some View {
         VStack(spacing: 10) {
+            if PCLink.shared.canUpscale {
+                ServerUpscaleOptions()
+            }
             HStack(spacing: 8) {
                 UpscaleFactorButton(factor: 2, size: sizeText(2), action: { onPick(2) })
                 UpscaleFactorButton(factor: 4, size: sizeText(4), action: { onPick(4) })
             }
-            if upscalers.count > 1 {
+            if PCLink.shared.canUpscale {
+                EmptyView()
+            } else if upscalers.count > 1 {
                 UpscalerChipRow(upscalers: upscalers, selectedID: selectedID, onSelect: onSelectUpscaler)
             } else if let only = upscalers.first {
                 Text(UpscalePopover.label(for: only))
@@ -558,5 +563,47 @@ struct UpscaleCollapsedPill: View {
             .modifier(GlassPanel(cornerRadius: 16))
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Upscale on the server: which upscale model (default RealESRGAN_x4plus) and
+/// "Upscale + refine" (SDXL img2img 0.3, default off).
+struct ServerUpscaleOptions: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+    @State private var refine: Bool = PCLink.upscaleRefine
+
+    private var items: [ThemedMenuItem] {
+        let current: String? = pc.effectiveUpscaler
+        return pc.lists.upscalers.map { (name: String) -> ThemedMenuItem in
+            ThemedMenuItem(title: PCLink.displayName(name), subtitle: "×\(ComfyWorkflow.modelScale(name)) model",
+                           selected: name == current, action: { pc.upscaler = name })
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: pc.icon).font(.system(size: 11)).foregroundStyle(Theme.textSecondary)
+                Text("On " + pc.serverName)
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
+                Spacer(minLength: 4)
+                ThemedMenu(items: items, title: "Upscale model", width: 260) {
+                    ThemedMenuLabel(text: pc.effectiveUpscaler.map { PCLink.displayName($0) } ?? "Model")
+                }
+            }
+            HStack(spacing: 6) {
+                Text("Upscale + refine")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 4)
+                Toggle("", isOn: $refine)
+                    .labelsHidden()
+                    .tint(Theme.accent)
+                    .scaleEffect(0.75)
+                    .frame(width: 40)
+            }
+            .onChange(of: refine) { (_: Bool, on: Bool) in PCLink.upscaleRefine = on }
+        }
     }
 }

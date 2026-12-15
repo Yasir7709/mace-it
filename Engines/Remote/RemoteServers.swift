@@ -8,7 +8,7 @@ struct RemoteServer: Codable, Identifiable, Equatable {
     /// Host or IP, e.g. 100.101.102.103 (a "http://…:port" paste is cleaned up).
     var address: String
     var comfyPort: Int
-    /// e.g. http://100.101.102.103:8080/v1
+    /// e.g. http://100.101.102.103:11434/v1 (empty = Ollama on the same address, port 11434)
     var chatBase: String
     var enabled: Bool
 
@@ -28,7 +28,7 @@ struct RemoteServer: Codable, Identifiable, Equatable {
     /// The chat base without a trailing "/v1" (PCChat adds the paths).
     var chatRoot: URL? {
         var t = chatBase.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty, !host.isEmpty { t = "http://\(host):8080" }
+        if t.isEmpty, !host.isEmpty { t = "http://\(host):11434" }
         guard !t.isEmpty else { return nil }
         if !t.lowercased().hasPrefix("http") { t = "http://" + t }
         while t.hasSuffix("/") { t.removeLast() }
@@ -125,6 +125,19 @@ final class RemoteServers: ObservableObject {
         } else {
             parts.append("ComfyUI: add the address")
         }
+        // Chat: Ollama answers GET /api/version on its port (11434 by default).
+        var chatOK = false
+        if let root = s.chatRoot {
+            var request = URLRequest(url: root.appendingPathComponent("api/version"), timeoutInterval: 6)
+            if let k = s.apiKey { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+            if let (_, response) = try? await URLSession.shared.data(for: request),
+               (response as? HTTPURLResponse)?.statusCode == 200 {
+                chatOK = true
+            }
+        }
+        let picturesOK: Bool = parts.contains { $0.hasPrefix("ComfyUI: ") && !$0.contains("not reachable") && !$0.contains("add the address") }
+        parts.insert("Pictures: " + (picturesOK ? "OK" : "not reachable") + "   Chat: " + (chatOK ? "OK" : "not reachable")
+                     + " (" + (s.chatRoot?.absoluteString ?? "no address") + ")", at: 0)
         let chat: [String]? = await PCChat.shared.testServer(s)
         if let names = chat {
             parts.append(names.isEmpty ? "Chat: connected · no models" : "Chat: " + names.joined(separator: ", "))

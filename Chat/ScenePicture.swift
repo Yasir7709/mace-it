@@ -50,6 +50,8 @@ struct SceneState: Codable, Equatable {
     var lastPictureID: String? = nil
     /// The last picture's view / framing ("from behind, lower body") — for the chat model only.
     var lastView: String? = nil
+    /// Gallery id of the last picture made with "new" ("Edit from: last new picture").
+    var lastNewPictureID: String? = nil
 
     /// "outfit: red dress · location: bedroom · time: night"
     var summary: String {
@@ -98,6 +100,8 @@ final class ChatPictureSettings: ObservableObject {
         return s
     }
 
+    func bump() { version += 1 }
+
     func setState(_ s: SceneState, _ conv: UUID?) {
         guard let c = conv, let d = try? JSONEncoder().encode(s) else { return }
         UserDefaults.standard.set(d, forKey: "chatpic.state." + c.uuidString)
@@ -142,13 +146,14 @@ enum ScenePic {
         lines.append("The picture line is one of:")
         if hasPrevious {
             if qwenEdits {
-                lines.append("<pic mode=\"edit\">one short natural English sentence describing the change to the PREVIOUS picture, e.g. She turns around and looks over her shoulder at the camera.</pic> — a small non-explicit change: angle, turning around, expression, looking at the camera, a small pose change.")
+                lines.append("<pic mode=\"edit\">one short natural English sentence describing the change to the PREVIOUS picture, e.g. She turns around and looks over her shoulder at the camera.</pic> — a small non-explicit change only: expression, smile, looking at the camera.")
             } else {
-                lines.append("<pic mode=\"edit\">short Danbooru tags for the small change, e.g. from behind, looking back, smile</pic> — a small non-explicit change of the PREVIOUS picture: angle, turning around, expression, looking at the camera, a small pose change.")
+                lines.append("<pic mode=\"edit\">short Danbooru tags for the small change, e.g. from behind, looking back, smile</pic> — a small non-explicit change of the PREVIOUS picture only: expression, smile, looking at the camera.")
             }
             lines.append("<pic mode=\"remix\">short Danbooru tags for the new clothing state, e.g. nude, completely nude</pic> — same pose, place and framing as the PREVIOUS picture, only the clothing removed or changed.")
         }
-        lines.append("<pic mode=\"new\">short Danbooru tags: act and position, camera / POV, framing, expression, outfit, location, lighting</pic> — the first picture, a new scene, or any sexual act or position change.")
+        lines.append("<pic mode=\"new\">short Danbooru tags: act and position, camera / POV, framing, expression, outfit, location, lighting</pic> — the first picture, a new place, turning around, another pose (sit, lie down, kneel…), fully nude, or any sexual act or position.")
+        lines.append("The picture line must show exactly what your message says: the same place, clothes and pose. If your message moves to a new place, use mode new with that location. Never add nudity your message doesn't describe.")
         lines.append("Danbooru tags = short lowercase tags separated by commas, no sentences and no weights.")
         lines.append("Then write your normal text message on the next line. Never mention the picture line in your message. Everyone in pictures is an adult.")
         return lines.joined(separator: "\n")
@@ -258,6 +263,13 @@ struct ChatPictureExtra {
     /// SDXL img2img (edit / remix): the previous picture and the denoise.
     var sdxlSource: URL? = nil
     var denoise: Double? = nil
+    /// The chat picture settings used (every value sent exactly as set).
+    var config: ChatPictureConfig? = nil
+    /// Negative tags for clothes that are off (outfit state).
+    var extraNegative: String = ""
+    /// Outfit state and location (Info).
+    var outfitState: String = ""
+    var location: String = ""
 }
 
 // MARK: Picture modes (auto switch) and tag clean-up
@@ -305,10 +317,89 @@ extension ScenePic {
         guard hasPrevious else {
             return (.new, pic.mode == .new ? "model" : "auto switch (no previous picture → new)")
         }
+        // Fully nude / lower clothing off: a new picture (face reference, same place and pose tags).
+        if pic.mode != .new && (isFullUndress(pic.text) || isFullUndress(userText)) {
+            return (.new, "auto switch (fully nude or lower clothing removed → new)")
+        }
+        // Turning around, another pose, sitting, lying down…: a new picture with the face reference.
+        if pic.mode != .new && (isPoseChange(pic.text) || isPoseChange(userText)) {
+            return (.new, "auto switch (pose or view change → new)")
+        }
         if pic.mode == .edit && (isNudity(pic.text) || isNudity(userText)) {
             return (.remix, "auto switch (undressing or nudity in the same pose → remix)")
         }
         return (pic.mode, "model")
+    }
+
+    private static let poseWords: [String] = [
+        "turn around", "turns around", "turning around", "turn", "turns", "show your back", "your back", "her back",
+        "from behind", "back view", "looking back", "sit", "sits", "sitting", "sit down", "lie", "lies", "lying",
+        "lie down", "lying down", "kneel", "kneeling", "stand up", "standing", "bend over", "bending", "squat",
+        "squatting", "different pose", "another pose", "new pose", "change pose", "pose", "walk", "walking",
+        "lean", "leaning", "on the bed", "on her back", "on her stomach", "from side", "side view", "from above",
+        "from below", "full body", "close up", "close-up"]
+    private static let fullUndressWords: [String] = [
+        "fully nude", "completely nude", "totally nude", "naked", "nude", "remove everything", "take everything off",
+        "takes everything off", "strip completely", "all clothes off", "no clothes", "bottomless", "take off her pants",
+        "takes off her pants", "pants off", "jeans off", "skirt off", "panties off", "take off your pants",
+        "take off your jeans", "take off your skirt", "take off your panties", "removes her jeans", "removes her pants",
+        "removes her skirt", "removes her panties", "pull down", "pulls down"]
+
+    /// A pose / view / framing change (small changes like a smile or looking at the camera aren't).
+    static func isPoseChange(_ text: String) -> Bool { has(poseWords, in: text) }
+    /// Everything off, or the lower clothing off.
+    static func isFullUndress(_ text: String) -> Bool { has(fullUndressWords, in: text) }
+
+    /// Negative tags for clothes the outfit state says are off ("nude" → no jeans, pants…).
+    static func removedClothesNegative(_ outfit: String) -> String {
+        let l = " " + outfit.lowercased() + " "
+        var out: [String] = []
+        if l.contains("nude") || l.contains("naked") {
+            out = ["clothes", "shirt", "top", "bra", "jeans", "pants", "leggings", "shorts", "skirt", "dress", "panties", "underwear"]
+        } else {
+            if l.contains("topless") { out += ["shirt", "top", "bra", "jacket"] }
+            if l.contains("bottomless") { out += ["jeans", "pants", "leggings", "shorts", "skirt", "panties"] }
+        }
+        return out.joined(separator: ", ")
+    }
+
+    /// The picture must match the reply: a new place in the reply → that location and mode
+    /// new; clothes the reply names are added; nudity neither the reply nor the user's message
+    /// describes is taken out. Returns the line and Info notes.
+    static func reconcile(_ pic: PicLine, reply: String, userText: String, state: SceneState) -> (pic: PicLine, notes: [String]) {
+        guard !reply.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return (pic, []) }
+        var tags: [String] = splitTags(pic.text)
+        var mode: PicLine.Mode = pic.mode
+        var notes: [String] = []
+        let replyLower: String = reply.lowercased()
+        // Location.
+        let replyPlace: String? = locationWords.first { (w: String) -> Bool in has([w], in: reply) && w != "room" && w != "bed" }
+        if let place = replyPlace, !pic.text.lowercased().contains(place) {
+            tags = tags.filter { (t: String) -> Bool in !locationWords.contains { t.lowercased().contains($0) } }
+            tags.append(place)
+            if !state.location.lowercased().contains(place) && mode != .new {
+                mode = .new
+                notes.append("Reply moves to \"\(place)\": location updated, mode new")
+            } else {
+                notes.append("Location from the reply: \(place)")
+            }
+        }
+        // Clothes the reply names.
+        let worn: [String] = outfitWords.filter { (w: String) -> Bool in
+            w != "wearing" && w != "outfit" && w != "nude" && w != "naked" && has([w], in: reply) && !pic.text.lowercased().contains(w)
+        }
+        if !worn.isEmpty && !isNudity(pic.text) {
+            tags.append(contentsOf: worn)
+            notes.append("Clothes from the reply: " + worn.joined(separator: ", "))
+        }
+        // No nudity the reply / message doesn't describe.
+        if isNudity(pic.text) && !isNudity(reply) && !isNudity(userText) && !replyLower.contains("undress") {
+            let before = tags.count
+            tags = tags.filter { (t: String) -> Bool in !isNudity(t) }
+            if tags.count != before { notes.append("Nudity tags removed (the reply doesn't describe it)") }
+        }
+        let text: String = tags.joined(separator: ", ")
+        return (PicLine(mode: mode, text: text.isEmpty ? pic.text : text), notes)
     }
 
     /// The act / position tags of a <pic> line (they go right after the appearance).
@@ -410,7 +501,14 @@ extension ScenePic {
         let lastTags: String = old.lastTags.isEmpty ? stateTags(old) : old.lastTags
         switch pic.mode {
         case .new:
-            let fresh: String = withDefaultView(pic.text)
+            // Keep the previous picture's framing when the line names none.
+            let framing: [String] = ["close-up", "closeup", "upper body", "lower body", "full body", "cowboy shot", "portrait"]
+            var source: String = pic.text
+            if !framing.contains(where: { pic.text.lowercased().contains($0) }),
+               let f = splitTags(lastTags).first(where: { (t: String) -> Bool in framing.contains { t.lowercased().contains($0) } }) {
+                source += ", " + f
+            }
+            let fresh: String = withDefaultView(source)
             state = updated(state, tags: fresh)
             let acts: [String] = actTags(pic.text)
             let views: [String] = viewTags(fresh)

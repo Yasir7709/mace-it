@@ -8,10 +8,17 @@ struct SettingsSheet: View {
     @EnvironmentObject private var models: ModelStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmReset = false
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    /// The one selected model and its engine ("Qwen Image 2.1 Turbo · Cloud GPU").
+    private var engineModelName: String {
+        if pc.isActive { return (pc.effectiveModel.map { PCLink.displayName($0) } ?? "No model") + " · " + pc.serverName }
+        return models.activeModelName + " · iPhone"
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            SettingsHeaderView(modelName: models.activeModelName) { dismiss() }
+            SettingsHeaderView(modelName: engineModelName) { dismiss() }
             SettingsModeSwitcher(simple: simpleBinding)
                 .padding(.horizontal, 16)
                 .padding(.bottom, 10)

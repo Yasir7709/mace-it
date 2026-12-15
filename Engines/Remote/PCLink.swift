@@ -196,7 +196,9 @@ final class PCLink: ObservableObject {
 
     var effectiveUpscaler: String? {
         if let u = upscaler, lists.upscalers.contains(u) { return u }
-        return lists.upscalers.first { $0.lowercased().contains("x4plus") } ?? lists.upscalers.first
+        let plain: String? = lists.upscalers.first { ($0 as NSString).lastPathComponent.lowercased() == "realesrgan_x4plus.pth" }
+        return plain ?? lists.upscalers.first { $0.lowercased().contains("x4plus") && !$0.lowercased().contains("anime") }
+            ?? lists.upscalers.first
     }
 
     // MARK: Checking

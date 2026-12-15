@@ -254,3 +254,35 @@ enum Civitai {
         return hasher.finalize().map { String(format: "%02X", $0) }.joined()
     }
 }
+
+// MARK: Searches for "Recommended model / LoRA settings"
+
+extension Civitai {
+    /// Checkpoint names matching a server model's file name (the person picks one once).
+    static func checkpointNames(_ query: String) async -> [String] {
+        let q = query.replacingOccurrences(of: "_", with: " ")
+        let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+        guard let json = try? await get("https://civitai.com/api/v1/models?limit=6&types=Checkpoint&query=\(encoded)",
+                                        log: DebugLog()) as? [String: Any],
+              let items = json["items"] as? [[String: Any]] else { return [] }
+        return items.compactMap { $0["name"] as? String }
+    }
+
+    /// A LoRA's trigger words and creator (by file fingerprint, else by name).
+    static func loraWords(sha256: String?, name: String) async -> (words: [String], source: String)? {
+        if let hash = sha256, !hash.isEmpty,
+           let json = try? await get("https://civitai.com/api/v1/model-versions/by-hash/\(hash)", log: DebugLog()) as? [String: Any] {
+            let words: [String] = (json["trainedWords"] as? [String]) ?? []
+            let model: String = ((json["model"] as? [String: Any])?["name"] as? String) ?? name
+            return (words, "Civitai: \(model) (file match)")
+        }
+        let q = name.replacingOccurrences(of: "_", with: " ")
+        let encoded = q.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? q
+        guard let json = try? await get("https://civitai.com/api/v1/models?limit=1&types=LORA&query=\(encoded)",
+                                        log: DebugLog()) as? [String: Any],
+              let first = (json["items"] as? [[String: Any]])?.first,
+              let v = (first["modelVersions"] as? [[String: Any]])?.first else { return nil }
+        let creator: String = ((first["creator"] as? [String: Any])?["username"] as? String) ?? "?"
+        return ((v["trainedWords"] as? [String]) ?? [], "Civitai page by \(creator)")
+    }
+}

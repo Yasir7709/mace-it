@@ -78,6 +78,8 @@ struct CharacterEditor: View {
                         .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Pictures")
                     CharacterPictureCard(draft: $draft)
+                    SettingsSectionTitle(text: "Chat picture settings")
+                    ChatPictureSettingsSection(config: pictureConfigBinding)
                     CharacterEditorFooter(problem: problem, isNew: isNew,
                                           onSave: { save(); dismiss() },
                                           onDelete: { confirmDelete = true })
@@ -102,6 +104,10 @@ struct CharacterEditor: View {
 
     private var greetingBinding: Binding<String> {
         Binding(get: { draft.greeting ?? "" }, set: { (v: String) in draft.greeting = v })
+    }
+
+    private var pictureConfigBinding: Binding<ChatPictureConfig> {
+        Binding(get: { draft.pictureConfigOrDefault }, set: { (v: ChatPictureConfig) in draft.pictureConfig = v })
     }
 
     private var photoStyleBinding: Binding<String> {
@@ -399,10 +405,6 @@ struct CharacterPictureCard: View {
                     .padding(.bottom, 8)
             }
             SettingsNote(text: "Pictures use the image model, LoRAs and quality chosen in Imagine. The character's LoRA is added on top (MLX models only).")
-            SettingsHairline()
-            CharacterDenoiseRow(title: "Edit strength", value: editBinding, range: 0.3...0.6)
-            CharacterDenoiseRow(title: "Remix strength", value: remixBinding, range: 0.4...0.8)
-            SettingsNote(text: "Chat pictures: \"edit\" (small change of the previous picture) and \"remix\" (same pose, clothing changed) are SDXL img2img from the previous picture. Higher = more change.")
         }
     }
 
