@@ -22,6 +22,8 @@ struct ComfyJobSpec {
     /// Extend: InpaintModelConditioning (the whole picture as context) instead of
     /// VAEEncode + SetLatentNoiseMask.
     var inpaintConditioning: Bool = false
+    /// IP-Adapter face reference (LoadImage name) for character pictures.
+    var faceRefName: String? = nil
 }
 
 /// Builds ComfyUI API-format graphs ({"id": {"class_type", "inputs"}}) in code.
@@ -57,6 +59,15 @@ enum ComfyWorkflow {
                                 "model": model, "clip": clip] as [String: Any]]
             model = link(id, 0)
             clip = link(id, 1)
+        }
+        // Character pictures: the avatar as a face reference (IP-Adapter), when installed.
+        if let face = j.faceRefName {
+            g["30"] = ["class_type": "LoadImage", "inputs": ["image": face]]
+            g["31"] = ["class_type": "IPAdapterUnifiedLoader", "inputs": ["preset": "PLUS FACE (portraits)", "model": model] as [String: Any]]
+            g["32"] = ["class_type": "IPAdapter",
+                       "inputs": ["model": link("31", 0), "ipadapter": link("31", 1), "image": link("30", 0),
+                                  "weight": 0.6, "start_at": 0.0, "end_at": 1.0, "weight_type": "standard"] as [String: Any]]
+            model = link("32", 0)
         }
         g["2"] = ["class_type": "CLIPSetLastLayer", "inputs": ["stop_at_clip_layer": -max(1, min(12, j.clipSkip)), "clip": clip] as [String: Any]]
         g["3"] = ["class_type": "CLIPTextEncode", "inputs": ["text": j.positive, "clip": link("2", 0)] as [String: Any]]
@@ -116,6 +127,39 @@ enum ComfyWorkflow {
             "3": ["class_type": "ImageUpscaleWithModel", "inputs": ["upscale_model": link("2", 0), "image": link("1", 0)] as [String: Any]],
             "4": ["class_type": "SaveImage", "inputs": ["filename_prefix": "MaceItAI-upscaled", "images": link("3", 0)] as [String: Any]]
         ]
+    }
+
+    /// Qwen Image Edit (like ComfyUI's template): UNETLoader + CLIPLoader (qwen_image) +
+    /// VAELoader, the previous picture encoded with the instruction, Lightning 4 steps · CFG 1
+    /// when that LoRA is there (else 20 steps · CFG 2.5). Same size as the previous picture.
+    static func qwenEdit(lists l: ComfyLists, image: String, instruction: String, seed: UInt32) -> [String: Any]? {
+        guard let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae, let node = l.qwenNode else { return nil }
+        var g: [String: Any] = [:]
+        g["1"] = ["class_type": "UNETLoader", "inputs": ["unet_name": unet, "weight_dtype": "default"]]
+        g["2"] = ["class_type": "CLIPLoader", "inputs": ["clip_name": clipName, "type": "qwen_image", "device": "default"]]
+        g["3"] = ["class_type": "VAELoader", "inputs": ["vae_name": vaeName]]
+        var model: [Any] = link("1", 0)
+        if let lightning = l.qwenLightning {
+            g["4"] = ["class_type": "LoraLoaderModelOnly", "inputs": ["lora_name": lightning, "strength_model": 1.0, "model": model] as [String: Any]]
+            model = link("4", 0)
+        }
+        g["5"] = ["class_type": "ModelSamplingAuraFlow", "inputs": ["shift": 3.0, "model": model] as [String: Any]]
+        g["6"] = ["class_type": "CFGNorm", "inputs": ["strength": 1.0, "model": link("5", 0)] as [String: Any]]
+        g["10"] = ["class_type": "LoadImage", "inputs": ["image": image]]
+        let imageKey: String = node == "TextEncodeQwenImageEditPlus" ? "image1" : "image"
+        g["12"] = ["class_type": node, "inputs": ["clip": link("2", 0), "prompt": instruction, "vae": link("3", 0),
+                                                  imageKey: link("10", 0)] as [String: Any]]
+        g["13"] = ["class_type": node, "inputs": ["clip": link("2", 0), "prompt": "", "vae": link("3", 0),
+                                                  imageKey: link("10", 0)] as [String: Any]]
+        g["14"] = ["class_type": "VAEEncode", "inputs": ["pixels": link("10", 0), "vae": link("3", 0)] as [String: Any]]
+        let fast: Bool = l.qwenLightning != nil
+        g["15"] = ["class_type": "KSampler",
+                   "inputs": ["seed": Int(seed), "steps": fast ? 4 : 20, "cfg": fast ? 1.0 : 2.5, "sampler_name": "euler",
+                              "scheduler": "simple", "denoise": 1.0, "model": link("6", 0), "positive": link("12", 0),
+                              "negative": link("13", 0), "latent_image": link("14", 0)] as [String: Any]]
+        g["16"] = ["class_type": "VAEDecode", "inputs": ["samples": link("15", 0), "vae": link("3", 0)] as [String: Any]]
+        g["17"] = ["class_type": "SaveImage", "inputs": ["filename_prefix": "MaceItAI-edit", "images": link("16", 0)] as [String: Any]]
+        return g
     }
 
     /// Cloud GPU: nothing saved on the rented machine (SaveImage → PreviewImage, temp folder).

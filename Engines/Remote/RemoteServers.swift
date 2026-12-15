@@ -105,6 +105,10 @@ final class RemoteServers: ObservableObject {
         testing.insert(id)
         defer { testing.remove(id) }
         var parts: [String] = []
+        if let line = await HostResolver.line(s.host) { parts.append("Address: " + line) }
+        if let chatHost = s.chatRoot?.host, chatHost != s.host, let line = await HostResolver.line(chatHost) {
+            parts.append("Chat address: " + line)
+        }
         if let c = ComfyClient(address: s.comfyAddress) {
             do {
                 let sys = try await c.systemStats()
@@ -112,6 +116,8 @@ final class RemoteServers: ObservableObject {
                 PCLink.shared.setServerState(id, status: .connected(sys), lists: l)
                 gpus[id] = sys.gpu
                 parts.append("ComfyUI: \(sys.summary) · \(l?.checkpoints.count ?? 0) models · \(l?.loras.count ?? 0) LoRAs")
+                parts.append("Qwen edit: " + ((l?.qwenReady ?? false) ? "available" : "not installed")
+                             + " · IP-Adapter: " + ((l?.ipAdapter ?? false) ? "available" : "not installed"))
             } catch {
                 PCLink.shared.setServerState(id, status: .failed("Cloud GPU offline"), lists: nil)
                 parts.append("ComfyUI: not reachable")
@@ -191,5 +197,41 @@ final class CloudCostReminder {
         remindedAt = Date()
         PopupCenter.shared.notice("Cloud GPU still running",
                                   message: "Your rented GPU is still running (you pay by the hour). Destroy it on Vast if you're done.")
+    }
+}
+
+// MARK: Names (Tailscale MagicDNS)
+
+/// Server addresses may be names ("vast-5090", "vast-5090.tailXXXX.ts.net"): resolved fresh
+/// on every connect (the system does that for each request); Test shows the IP it got.
+enum HostResolver {
+    /// true for 100.101.102.103 / IPv6 literals (nothing to resolve).
+    static func isNumeric(_ host: String) -> Bool {
+        let digits = CharacterSet(charactersIn: "0123456789.")
+        return host.unicodeScalars.allSatisfy { digits.contains($0) } || host.contains(":")
+    }
+
+    /// The current IP for a name (nil = couldn't resolve).
+    static func resolve(_ host: String) async -> String? {
+        guard !host.isEmpty, !isNumeric(host) else { return nil }
+        return await Task.detached(priority: .userInitiated) { () -> String? in
+            var hints = addrinfo()
+            hints.ai_family = AF_UNSPEC
+            hints.ai_socktype = SOCK_STREAM
+            var result: UnsafeMutablePointer<addrinfo>? = nil
+            guard getaddrinfo(host, nil, &hints, &result) == 0, let first = result else { return nil }
+            defer { freeaddrinfo(result) }
+            var buffer = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+            guard getnameinfo(first.pointee.ai_addr, first.pointee.ai_addrlen, &buffer, socklen_t(buffer.count),
+                              nil, 0, NI_NUMERICHOST) == 0 else { return nil }
+            return String(cString: buffer)
+        }.value
+    }
+
+    /// "vast-5090 → 100.101.102.103" (nil for plain IPs).
+    static func line(_ host: String) async -> String? {
+        guard !host.isEmpty, !isNumeric(host) else { return nil }
+        if let ip = await resolve(host) { return "\(host) → \(ip)" }
+        return "\(host) → couldn't resolve (is Tailscale on?)"
     }
 }

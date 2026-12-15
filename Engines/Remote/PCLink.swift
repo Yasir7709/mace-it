@@ -113,6 +113,8 @@ final class PCLink: ObservableObject {
     @Published var upscaler: String? {
         didSet { UserDefaults.standard.set(upscaler, forKey: "pc.upscaler") }
     }
+    /// "my-pc → 100.x.x.x" after Test when the address is a name (resolved fresh each time).
+    @Published var resolvedLine: String?
     /// The full text of the last PC error (shown in Settings › Engine).
     @Published var lastError: String?
     @Published private(set) var workflows: [CustomWorkflow]
@@ -198,6 +200,7 @@ final class PCLink: ObservableObject {
             return false
         }
         status = .checking
+        resolvedLine = await HostResolver.line(c.base.host ?? "")
         do {
             let sys = try await c.systemStats()
             status = .connected(sys)

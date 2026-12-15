@@ -1158,3 +1158,40 @@ character's seed, so chat pictures start from the same look.
 - **Cost reminder:** "Your rented GPU is still running…" after N idle minutes (default 20;
   can be turned off).
 - **Info:** the server, its GPU and the time, on pictures and chat replies.
+
+## Update: chat text + character picture at the same time
+
+- **One request:**
+  - Character chats tell the model to start a reply with a hidden line when a picture fits:
+    `<pic mode="edit">instruction</pic>` (same person, outfit and place; only the pose,
+    angle or expression changes) or `<pic mode="new">tags</pic>`.
+  - The app removes that line from the text and starts the picture as soon as it closes,
+    while the text keeps streaming. No `<pic>` line, no picture.
+  - The 📷 chip / "show me…" makes the line mandatory for that reply.
+- **Engines:**
+  - **Qwen Image Edit** (when the server has `TextEncodeQwenImageEdit*`, a `qwen_image`
+    diffusion model, its text encoder and VAE) edits the PREVIOUS chat picture, which is
+    uploaded as temp. It keeps the same size, using the Lightning 4-step LoRA (CFG 1)
+    when present.
+  - Otherwise **SDXL**: appearance + outfit + the tags (edit = scene-state tags +
+    instruction) + quality tags, with a fixed seed per character.
+  - A failed Qwen edit retries once on SDXL and is logged.
+  - The engine can be set per chat: Auto / SDXL only / Qwen edit only.
+- **Scene state** per chat (outfit, location, time of day, last picture) is updated from each
+  `<pic new>` line.
+- **IP-Adapter:** if the server has the nodes, the character's avatar is used as a face
+  reference (weight 0.6).
+- **Fast preset** for SDXL chat pictures: a DMD2 / Hyper speed LoRA with its steps / CFG,
+  832×1216 or 1216×832 (wide framings).
+- **Timing:**
+  - "Taking picture…" shows under the reply right away.
+  - With iPhone chat and iPhone pictures, the picture starts after the reply (shared
+    memory).
+  - A new message never cancels a running picture.
+  - One-time note when chat and pictures share the 8 GB My PC.
+- **Chat menu:** Pictures in this chat (Off / When I ask / Every reply) and Picture engine.
+- **Info:** the `<pic>` line, edit/new, the engine, the scene state, and when the picture
+  started.
+- **Names as addresses:** any server address can be a Tailscale name ("vast-5090",
+  "…ts.net"). It is resolved fresh on each connect, and Test shows "name → IP". Servers
+  also show "Qwen edit" and "IP-Adapter" availability.

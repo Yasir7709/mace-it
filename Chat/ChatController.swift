@@ -50,6 +50,14 @@ final class ChatController: ObservableObject {
     /// "Loading helper…" / "Writing prompt…" (shown on the composer).
     @Published private(set) var helperStage: String = ""
     fileprivate var preloadingHelper = false
+    /// Character pictures from the reply's own <pic> line: replies that may have one, the
+    /// ones that must, the ones already started, pictures waiting for the reply to end
+    /// (iPhone chat + iPhone pictures), and when each message was sent.
+    var picEnabled: Set<UUID> = []
+    var picForced: Set<UUID> = []
+    var picHandled: Set<UUID> = []
+    var pendingPics: [UUID: () -> Void] = [:]
+    var replyStartedAt: [UUID: Date] = [:]
     /// True while a vision chat model describes a picture for an Extend (the picture job is
     /// waiting for it, so the chat model must not wait for the picture).
     var describingForImage = false
@@ -129,6 +137,8 @@ final class ChatController: ObservableObject {
 
     /// An image is about to be made: stop any reply and free the chat model.
     func releaseForImage() {
+        // A reply streaming from a server keeps going while the picture is made.
+        if isReplying && PCChat.shared.routing { return }
         if isReplying { replyTask?.cancel() }
         engine.unload()
     }
@@ -267,6 +277,26 @@ final class ChatController: ObservableObject {
             reply.imageNote = "No picture: images of anyone under 18 are never made."
         }
         characters.append(reply, to: conversationID)
+        // Characters: the picture comes from the reply's own <pic> line (one request, the
+        // picture starts while the text is still streaming). Picture mode per chat.
+        if !character.isAssistantChat {
+            let picMode: ChatPictureMode = ChatPictureSettings.shared.mode(conversationID)
+            let adult: Bool = character.age >= ChatCharacter.minimumAge && !ChatPrompts.mentionsMinor(character.appearance)
+                && !ChatPrompts.mentionsMinor(trimmed)
+            if picMode != .off && adult && !blocked {
+                picEnabled.insert(reply.id)
+                if wantsPicture { picForced.insert(reply.id) }
+            }
+            if wantsPicture {
+                wantsPicture = false
+                characters.update(reply.id) { (e: inout ChatEntry) in
+                    e.imageStatus = nil
+                    e.imageNote = nil
+                    e.wantsPicture = nil
+                }
+            }
+            replyStartedAt[reply.id] = now
+        }
         if wantsPicture { JobBreadcrumb.start(tag: reply.id.uuidString, stage: "Writing the reply") }
         startReply(character: character, userText: trimmed, replyID: reply.id, wantsPicture: wantsPicture)
     }
@@ -532,11 +562,18 @@ final class ChatController: ObservableObject {
         lastHitLimit = false
         let started = Date()
         var thinkEnd: Date? = nil
-        for try await piece in engine.replyStream(turns: turns, maxTokens: maxTokens, temperature: temperature,
+        for try await piece in engine.replyStream(turns: turns, maxTokens: liveID.map { picEnabled.contains($0) ? maxTokens + 80 : maxTokens } ?? maxTokens,
+                                                  temperature: temperature,
                                                   thinking: thinking) {
             if thinkEnd == nil && piece.contains("</think>") { thinkEnd = Date() }
             raw += piece
             pieces += 1
+            // The <pic> line closed: the picture starts now, while the text keeps streaming.
+            if let id = liveID, picEnabled.contains(id), !picHandled.contains(id),
+               raw.range(of: "</pic>", options: .caseInsensitive) != nil, let pic = ScenePic.parse(raw) {
+                picHandled.insert(id)
+                startScenePicture(replyID: id, pic: pic)
+            }
             // Unreadable output in the first ~40 tokens: stop and never show it.
             if liveID != nil && pieces <= 40 && pieces % 8 == 0 && GarbageDetector.isGarbage(raw) {
                 throw ChatEngineError.garbage
@@ -572,6 +609,13 @@ final class ChatController: ObservableObject {
 
     /// Always ends the typing state, and never leaves an empty reply bubble.
     private func finishReply(_ replyID: UUID, wantsPicture: Bool, assistant: Bool = false) {
+        // A <pic> picture that waited for the reply (iPhone chat + iPhone pictures) starts now.
+        if let pending = pendingPics.removeValue(forKey: replyID) {
+            isReplying = false
+            pending()
+        }
+        picEnabled.remove(replyID)
+        picForced.remove(replyID)
         let tag: String = replyID.uuidString
         let pictureStarted: Bool = generator.map { (g: GenerationController) -> Bool in
             g.activeTag == tag || g.isQueued(tag: tag) || g.taggedResults[tag] != nil || g.taggedFailures[tag] != nil
@@ -605,7 +649,7 @@ final class ChatController: ObservableObject {
         let memory: String? = conversation(containing: replyID)?.memory
         var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode,
                                                                                      canSeeImages: canSeeImages,
-                                                                                     memory: memory))]
+                                                                                     memory: memory) + picInstruction(replyID))]
         let all = conversationEntries(containing: replyID)
         let upTo: ArraySlice<ChatEntry>
         if let i = all.firstIndex(where: { $0.id == replyID }) { upTo = all[..<i] } else { upTo = all[...] }
@@ -844,7 +888,8 @@ final class ChatController: ObservableObject {
     // MARK: Pictures
 
     /// Queues the picture for a reply (the generation queue does the rest).
-    func requestPicture(replyID: UUID, character: ChatCharacter, scene: String, userText: String, newSeed: Bool) {
+    func requestPicture(replyID: UUID, character: ChatCharacter, scene: String, userText: String, newSeed: Bool,
+                        extraNotes: String = "") {
         guard let generator = generator, let models = models, let settingsStore = settingsStore,
               let gallery = gallery else { return }
         if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(scene)
@@ -881,9 +926,18 @@ final class ChatController: ObservableObject {
         // A fixed seed keeps the same composition: a new pose or view gets a new seed.
         let poseChanged: Bool = poses.lastPicture.map { (p: PoseState) -> Bool in p != poses.now } ?? false
         if newSeed || poseChanged { settings.seed = -1 }
+        // <pic> chat pictures: one fixed seed per character (the look), the pose comes from the tags.
+        if generator.chatExtras[replyID.uuidString] != nil {
+            settings.seed = character.fixedSeed > 0 ? character.fixedSeed : ChatController.stableSeed(character.id)
+        }
         var notes: String = built.notes ?? ""
+        if !extraNotes.isEmpty { notes = extraNotes + (notes.isEmpty ? "" : "\n" + notes) }
         if poseChanged && character.useFixedSeed { notes += "\nNew seed: the pose or view changed" }
-        let loras = ChatController.pictureLoRAs(models: models, character: character)
+        var loras = ChatController.pictureLoRAs(models: models, character: character)
+        // <pic> chat pictures: the fast preset (a DMD2 / Hyper speed LoRA with its steps / CFG).
+        if generator.chatExtras[replyID.uuidString]?.fast == true, model?.isSDXL == true {
+            ChatController.applyFastPreset(settings: &settings, loras: &loras, models: models)
+        }
         enqueuePicture(replyID: replyID, character: character, scene: scene, prompt: prompt,
                        settings: settings, model: model, loras: loras, notes: notes)
     }
@@ -900,7 +954,8 @@ final class ChatController: ObservableObject {
             e.imageFile = nil
         }
         clearTag(replyID.uuidString)
-        engine.unload()
+        // Never stop a reply that is still streaming on this iPhone.
+        if !(isReplying && !PCChat.shared.routing) { engine.unload() }
         let ok = generator.enqueue(prompt: prompt, mode: .generate, inputImage: nil, mask: nil, settings: settings,
                                    model: model, loras: loras, gallery: gallery,
                                    tag: replyID.uuidString, characterName: character.name,
@@ -1095,6 +1150,10 @@ final class ChatController: ObservableObject {
                 characters.setPersonaAvatarIfNeeded(conversationID: found.conversationID, image: image)
             }
             guard let found = characters.entry(tag: tag) else { continue }
+            // The chat's scene state remembers its last picture (the Qwen edit source).
+            var sceneState: SceneState = ChatPictureSettings.shared.state(found.conversationID)
+            sceneState.lastPictureID = item.id
+            ChatPictureSettings.shared.setState(sceneState, found.conversationID)
             characters.update(found.entry.id) { (e: inout ChatEntry) in
                 e.imageFile = item.imageURL.lastPathComponent
                 e.imageStatus = .done
@@ -1679,5 +1738,113 @@ extension ChatController {
             e.helperSize = result.sizeID
             e.replyInfo = info
         }
+    }
+}
+
+// MARK: - Character pictures from the reply's <pic> line
+
+extension ChatController {
+    /// The picture rule for this reply's system prompt ("" = pictures off).
+    fileprivate func picInstruction(_ replyID: UUID) -> String {
+        guard picEnabled.contains(replyID), let conv = conversation(containing: replyID)?.id else { return "" }
+        let s = ChatPictureSettings.shared
+        guard let rule = ScenePic.instruction(mode: s.mode(conv), forced: picForced.contains(replyID),
+                                              hasPrevious: s.state(conv).lastPictureID != nil) else { return "" }
+        return "\n\n" + rule
+    }
+
+    /// The <pic> line closed while the reply streams: the picture job starts right away (on
+    /// the active picture server), with the same look (appearance + outfit + scene state).
+    func startScenePicture(replyID: UUID, pic: PicLine) {
+        guard let character = characterOwning(replyID), let conv = conversation(containing: replyID)?.id else { return }
+        if character.age < ChatCharacter.minimumAge || ChatPrompts.mentionsMinor(pic.text) {
+            characters.update(replyID) { (e: inout ChatEntry) in
+                e.imageStatus = .refused
+                e.imageNote = "No picture: images of anyone under 18 are never made."
+            }
+            return
+        }
+        let store = ChatPictureSettings.shared
+        var state: SceneState = store.state(conv)
+        let engineChoice: ChatPictureEngine = store.engine(conv)
+        let previous: URL? = state.lastPictureID.flatMap { (id: String) -> URL? in
+            gallery?.items.first { $0.id == id }?.imageURL
+        }
+        let qwenReady: Bool = PCLink.shared.isActive && PCLink.shared.lists.qwenReady
+        let useQwen: Bool = pic.mode == .edit && engineChoice != .sdxl && previous != nil && qwenReady
+        // SDXL: new = the tags; edit = the scene state's tags + the instruction.
+        let scene: String = pic.mode == .edit && !state.lastTags.isEmpty ? state.lastTags + ", " + pic.text : pic.text
+        if pic.mode == .new { state = ScenePic.updated(state, tags: pic.text) }
+        store.setState(state, conv)
+        var notes: [String] = [pic.raw]
+        var engineLine = "Mode: \(pic.mode.rawValue) · engine: " + (useQwen ? "Qwen edit" : "SDXL")
+        if engineChoice == .qwen && !useQwen { engineLine += " (Qwen edit isn't available here)" }
+        notes.append(engineLine)
+        notes.append("Scene: " + state.summary)
+        if let t = replyStartedAt[replyID] {
+            notes.append(String(format: "Picture started %.1f s after the message", Date().timeIntervalSince(t)))
+        }
+        var extra = ChatPictureExtra()
+        extra.size = ScenePic.size(for: scene)
+        if useQwen {
+            extra.qwenInstruction = pic.text
+            extra.previousImage = previous
+        }
+        if PCLink.shared.isActive, PCLink.shared.lists.ipAdapter == true, let avatar = character.avatarURL {
+            extra.faceRef = avatar
+        }
+        generator?.chatExtras[replyID.uuidString] = extra
+        warnSamePCOnce()
+        characters.update(replyID) { (e: inout ChatEntry) in
+            e.imageStatus = .queued
+            e.imageNote = "Taking picture…"
+            e.wantsPicture = true
+        }
+        let notesText: String = notes.joined(separator: "\n")
+        let go: () -> Void = { [weak self] in
+            self?.requestPicture(replyID: replyID, character: character, scene: scene, userText: "", newSeed: false,
+                                 extraNotes: notesText)
+        }
+        // A server makes it at once; iPhone chat + iPhone pictures share the memory, so the
+        // picture starts when the reply is done.
+        if PCChat.shared.routing || PCLink.shared.isActive { go() } else { pendingPics[replyID] = go }
+    }
+
+    /// Chat and pictures both on the same 8 GB PC: a one-time note.
+    fileprivate func warnSamePCOnce() {
+        let key = "chatpic.samePCWarned"
+        guard PCChat.shared.routing, PCChat.shared.activeCloudServer == nil, PCLink.shared.isActive, !PCLink.shared.isCloud,
+              !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        PopupCenter.shared.notice("Chat and pictures on one PC",
+                                  message: "Chat and pictures on the same 8 GB PC will be slow (models swap). Use Cloud GPU, or make pictures on iPhone.")
+    }
+
+    /// Character pictures: a DMD2 / Hyper speed LoRA with its recommended steps / CFG.
+    static func applyFastPreset(settings: inout GenerationSettings, loras: inout [ImportedLoRA], models: ModelStore) {
+        var speed: ImportedLoRA? = loras.first { $0.speed != nil }
+        if speed == nil {
+            let available: [ImportedLoRA] = models.availableSpeedLoRAs
+            speed = available.first { $0.speed?.kind == .dmd2 } ?? available.first { $0.speed?.kind == .hyper }
+            if var s = speed {
+                s.enabled = true
+                s.weight = s.speed?.weight ?? 1.0
+                loras.append(s)
+                speed = s
+            }
+        }
+        guard let sp = speed?.speed else { return }
+        settings.steps = sp.steps
+        settings.cfgScale = sp.cfg
+        settings.sampler = sp.sampler
+    }
+}
+
+extension ChatController {
+    /// The same seed for a character on every launch (from its id).
+    static func stableSeed(_ id: UUID) -> Int {
+        var h: UInt32 = 2166136261
+        for b in id.uuidString.utf8 { h = (h ^ UInt32(b)) &* 16777619 }
+        return Int(h % 2_000_000_000)
     }
 }

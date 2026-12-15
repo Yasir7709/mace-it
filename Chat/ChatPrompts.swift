@@ -209,7 +209,7 @@ enum ChatPrompts {
 
     /// What may be shown of a reply: no thinking, nothing in <…> or […], no prompt lines.
     static func visibleText(_ raw: String) -> String {
-        var text = stripThinking(raw)
+        var text = stripThinking(ScenePic.strip(raw))
         // Hide a bracket that is still arriving while streaming.
         if let lastOpen = text.lastIndex(where: { $0 == "<" || $0 == "[" }) {
             let closer: Character = text[lastOpen] == "<" ? ">" : "]"

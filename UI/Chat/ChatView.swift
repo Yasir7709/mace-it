@@ -67,6 +67,7 @@ struct ChatHeader: View {
     let onNewChat: () -> Void
     @EnvironmentObject private var characters: CharacterStore
     @EnvironmentObject private var chat: ChatController
+    @ObservedObject private var picSettings: ChatPictureSettings = ChatPictureSettings.shared
 
     /// Every character the same way (avatar + name, the selected one checked), then actions.
     private var items: [ThemedMenuItem] {
@@ -90,6 +91,26 @@ struct ChatHeader: View {
         }
         if let c = characters.selected, !c.isAssistantChat {
             list.append(ThemedMenuItem(title: "Edit \(c.name)", systemImage: "pencil", action: { onEdit(c) }))
+            list.append(contentsOf: pictureItems)
+        }
+        return list
+    }
+
+    /// This chat's picture mode (Off / When I ask / Every reply) and picture engine.
+    private var pictureItems: [ThemedMenuItem] {
+        let conv: UUID? = characters.currentConversationID
+        let mode: ChatPictureMode = picSettings.mode(conv)
+        let engine: ChatPictureEngine = picSettings.engine(conv)
+        _ = picSettings.version
+        var list: [ThemedMenuItem] = [ThemedMenuItem.divider(),
+                                      ThemedMenuItem(title: "Pictures in this chat", systemImage: "camera", disabled: true)]
+        for m in ChatPictureMode.allCases {
+            list.append(ThemedMenuItem(title: m.title, selected: m == mode, action: { picSettings.setMode(m, conv) }))
+        }
+        list.append(ThemedMenuItem(title: "Picture engine", systemImage: "cpu", disabled: true))
+        for e in ChatPictureEngine.allCases {
+            list.append(ThemedMenuItem(title: e.title, subtitle: e == .qwen ? "Edits the previous picture (server with Qwen Image Edit)" : nil,
+                                       selected: e == engine, action: { picSettings.setEngine(e, conv) }))
         }
         return list
     }

@@ -83,9 +83,10 @@ struct PCStatusLine: View {
     var body: some View {
         switch pc.status {
         case .connected(let sys):
-            Label("Connected · \(sys.summary)", systemImage: "checkmark.circle.fill")
+            Label("Connected · \(sys.summary)" + (pc.resolvedLine.map { "\n" + $0 } ?? ""), systemImage: "checkmark.circle.fill")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(Theme.accentGradient)
+                .fixedSize(horizontal: false, vertical: true)
         case .failed(let why):
             Label(why, systemImage: "exclamationmark.triangle.fill")
                 .font(.system(size: 12, weight: .semibold))
@@ -107,7 +108,7 @@ struct PCListsSummary: View {
     var body: some View {
         let l = pc.lists
         if !l.checkpoints.isEmpty || !l.loras.isEmpty {
-            Text("On the PC: \(l.checkpoints.count) models · \(l.loras.count) LoRAs · \(l.upscalers.count) upscalers. Pick the PC model in the model menu.")
+            Text("On the PC: \(l.checkpoints.count) models · \(l.loras.count) LoRAs · \(l.upscalers.count) upscalers. Pick the PC model in the model menu.\nQwen edit: \(l.qwenReady ? "available" : "not installed") · IP-Adapter: \((l.ipAdapter ?? false) ? "available" : "not installed")")
                 .font(.system(size: 12))
                 .foregroundStyle(Theme.textSecondary)
                 .fixedSize(horizontal: false, vertical: true)

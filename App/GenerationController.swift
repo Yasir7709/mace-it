@@ -115,6 +115,8 @@ final class GenerationController: ObservableObject {
     var activeExtend: ExtendInfo?
     /// Set by ChatController: a short tag description of a picture from a vision chat model.
     var describeForExtend: ((UIImage) async -> String?)?
+    /// Chat character pictures: what each job (by tag) needs beyond the prompt.
+    var chatExtras: [String: ChatPictureExtra] = [:]
     /// Opens Settings (Servers) — set by RootView ("Edit address").
     var onOpenServers: (() -> Void)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
@@ -254,6 +256,12 @@ final class GenerationController: ObservableObject {
                extendDescription: String? = nil,
                route: EngineRoute? = nil) {
         guard !isGenerating else { return }
+        // Chat character pictures: 832×1216 / 1216×832 from the framing tags (SDXL / server).
+        var settings = settings
+        if let t = tag, let x = chatExtras[t], let size = x.size, PCLink.shared.isActive || model?.isSDXL == true {
+            settings.width = size.0
+            settings.height = size.1
+        }
         activeTag = tag
         activeCharacterName = characterName
         activePromptNotes = promptNotes

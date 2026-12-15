@@ -24,6 +24,8 @@ struct PCRequest {
     var originalPrompt: String?
     /// Extend: the auto description of the original picture ("" = none).
     var extendDescription: String? = nil
+    /// Chat character picture: Qwen edit, fast preset, size, face reference.
+    var chatExtra: ChatPictureExtra? = nil
 }
 
 /// What the PC will be asked to do (worked out on the iPhone, before sending).
@@ -44,9 +46,18 @@ struct PCPlan {
     var cloud: Bool = false
     /// "Cloud GPU" / "My PC" (Info).
     var serverName: String = "My PC"
+    /// Chat picture: a Qwen Image Edit of the previous picture (the uploaded image).
+    var qwenInstruction: String? = nil
+    var qwenLists: ComfyLists? = nil
+    /// IP-Adapter face reference to upload (the character's avatar).
+    var faceRefPNG: Data? = nil
 
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
         let g: [String: Any]
+        if let q = qwenInstruction, let l = qwenLists, let image = spec.imageName,
+           let qg = ComfyWorkflow.qwenEdit(lists: l, image: image, instruction: q, seed: spec.seed) {
+            return cloud ? ComfyWorkflow.toTemp(qg) : qg
+        }
         if let text = workflowText, spec.imageName == nil {
             g = try ComfyWorkflow.fill(text, j: spec)
         } else {
@@ -209,7 +220,7 @@ extension GenerationController {
                                 settings: settings, model: model, loras: loras, gallery: gallery,
                                 hiddenSuffix: hiddenSuffix, isExtend: isExtend, tag: tag, characterName: characterName,
                                 promptNotes: promptNotes, stageNotes: stageNotes, originalPrompt: originalPrompt,
-                                extendDescription: extendDescription)
+                                extendDescription: extendDescription, chatExtra: tag.flatMap { chatExtras[$0] })
         startOnPC(request)
         return true
     }
@@ -228,9 +239,23 @@ extension GenerationController {
             steps = ExtendSeam.speedSteps
             cfg = ExtendSeam.speedCFG
         }
-        let mapped = ComfyWorkflow.sampler(s.sampler)
+        var mapped = ComfyWorkflow.sampler(s.sampler)
         var speedNote: String? = nil
-        if let speed = pc.speedLoRA {
+        // Chat character pictures: the fast preset (a DMD2 / Hyper speed LoRA, its steps / CFG).
+        var loraList: [(name: String, weight: Double)] = pc.enabledLoRAs
+        if let x = r.chatExtra, x.fast, x.qwenInstruction == nil {
+            let current: String? = loraList.first { SpeedLoRAInfo.detect(($0.name as NSString).lastPathComponent) != nil }?.name
+            let pick: String? = current ?? pc.lists.loras.first { $0.lowercased().contains("dmd2") }
+                ?? pc.lists.loras.first { SpeedLoRAInfo.detect(($0 as NSString).lastPathComponent)?.kind == .hyper }
+            if let name = pick, let sp = SpeedLoRAInfo.detect((name as NSString).lastPathComponent) {
+                if current == nil { loraList.append((name: name, weight: 1.0)) }
+                steps = sp.steps
+                cfg = sp.cfg
+                mapped = ComfyWorkflow.sampler(sp.sampler)
+                speedNote = "Chat picture fast preset: \(sp.kind.label) · \(sp.steps) steps · CFG \(GenerationController.format(sp.cfg))"
+            }
+        }
+        if speedNote == nil, let speed = pc.speedLoRA {
             speedNote = speed.matches(s) ? "\(speed.kind.label) speed LoRA · recommended settings"
                 : "\(speed.kind.label) speed LoRA · your settings (recommended: \(speed.steps) steps · CFG \(GenerationController.format(speed.cfg)) · \(speed.sampler.displayName))"
         }
@@ -245,7 +270,23 @@ extension GenerationController {
         var imagePNG: Data? = nil
         var maskPNG: Data? = nil
         var denoise: Double = 1
-        if let photo = r.input?.cgImage {
+        var qwen: String? = nil
+        var faceRef: Data? = nil
+        if let x = r.chatExtra {
+            if let ins = x.qwenInstruction, pc.lists.qwenReady, let prev = x.previousImage,
+               let img = UIImage(contentsOfFile: prev.path)?.cgImage {
+                // Qwen edit: the previous chat picture, same size.
+                qwen = ins
+                imagePNG = PCImages.png(img)
+                width = img.width
+                height = img.height
+            } else if pc.lists.ipAdapter == true, let face = x.faceRef, let img = UIImage(contentsOfFile: face.path)?.cgImage {
+                faceRef = PCImages.png(img)
+            }
+        }
+        if qwen != nil {
+            // (size and upload set above)
+        } else if let photo = r.input?.cgImage {
             canvas = photo
             let work = EditSizing.working(for: CGSize(width: photo.width, height: photo.height), sdxl: xl, lowMemory: false)
             let cappedWork = PCImages.capped(width: work.0, height: work.1, sdxl: xl)
@@ -273,7 +314,7 @@ extension GenerationController {
             (width, height) = PCImages.capped(width: width, height: height, sdxl: xl)
         }
         let seed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
-        let spec = ComfyJobSpec(model: model, loras: pc.enabledLoRAs, positive: r.positive, negative: r.negative,
+        let spec = ComfyJobSpec(model: model, loras: loraList, positive: r.positive, negative: r.negative,
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
                                 scheduler: mapped.scheduler, seed: seed, clipSkip: max(1, s.clipSkip), denoise: denoise,
                                 inpaintConditioning: r.isExtend && r.mask != nil)
@@ -282,7 +323,8 @@ extension GenerationController {
                       workflowText: workflow.flatMap { pc.workflowText($0.id) }, workflowName: workflow?.name,
                       canvas: canvas, canvasMask: canvasMask, imagePNG: imagePNG, maskPNG: maskPNG,
                       gpu: pc.system?.gpu ?? (pc.isCloud ? "GPU" : "PC"), speedNote: speedNote,
-                      cloud: pc.isCloud, serverName: pc.serverName)
+                      cloud: pc.isCloud, serverName: pc.serverName,
+                      qwenInstruction: qwen, qwenLists: qwen == nil ? nil : pc.lists, faceRefPNG: faceRef)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -329,6 +371,10 @@ extension GenerationController {
             if PCChat.shared.chatRanSinceImage {
                 statusText = "Switching to image model…"
                 await PCChat.shared.unloadForPicture()
+            }
+            if let face = plan.faceRefPNG {
+                spec.faceRefName = try await client.upload(png: face, name: "maceit-face-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                           temp: plan.cloud)
             }
             if let image = plan.imagePNG {
                 statusText = "Sending the picture to your PC…"
@@ -556,6 +602,16 @@ extension GenerationController {
                                       onConfirm: { [weak self] in self?.retry(r, route: .pc) },
                                       onCancel: { [weak self] in self?.retry(r, route: .phone) })
         case .comfy, .bad:
+            // A Qwen edit failed: once more with SDXL (the scene tags), and log it.
+            if var x = r.chatExtra, x.qwenInstruction != nil, let tag = r.tag {
+                PCLink.shared.logPC("Qwen edit failed, retried with SDXL: " + e.message)
+                x.qwenInstruction = nil
+                chatExtras[tag] = x
+                var again = r
+                again.chatExtra = x
+                retry(again, route: .pc)
+                return
+            }
             PopupCenter.shared.notice("Your PC couldn't make it",
                                       message: e.message + "\n\nThe full error is in Settings › Engine › Last PC error.")
         }
@@ -628,6 +684,7 @@ extension GenerationController {
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if let note = plan.speedNote { lines.append(note) }
+        if let q = plan.qwenInstruction { lines.append("Engine: Qwen Image Edit (of the previous picture) · instruction: " + q) }
         if r.isExtend && r.mask != nil {
             lines.append("Extend context sent: whole canvas \(spec.width)×\(spec.height) (InpaintModelConditioning)")
             lines.append("Mask: new area + \(ExtendBlend.overlapPx) px overlap · feather \(ExtendBlend.featherPx) px")

@@ -40,6 +40,16 @@ struct ComfyLists: Codable, Equatable {
     var loras: [String] = []
     var vaes: [String] = []
     var upscalers: [String] = []
+    /// Qwen Image Edit (diffusion model, text encoder, VAE, Lightning LoRA) when installed.
+    var qwenUnet: String? = nil
+    var qwenClip: String? = nil
+    var qwenVae: String? = nil
+    var qwenLightning: String? = nil
+    var qwenNode: String? = nil
+    /// IP-Adapter nodes (face reference) are installed.
+    var ipAdapter: Bool? = nil
+
+    var qwenReady: Bool { qwenUnet != nil && qwenClip != nil && qwenVae != nil && qwenNode != nil }
 }
 
 /// Live events of one ComfyUI job.
@@ -259,7 +269,36 @@ struct ComfyClient: Sendable {
         out.loras = found[1]
         out.vaes = found[2]
         out.upscalers = found[3]
+        await detectExtras(&out, all: all)
         return out
+    }
+
+    /// Qwen Image Edit (TextEncodeQwenImageEdit* + a "qwen_image" diffusion model, its text
+    /// encoder and VAE, the Lightning LoRA) and IP-Adapter nodes.
+    private func detectExtras(_ out: inout ComfyLists, all: Any?) async {
+        func exists(_ node: String) async -> Bool {
+            if let a = all as? [String: Any] { return a[node] != nil }
+            guard let one = try? await json("/object_info/\(node)", timeout: 10) as? [String: Any] else { return false }
+            return one[node] != nil
+        }
+        for node in ["TextEncodeQwenImageEdit", "TextEncodeQwenImageEditPlus"] where out.qwenNode == nil {
+            if await exists(node) { out.qwenNode = node }
+        }
+        if out.qwenNode != nil {
+            let unets: [String] = (try? await json("/object_info/UNETLoader", timeout: 10)).map { ComfyClient.options($0, node: "UNETLoader", input: "unet_name") } ?? []
+            let clips: [String] = (try? await json("/object_info/CLIPLoader", timeout: 10)).map { ComfyClient.options($0, node: "CLIPLoader", input: "clip_name") } ?? []
+            out.qwenUnet = unets.first { $0.lowercased().contains("qwen_image") && $0.lowercased().contains("edit") }
+                ?? unets.first { $0.lowercased().contains("qwen_image") }
+            out.qwenClip = clips.first { $0.lowercased().contains("qwen") }
+            out.qwenVae = out.vaes.first { $0.lowercased().contains("qwen") }
+            out.qwenLightning = out.loras.first { (n: String) -> Bool in
+                let l = n.lowercased()
+                return l.contains("qwen") && l.contains("lightning") && l.contains("4step")
+            } ?? out.loras.first { $0.lowercased().contains("qwen") && $0.lowercased().contains("lightning") }
+        }
+        let ip: Bool = await exists("IPAdapterUnifiedLoader")
+        let face: Bool = ip ? true : await exists("IPAdapterFaceID")
+        out.ipAdapter = ip || face
     }
 
     // MARK: Jobs
