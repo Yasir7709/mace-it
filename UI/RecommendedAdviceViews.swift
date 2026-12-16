@@ -9,16 +9,16 @@ struct RecommendedAdviceButtons: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            ThemedPillButton(title: "Recommended model settings", systemImage: "wand.and.stars", style: .glass, height: 40) {
+            ThemedPillButton(title: "Find best settings", systemImage: "wand.and.stars", style: .glass, height: 40) {
                 showModel = true
             }
-            ThemedPillButton(title: "Recommended LoRA settings", systemImage: "square.stack.3d.up", style: .glass, height: 40) {
+            ThemedPillButton(title: "Find best LoRA settings", systemImage: "square.stack.3d.up", style: .glass, height: 40) {
                 showLoRAs = true
             }
         }
         .padding(.vertical, 8)
         .sheet(isPresented: $showModel) {
-            ModelAdviceSheet(onClose: { showModel = false })
+            BestSettingsSheet(onClose: { showModel = false })
                 .themedSheetStyle(detents: [.medium, .large])
         }
         .sheet(isPresented: $showLoRAs) {
@@ -261,9 +261,10 @@ struct LoRAAdviceSheet: View {
                 let sp: SpeedLoRAInfo? = SpeedLoRAInfo.detect(file)
                 var a = LoRAAdvice(id: l.name, name: PCLink.displayName(l.name), weight: sp != nil ? 1.0 : l.weight,
                                    words: [], speed: sp, source: sp != nil ? "Built-in" : "Not found")
-                if sp == nil, let found = await Civitai.loraWords(sha256: nil, name: PCLink.displayName(l.name)) {
-                    a.words = found.words
-                    a.source = found.source
+                if sp == nil, case .found(let b) = await BestSettingsFinder.find(file: file, lora: true) {
+                    a.words = b.triggerWords
+                    if let w = b.loraWeight { a.weight = w }
+                    a.source = (b.modelName.isEmpty ? "Civitai" : b.modelName) + " · weight: " + (b.sources["loraWeight"] ?? "yours")
                 }
                 out.append(a)
             }
@@ -272,9 +273,10 @@ struct LoRAAdviceSheet: View {
                 let sp: SpeedLoRAInfo? = l.speed
                 var a = LoRAAdvice(id: l.id.uuidString, name: l.displayName, weight: sp?.weight ?? l.weight,
                                    words: l.triggerWords ?? [], speed: sp, source: sp != nil ? "Built-in" : "Saved")
-                if sp == nil, let found = await Civitai.loraWords(sha256: nil, name: l.displayName) {
-                    if a.words.isEmpty { a.words = found.words }
-                    a.source = found.source
+                if sp == nil, case .found(let b) = await BestSettingsFinder.find(file: l.name + ".safetensors", lora: true) {
+                    if a.words.isEmpty { a.words = b.triggerWords }
+                    if let w = b.loraWeight { a.weight = w }
+                    a.source = (b.modelName.isEmpty ? "Civitai" : b.modelName) + " · weight: " + (b.sources["loraWeight"] ?? "yours")
                 }
                 out.append(a)
             }

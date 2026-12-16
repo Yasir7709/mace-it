@@ -18,6 +18,8 @@ struct VideoPart: Codable, Hashable {
     var strengthReason: String? = nil
     /// Video LoRAs used ("name 0.50").
     var loras: [String]? = nil
+    /// LoRA trigger words added at the start of the prompt.
+    var triggerWords: [String]? = nil
 }
 
 /// A video in the app (Documents/Videos/<id>.mp4), shown in the Gallery and in chat.
@@ -64,6 +66,7 @@ struct VideoItem: Codable, Identifiable, Hashable {
             lines.append("Seed 1: \(p.seed1) · seed 2: \(p.seed2) · first-frame strength \(String(format: "%.2f", p.strength))"
                          + (p.strengthReason.map { " (" + $0 + ")" } ?? ""))
             lines.append("Video LoRAs: " + ((p.loras ?? []).isEmpty ? "none" : (p.loras ?? []).joined(separator: ", ")))
+            if let t = p.triggerWords, !t.isEmpty { lines.append("Trigger words added: " + t.joined(separator: ", ")) }
             lines.append("Time on server: " + p.timing)
             lines.append(String(format: "Total time: %.1f s", p.totalSeconds))
         }

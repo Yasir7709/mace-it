@@ -21,6 +21,8 @@ struct ServersCard: View {
                 Spacer(minLength: 0)
             }
             CostReminderRows()
+            OnlineLookupKeysCard()
+                .padding(.top, 6)
         }
         .padding(SettingsStyle.cardPadding)
         .frame(maxWidth: .infinity, alignment: .leading)

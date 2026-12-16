@@ -27,6 +27,8 @@ enum VideoPromptWriter {
     @MainActor
     static func write(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
                       previous: String?) async -> String? {
+        // Nothing goes to Ollama while a video is queued or running.
+        await VideoController.shared.waitIfBusy()
         guard let srv = server() else { return nil }
         var user: String = ""
         if let c = character, !c.isAssistantChat {
@@ -160,5 +162,44 @@ extension VideoPromptWriter {
         }
         t = t.trimmingCharacters(in: CharacterSet(charactersIn: "\"“”`"))
         return t.isEmpty ? nil : (t, nil)
+    }
+}
+
+// MARK: Freeing the GPU before a video (Ollama)
+
+extension VideoPromptWriter {
+    /// The models Ollama has loaded (GET /api/ps); nil = not reachable.
+    @MainActor
+    static func loadedModels() async -> [String]? {
+        guard let s = PCLink.shared.activeServer, let root = s.chatRoot else { return nil }
+        var request = URLRequest(url: root.appendingPathComponent("api/ps"), timeoutInterval: 5)
+        if let k = s.apiKey { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
+        let models: [[String: Any]] = (obj["models"] as? [[String: Any]]) ?? []
+        return models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+    }
+
+    /// Every model in /api/ps gets keep_alive 0; then /api/ps is read every 0.5 s until it's
+    /// empty (at most 20 s). Returns the seconds it took and the models unloaded.
+    @MainActor
+    static func freeGPU() async -> (seconds: Double, models: [String]) {
+        let started = Date()
+        guard let s = PCLink.shared.activeServer, let root = s.chatRoot,
+              let loaded = await loadedModels(), !loaded.isEmpty else { return (Date().timeIntervalSince(started), []) }
+        for m in loaded {
+            var request = URLRequest(url: root.appendingPathComponent("api/generate"), timeoutInterval: 20)
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            if let k = s.apiKey { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
+            request.httpBody = try? JSONSerialization.data(withJSONObject: ["model": m, "keep_alive": 0])
+            _ = try? await URLSession.shared.data(for: request)
+        }
+        while Date().timeIntervalSince(started) < 20 {
+            if let now = await loadedModels(), now.isEmpty { break }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+        }
+        return (Date().timeIntervalSince(started), loaded)
     }
 }

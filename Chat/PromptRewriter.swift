@@ -72,6 +72,8 @@ enum PromptRewriter {
     @MainActor
     static func rewrite(_ text: String, family f: Family, character: Bool) async -> String? {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Nothing goes to the chat model while a video is queued or running.
+        await VideoController.shared.waitIfBusy()
         guard !words.isEmpty, let srv = server() else { return nil }
         let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 400, "temperature": 0.5,
                                    "reasoning_effort": "none",

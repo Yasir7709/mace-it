@@ -10,8 +10,8 @@ enum VideoEngine: String, Codable, CaseIterable, Hashable {
 
 /// Wan 2.2 values (nothing locked, with recommended values and a "Fast mode" preset).
 struct WanSettings: Codable, Hashable {
-    var steps: Int = 8
-    var split: Int = 4
+    var steps: Int = 6
+    var split: Int = 3
     var cfgMotion: Double = 3.5
     var cfgDetail: Double = 1.0
     var shift: Double = 8.0
@@ -22,7 +22,15 @@ struct WanSettings: Codable, Hashable {
     static let defaultNegative = "blurry, low quality, static, still image, distorted, deformed, bad anatomy, extra limbs, watermark, text"
     static let recommended = WanSettings()
 
-    /// "Fast mode": Lightning 1.0 on the motion stage, 4 steps, split 2, CFG 1 / 1.
+    /// Quality presets (shift 8, Lightning on the detail stage always 1.0).
+    static var high: WanSettings {
+        var s = WanSettings()
+        s.steps = 8
+        s.split = 4
+        return s
+    }
+
+    /// "Fast": Lightning 1.0 on the motion stage, 4 steps, split 2, CFG 1 / 1.
     static var fast: WanSettings {
         var s = WanSettings()
         s.steps = 4
@@ -38,7 +46,12 @@ extension VideoSettings {
     /// Wan 2.2 unless LTX was chosen.
     var engine: VideoEngine {
         get { VideoEngine(rawValue: engineRaw ?? "") ?? .wan }
-        set { engineRaw = newValue.rawValue }
+        set {
+            // Wan is made in 5 s parts (rec. 5 s); LTX rec. 10 s.
+            if newValue == .wan && engine == .ltx && duration == 10 { duration = 5 }
+            if newValue == .ltx && engine == .wan && duration == 5 { duration = 10 }
+            engineRaw = newValue.rawValue
+        }
     }
 
     var wanValues: WanSettings {
@@ -48,6 +61,31 @@ extension VideoSettings {
 
     /// Wan runs are 5 s each (81 frames at 16 fps); longer videos are joined parts.
     var wanParts: Int { max(1, Int((Double(duration) / 5.0).rounded(.up))) }
+
+    /// "Fast" / "Default" / "High" (Wan: from its values; changed by hand = "Custom").
+    var qualityName: String {
+        guard engine == .wan else { return qualityTitle }
+        let w = wanValues
+        func same(_ p: WanSettings) -> Bool {
+            w.steps == p.steps && w.split == p.split && w.cfgMotion == p.cfgMotion && w.cfgDetail == p.cfgDetail
+                && w.shift == p.shift && w.lightningMotion == p.lightningMotion
+        }
+        if same(.fast) { return "Fast" }
+        if same(WanSettings()) { return "Default" }
+        if same(.high) { return "High" }
+        return "Custom"
+    }
+
+    /// Sets the quality preset (Wan: its values; LTX: the megapixels).
+    mutating func setQuality(_ name: String) {
+        if engine == .wan {
+            var w: WanSettings = name == "Fast" ? .fast : (name == "High" ? .high : WanSettings())
+            w.negative = wanValues.negative
+            wanValues = w
+        } else {
+            megapixels = name == "Fast" ? 0.5 : (name == "High" ? 1.2 : 0.9)
+        }
+    }
 
     /// The enabled LoRAs that belong to this video model.
     func loras(for engine: VideoEngine) -> [(name: String, strength: Double)] {
@@ -60,13 +98,19 @@ extension VideoSettings {
 
 /// Which video model a LoRA file is for (from its name).
 enum VideoLoRAKind: Equatable {
-    case wan, ltx, picture, lightning, other
+    case wan, ltx, picture, lightning, other, hidden
 
+    /// Folder "wan/" → Wan, "ltx/" → LTX; otherwise by name. A "Use for" choice (⋯ menu) wins.
     static func of(_ file: String) -> VideoLoRAKind {
-        let n = (file as NSString).lastPathComponent.lowercased()
-        if n.contains("lightx2v") { return .lightning }
+        if let o = VideoLoRAUse.get(file) { return o }
+        let full = file.lowercased().replacingOccurrences(of: "\\", with: "/")
+        let n = (full as NSString).lastPathComponent
+        if n.contains("lightx2v") || n.contains("lightning") { return .lightning }
+        if full.hasPrefix("wan/") || full.contains("/wan/") { return .wan }
+        if full.hasPrefix("ltx/") || full.contains("/ltx/") { return .ltx }
         if n.contains("ltx") { return .ltx }
-        if n.contains("wan") || n.contains("nsfw-22") || n.contains("i2v") { return .wan }
+        let wanWords: [String] = ["wan", "wan22", "wan2.2", "nsfw-22", "high_noise", "low_noise", "i2v_high", "i2v_low"]
+        if wanWords.contains(where: { n.contains($0) }) { return .wan }
         if n.contains("sdxl") || n.contains("dmd2") || n.contains("hyper") { return .picture }
         return .other
     }
@@ -202,4 +246,72 @@ extension LTXServerCheck {
             throw ComfyError(kind: .comfy, message: "The Cloud GPU is missing the LoRA \(missing) (models/loras).")
         }
     }
+}
+
+/// "Use for: Wan / LTX / Pictures / Hide" per LoRA file (fixes anything sorted wrong).
+enum VideoLoRAUse {
+    static func get(_ file: String) -> VideoLoRAKind? {
+        switch UserDefaults.standard.string(forKey: "video.loraUse." + file) {
+        case "wan"?: return .wan
+        case "ltx"?: return .ltx
+        case "pictures"?: return .picture
+        case "hide"?: return .hidden
+        default: return nil
+        }
+    }
+
+    static func set(_ file: String, _ kind: VideoLoRAKind?) {
+        let value: String?
+        switch kind {
+        case .wan?: value = "wan"
+        case .ltx?: value = "ltx"
+        case .picture?: value = "pictures"
+        case .hidden?: value = "hide"
+        default: value = nil
+        }
+        UserDefaults.standard.set(value, forKey: "video.loraUse." + file)
+    }
+
+    /// Video LoRAs never appear in the picture LoRA list.
+    static func isVideoLoRA(_ file: String) -> Bool {
+        let k = VideoLoRAKind.of(file)
+        return k == .wan || k == .ltx || k == .lightning || k == .hidden
+    }
+}
+
+/// The Cloud GPU's LoRA files for videos: /object_info/LoraLoaderModelOnly → lora_name
+/// (with subfolders), read every time the Animate sheet or Video settings open.
+@MainActor
+final class VideoLoRAList: ObservableObject {
+    static let shared = VideoLoRAList()
+    @Published private(set) var files: [String] = []
+    @Published private(set) var loading = false
+    /// Changes when a "Use for" choice changes (the rows re-sort).
+    @Published private(set) var version = 0
+
+    private init() {}
+
+    func refresh() {
+        guard let s = PCLink.shared.activeServer ?? RemoteServers.shared.enabledServers.first,
+              let c = ComfyClient(address: s.comfyAddress) else { return }
+        if files.isEmpty { files = PCLink.shared.lists(for: s.id).loras }
+        loading = true
+        Task { @MainActor in
+            if let any = try? await c.json("/object_info/LoraLoaderModelOnly", timeout: 10) {
+                let list: [String] = ComfyClient.options(any, node: "LoraLoaderModelOnly", input: "lora_name")
+                if !list.isEmpty { files = list }
+            }
+            loading = false
+        }
+    }
+
+    func setUse(_ file: String, _ kind: VideoLoRAKind?) {
+        VideoLoRAUse.set(file, kind)
+        version += 1
+    }
+}
+
+extension PCLink {
+    /// The server's LoRAs for pictures only (video LoRAs never appear here).
+    var pictureLoRAs: [String] { lists.loras.filter { !VideoLoRAUse.isVideoLoRA($0) } }
 }

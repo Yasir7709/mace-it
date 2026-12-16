@@ -42,6 +42,15 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var pictureConfig: ChatPictureConfig? = nil
     /// Video settings (nil = the global default in Settings › Video).
     var videoSettings: VideoSettings? = nil
+    /// "realistic" (default) or "anime"; age "number" / "auto" / "off"; the server picture model
+    /// picked by hand (nil = the style's model); details from the character writer.
+    var styleRaw: String? = nil
+    var ageModeRaw: String? = nil
+    var serverModel: String? = nil
+    var ethnicity: String? = nil
+    var favoritePlaces: String? = nil
+    var job: String? = nil
+    var webIdeasUsed: Bool? = nil
 
     var chatEditDenoise: Double { min(0.6, max(0.3, editDenoise ?? 0.45)) }
     var chatRemixDenoise: Double { min(0.8, max(0.4, remixDenoise ?? 0.6)) }

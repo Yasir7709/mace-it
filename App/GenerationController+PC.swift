@@ -73,6 +73,8 @@ struct PCPlan {
     var faceShown: Bool? = nil
     /// Qwen chat edit values (steps, CFG, sampler, sigmas, resolution).
     var qwenConfig: QwenPictureConfig? = nil
+    /// Picture family, hires upscaler fallback (Info).
+    var familyNotes: [String] = []
 
     /// The model family this job loads (warm-ups for another one are stopped).
     var engine: ServerEngine {
@@ -285,7 +287,7 @@ extension GenerationController {
                                                       addGlobalPositive: tag == nil)
         // Chat pictures: the server's SDXL checkpoint; quality tags last; every tag once.
         let isChat: Bool = tag.flatMap { chatExtras[$0] }?.isChat == true
-        let tagModel: String = (isChat ? pc.chatSDXLModel : pc.effectiveModel) ?? ""
+        let tagModel: String = tag.flatMap { chatExtras[$0] }?.serverModel ?? (isChat ? pc.chatSDXLModel : pc.effectiveModel) ?? ""
         let tagged = QualityTags.apply(positive: built.positive, negative: built.negative, name: tagModel, atEnd: isChat)
         let request = PCRequest(prompt: prompt, text: text, positive: ScenePic.dedupeTags(tagged.positive), negative: tagged.negative,
                                 mode: mode, input: mode == .edit ? inputImage : nil, mask: mode == .edit ? mask : nil,
@@ -513,6 +515,8 @@ extension GenerationController {
             denoise = r.isExtend ? ExtendTuning.strength : min(1, max(0.05, s.strength))
         } else {
             (width, height) = PCImages.capped(width: width, height: height, sdxl: xl)
+            // Illustrious never generates below ~1 MP before hires.
+            if xl && !qwenGen && turbo == nil { (width, height) = PictureFamily.of(model).minimumSize(width: width, height: height) }
         }
         var seed: UInt32 = s.seed < 0 ? UInt32.random(in: 0...UInt32.max) : UInt32(s.seed)
         // Qwen chat edit: its seed mode (new each time / same as the previous picture / fixed).
@@ -551,13 +555,30 @@ extension GenerationController {
             spec2.hiresDenoise = h.denoise
         }
         if let fw = r.chatExtra?.config?.sdxl.faceWeight, isChat { spec2.faceWeight = fw }
+        let family: PictureFamily = PictureFamily.of(model)
+        var familyNotes: [String] = []
+        if isChat, let c = r.chatExtra?.config?.sdxl {
+            spec2.faceEnd = c.faceEndValue(family)
+            spec2.faceWeightType = c.faceTypeValue(family)
+        }
         // SDXL: hires method (upscale model in pixel space, or latent) and the fp16-fix VAE —
         // the chat's / character's values for chat pictures, Imagine's for the rest.
         if xl && qwen == nil && !qwenGen && turbo == nil {
             let server = ServerImageSettings.current
             let chatCfg: SDXLPictureConfig? = isChat ? r.chatExtra?.config?.sdxl : nil
             let method: HiresMethod = chatCfg?.hiresMethodValue ?? server.hiresMethod
-            if spec2.hires && method == .pixel { spec2.hiresUpscaler = ServerImageSettings.hiresUpscaler(pc.lists) }
+            if spec2.hires && method == .pixel {
+                // The family's upscaler (anime: RealESRGAN_x4plus_anime_6B; realism: RealESRGAN_x4plus;
+                // photo: 4x-UltraSharp); missing → RealESRGAN_x4plus, said in Info.
+                let up = family.upscaler(pc.lists)
+                spec2.hiresUpscaler = up.file
+                if let n = up.note { familyNotes.append(n) }
+            }
+            // The family's prompt words (only added; Illustrious never gets the photo words).
+            let words = family.adjust(positive: spec2.positive, negative: spec2.negative)
+            spec2.positive = words.positive
+            spec2.negative = words.negative
+            familyNotes.insert("Family: " + family.title, at: 0)
             if chatCfg?.useFixVAE ?? server.vaeFix { spec2.vaeName = ServerImageSettings.fixVAE(pc.lists) }
             // Realistic models: the default negative when there's none of it yet.
             if ServerImageSettings.isRealistic(model) && !spec2.negative.lowercased().contains("lowres"),
@@ -577,7 +598,7 @@ extension GenerationController {
                       faceRefPNG: faceRef, qwenGenerate: qwenGen, batchTogether: together,
                       qwenSourceURL: qwenURL, qwenSourceImage: qwenImage, faceSourceURL: faceSource,
                       faceHeadCrop: faceHead, existingImageName: existing, turbo: turbo, chatImg2img: chatImg2img,
-                      faceShown: faceShown, qwenConfig: qwenConfig)
+                      faceShown: faceShown, qwenConfig: qwenConfig, familyNotes: familyNotes)
     }
 
     func startOnPC(_ r: PCRequest) {
@@ -588,7 +609,8 @@ extension GenerationController {
         }
         // Chat pictures: always the server's SDXL checkpoint (same model every time, nothing reloads).
         let isChat: Bool = r.chatExtra?.isChat == true
-        guard let model = isChat ? pc.chatSDXLModel : pc.effectiveModel else {
+        // Chat pictures and avatars: the character's model (Realistic → Lustify, Anime → WAI).
+        guard let model = r.chatExtra?.serverModel ?? (isChat ? pc.chatSDXLModel : pc.effectiveModel) else {
             failOnPC("No PC model yet. Open Settings › Engine and tap Test connection to read your PC's models.", tag: r.tag)
             return
         }
@@ -1059,6 +1081,7 @@ extension GenerationController {
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if spec.blackRetried { lines.append("Black picture detected, retried (fp16-fix VAE, tiled decode)") }
+        lines.append(contentsOf: plan.familyNotes)
         if spec.hires {
             lines.append("Hires method: " + (spec.hiresUpscaler.map { "upscale model (" + PCLink.displayName($0) + ")" } ?? "latent"))
         }
@@ -1144,7 +1167,7 @@ extension GenerationController {
                 let pngData: Data = item.imageURL.pathExtension.lowercased() == "png" ? png : (PCImages.png(source) ?? png)
                 let name = try await client.upload(png: pngData, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                    temp: cloud)
-                let graph: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: model, factor: factor, refine: refine)
+                let graph: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: model, factor: Double(factor), refine: refine)
                 let datas = try await client.run(cloud ? ComfyWorkflow.toTemp(graph) : graph, deleteAfter: cloud) { [weak self] (e: ComfyEvent) in
                     Task { @MainActor in
                         if case .progress(let s, let t) = e { self?.statusText = "Upscaling on \(serverName)… \(s)/\(t)" }
@@ -1406,6 +1429,7 @@ extension GenerationController {
             engine = "SDXL text-to-image · " + PCLink.displayName(spec.model)
         }
         out.append("Engine used: " + engine)
+        if x.serverModel != nil { out.append("Model: " + PCLink.displayName(spec.model) + " (the character's model, its best settings)") }
         var refs: [String] = []
         if plan.qwenInstruction != nil || plan.chatImg2img { refs.append("previous picture") }
         if plan.qwenInstruction != nil {
@@ -1424,9 +1448,9 @@ extension GenerationController {
             func src(_ key: String) -> String { x.configSources["sdxl." + key] ?? "character" }
             let face: String
             if !c.faceRef {
-                face = "off"
+                face = "off (" + src("faceRef") + (PictureFamily.of(spec.model).isIllustrious ? "; Illustrious: off unless turned on by hand" : "") + ")"
             } else if spec.faceRefName != nil {
-                face = "on · weight \(GenerationController.format(spec.faceWeight)) (avatar face crop, PLUS FACE)"
+                face = "on (" + src("faceRef") + ") · weight \(GenerationController.format(spec.faceWeight)) · end \(Int(spec.faceEnd * 100))% · \(spec.faceWeightType) (avatar face crop, PLUS FACE)"
             } else {
                 face = "not installed on server"
             }
@@ -1472,5 +1496,56 @@ extension PCImages {
         }
         let average = Double(total) / Double(w * h * 3) / 255.0
         return average < 0.03
+    }
+}
+
+// MARK: Avatar hires (the chosen avatar option)
+
+extension GenerationController {
+    /// Hires fix for the chosen avatar on the server: the family's upscale model to ×1.5,
+    /// then SDXL img2img (the family's denoise, 20 steps) with the character's model.
+    func hiresAvatar(_ item: GalleryItem, character: ChatCharacter, tag: String, gallery: GalleryStore) {
+        let pc = PCLink.shared
+        guard !isGenerating, let client = pc.client, let ckpt = pc.characterModel(character),
+              let png: Data = try? Data(contentsOf: item.imageURL) else { return }
+        let family = PictureFamily.of(ckpt)
+        guard let upscaler: String = family.upscaler(pc.lists).file ?? pc.effectiveUpscaler else { return }
+        let m = item.metadata
+        let mapped = ComfyWorkflow.sampler(m.sampler)
+        var refine = UpscaleRefine(checkpoint: ckpt, positive: m.finalPrompt ?? m.prompt, negative: m.finalNegativePrompt ?? m.negativePrompt,
+                                   steps: PictureFamily.hiresSteps, cfg: m.cfgScale, sampler: mapped.name, scheduler: mapped.scheduler,
+                                   seed: m.seed &+ 1)
+        refine.denoise = family.hiresDenoise
+        if ServerImageSettings.current.vaeFix { refine.vae = ServerImageSettings.fixVAE(pc.lists) }
+        isGenerating = true
+        statusText = "Sharpening the avatar…"
+        runTask = Task { [weak self] in
+            guard let self = self else { return }
+            let started = Date()
+            do {
+                let cloud: Bool = pc.isCloud
+                let name = try await client.upload(png: png, name: "maceit-av-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                   temp: cloud)
+                let graph = ComfyWorkflow.serverUpscale(imageName: name, model: upscaler, factor: 1.5, refine: refine)
+                let datas = try await client.run(cloud ? ComfyWorkflow.toTemp(graph) : graph, deleteAfter: cloud) { (_: ComfyEvent) in }
+                if let d = datas.first, let big = UIImage(data: d)?.cgImage {
+                    var meta = m
+                    meta.upscaledFrom = "\(m.width)×\(m.height)"
+                    meta.width = big.width
+                    meta.height = big.height
+                    meta.createdAt = Date()
+                    meta.durationSeconds = Date().timeIntervalSince(started)
+                    meta.upscaleNote = "Avatar hires fix: \(PCLink.displayName(upscaler)) ×1.5 · denoise \(GenerationController.format(family.hiresDenoise)) · \(family.title)"
+                    let saved = try await gallery.add(image: big, metadata: meta, original: nil)
+                    self.taggedResults[tag] = saved
+                }
+            } catch {
+                PCLink.shared.logPC("Avatar hires failed: " + error.localizedDescription)
+            }
+            self.isGenerating = false
+            self.statusText = ""
+            self.runTask = nil
+            self.startNextIfIdle()
+        }
     }
 }

@@ -126,6 +126,8 @@ final class GenerationController: ObservableObject {
     var pcPromptID: String?
     var pcServerStarted = false
     var pcSkipInterrupt = false
+    /// Pictures are held until the running video is done.
+    var videoHold = false
     /// Opens Settings (Servers) — set by RootView ("Edit address").
     var onOpenServers: (() -> Void)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).
@@ -190,6 +192,19 @@ final class GenerationController: ObservableObject {
 
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
     func startNextIfIdle() {
+        // A video is queued or running on the Cloud GPU: pictures wait and start after it.
+        if VideoController.shared.isBusy && PCLink.shared.isCloud && (!queue.isEmpty || !pendingUpscales.isEmpty) {
+            if !videoHold {
+                videoHold = true
+                VideoController.shared.holdPicture()
+                VideoController.shared.onIdle = { [weak self] in
+                    VideoController.shared.releasePicture()
+                    self?.videoHold = false
+                    self?.startNextIfIdle()
+                }
+            }
+            return
+        }
         if !isGenerating && !queuePaused && !pendingUpscales.isEmpty {
             runUpscale(pendingUpscales.removeFirst())
             return

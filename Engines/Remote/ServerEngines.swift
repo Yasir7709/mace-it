@@ -167,7 +167,8 @@ extension PCLink {
     func warmUp(engines: [ServerEngine]) {
         let key = activeKey
         let todo: [ServerEngine] = engines.filter { !warmed.contains(key + "|" + $0.rawValue) }
-        guard isActive, !todo.isEmpty, let c = client else { return }
+        // No warm-up while a video is queued or running (it needs the whole GPU).
+        guard isActive, !todo.isEmpty, !VideoController.shared.isBusy, let c = client else { return }
         for e in todo { warmed.insert(key + "|" + e.rawValue) }
         let l = lists
         let checkpoint: String? = chatSDXLModel

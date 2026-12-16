@@ -1475,3 +1475,63 @@ files don't count against the Actions storage, and only one release ever exists.
 - **Keyboard:** in the chat and Imagine composers, a small round chevron button hides the
   keyboard. Scrolling down or tapping outside a field hides it too. Sheets have a plain
   "Done" button above the keyboard.
+
+## Update: faster videos, Wan controls, picture families, best settings, characters
+
+- **Video speed:**
+  - Before each video, every model in Ollama's /api/ps is unloaded and /api/ps is checked
+    until it's empty (at most 20 s).
+  - While a video is queued or running, nothing talks to Ollama (chat replies, prompt helper,
+    character writing) and no picture starts; they wait ("Waiting for the video to
+    finish…") and run after.
+  - The video models stay cached. /free with free_memory is never used. After the last
+    video, /free {"unload_models": true} runs only when something is waiting, and the chat
+    model loads with the next message ("Loading chat…").
+  - Info shows the time per stage. The Animate sheet shows the average of your last 3 runs
+    for the same model, quality and duration.
+- **Wan 2.2 = same controls as LTX:** Video model, Duration, Quality (Fast / Default / High),
+  Improve my video prompt, Seed, Empty prompt, Video LoRAs.
+  - Wan presets: Fast 4 / 2 with Lightning 1.0; Default 6 / 3; High 8 / 4. Changing a value
+    by hand shows "Custom".
+  - Wan has no sound; its duration is recommended at 5 s.
+- **Video LoRAs:**
+  - The list is read from the Cloud GPU each time the sheet or settings open, with
+    subfolders (wan/, ltx/). High + low files are one row.
+  - Each row's "⋯" menu sets "Use for: Wan / LTX / Pictures / Hide". Video LoRAs never show
+    in the picture LoRA list.
+  - Trigger words (NSFW-22 → "nsfwsks", others from Find best settings) are added to the
+    prompt and listed in Info.
+- **Picture families** (Illustrious anime / Illustrious realism / Illustrious / Pony / SDXL
+  photo):
+  - Illustrious: the face reference is off unless turned on by hand. Then: weight 0.35, end
+    at 60 % of the steps, "ease in-out".
+  - Hires upscaler per family: anime RealESRGAN_x4plus_anime_6B (denoise 0.4), realism
+    RealESRGAN_x4plus (0.4), photo 4x-UltraSharp (0.35). A missing upscaler falls back to
+    RealESRGAN_x4plus and Info says so.
+  - The family's quality words are added (Illustrious never gets the photo words), and
+    Illustrious pictures are at least ~1 MP before hires.
+  - Info shows the family, the face reference and why, and the upscaler.
+- **Find best settings** (below Seed, and for LoRAs):
+  - Civitai: built-in ids, else an exact file-name match, else the top 3 to choose from.
+  - Values come from the creator's text first, then the creator's own pictures (most
+    common / median), then the family defaults. Each value shows its source. Apply / Undo /
+    Search again. Cached for 7 days.
+  - Settings › Servers has fields for a Civitai API key and a Brave Search key.
+  - "Use best settings when I switch models" is on by default.
+  - Chat pictures use the character's model and its best settings.
+- **Characters:**
+  - Style (Realistic → Lustify Endgame, Anime → waiIllustriousSDXL_v170) at the top.
+  - The age button cycles Number / Auto / Off; Off writes no age.
+  - "Randomize" keeps what you typed and completes the rest, with vibe chips and an Idea
+    box.
+  - The smart writer is the Cloud GPU chat model (JSON, temperature 1.0). It gets a random
+    starter, avoids the last 30 characters, can use optional web ideas, and retries once if
+    the result is generic.
+  - Casting-sheet looks and photoshoot / anime avatar prompts. 4 avatar options in a 2×2
+    grid; the one you keep gets the hires fix.
+- **Size menu:** five ratio icons, Full quality | Fast, and the result line. The chip shows ⚡
+  for Fast sizes.
+- **Gallery / viewer:**
+  - Select works for videos too (Save puts them in Photos as videos).
+  - Videos zoom: pinch up to 4×, drag, double-tap.
+  - The picture viewer bar has Animate after Edit.

@@ -80,6 +80,9 @@ struct SDXLPictureConfig: Codable, Hashable {
     /// Hires in pixel space (nil = yes) and the SDXL fp16-fix VAE (nil = yes).
     var hiresPixel: Bool? = nil
     var vaeFix: Bool? = nil
+    /// Face reference end (share of the steps) and weight type (nil = the family's).
+    var faceEnd: Double? = nil
+    var faceType: String? = nil
 
     static let recommended = SDXLPictureConfig()
 
@@ -212,7 +215,7 @@ extension ChatPictureSettings {
             return (c, s)
         }
         var c = ChatPictureConfig()
-        c.sdxl = SDXLPictureConfig.recommended(for: PCLink.shared.chatSDXLModel)
+        c.sdxl = SDXLPictureConfig.recommended(for: PCLink.shared.characterModel(character))
         if let e = character?.editDenoise { c.sdxl.editDenoise = min(0.6, max(0.3, e)) }
         let imagine: GenerationSettings = SettingsStore.savedSettings()
         let server = ServerImageSettings.current

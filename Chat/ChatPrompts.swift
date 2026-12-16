@@ -132,7 +132,9 @@ enum ChatPrompts {
                        memory: String? = nil) -> String {
         var lines: [String] = []
         if !c.personality.isEmpty { lines.append(c.personality) }
-        if !c.appearance.isEmpty { lines.append("How you look: \(c.appearance). You are \(c.age) years old.") }
+        if !c.appearance.isEmpty {
+            lines.append("How you look: \(c.appearance)." + (c.ageMode == .off ? "" : " You are \(c.age) years old."))
+        }
         lines.append("You are \(c.name). You are texting with the user. Never say you are an AI, a chatbot, or an assistant. Never ask 'how can I help you'. Stay in character. The user is NOT \(c.name); never call the user by your own name. Reply in the same language and dialect the user uses (e.g. Saudi Arabic if the user writes Saudi Arabic). Never mix in other languages.")
         lines.append(mode.rule)
         lines.append("Text like a real person on a phone: normally short and casual, 1–3 lines. When the user starts roleplay, a story or an intimate scene, longer vivid replies are fine. Never open with narration like 'imagine this' or 'picture this'. Never describe the photo in detail; the photo shows it.")

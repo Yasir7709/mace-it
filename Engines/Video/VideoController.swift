@@ -64,6 +64,15 @@ final class VideoController: ObservableObject {
     private var phase: Phase = .other
     private var lastEventAt = Date()
     private var serverStarted = false
+    /// Chat messages / pictures waiting for the video (they run after; /free only then).
+    @Published private(set) var waiting: Int = 0
+    /// The chat model was unloaded for a video ("Loading chat…" on the next message).
+    var chatUnloaded = false
+    /// Time per stage of the running job (Info), and the stage being timed.
+    private(set) var stageTimes: [(String, Double)] = []
+    private var stageMark: (name: String, at: Date)?
+    /// Called when the last video finished (the picture queue starts again).
+    var onIdle: (() -> Void)?
     /// The running job's ComfyUI prompt id and video model (Cancel, progress).
     private(set) var activePromptID: String?
     @Published private(set) var activeEngine: VideoEngine = .wan
@@ -181,12 +190,16 @@ final class VideoController: ObservableObject {
             stage = "Preparing the first frame…"
             let frame: CGImage = try await firstFrame(job, existing: existing)
             // 2) The prompt: written / improved by the chat model BEFORE it leaves the GPU.
+            resetStages()
+            mark("Prompt writing")
             let written = await writePrompt(job, settings: settings, frame: frame, existing: existing, engine: engine)
             // 3) The chat model leaves the GPU (the video models and the chat model don't fit together).
+            // Every model Ollama has loaded leaves, and /api/ps is empty before the job is queued.
             stage = "Unloading chat model…"
-            let unloadStart = Date()
-            _ = await VideoPromptWriter.setChatLoaded(false)
-            let unloadTime = Date().timeIntervalSince(unloadStart)
+            mark("Freeing the GPU")
+            let freed = await VideoPromptWriter.freeGPU()
+            let unloadTime: Double = freed.seconds
+            chatUnloaded = true
             // 4) Make it: LTX in one job; Wan in 5 s parts from the last frame, joined on the phone.
             let made: (clip: URL, seeds: (UInt32, UInt32), strength: Double, reason: String, timing: String)
             if engine == .wan {
@@ -195,12 +208,18 @@ final class VideoController: ObservableObject {
                 made = try await runLTX(job, settings: settings, frame: frame, written: written, existing: existing,
                                         client: client, server: server)
             }
-            let timing = String(format: "unloading chat %.1f s · ", unloadTime) + made.timing
+            mark(nil)
+            let total: Double = Date().timeIntervalSince(started)
+            _ = unloadTime
+            let timing = stageSummary(total: total) + (freed.models.isEmpty ? "" : "\nUnloaded from Ollama: " + freed.models.joined(separator: ", "))
+                + "\n" + made.timing
+            VideoTimeStats.record(total, engine: engine, quality: settings.qualityName, duration: settings.duration)
             var part = VideoPart(prompt: written.prompt, automatic: written.automatic, seed1: made.seeds.0, seed2: made.seeds.1,
                                  seconds: settings.duration, strength: made.strength, timing: timing,
                                  totalSeconds: Date().timeIntervalSince(started))
             part.userPrompt = written.userPrompt
             part.strengthReason = made.reason
+            part.triggerWords = written.triggers
             part.loras = settings.loras(for: engine).map { (l: (name: String, strength: Double)) -> String in
                 PCLink.displayName(l.name) + " " + String(format: "%.2f", l.strength)
             }
@@ -229,6 +248,7 @@ final class VideoController: ObservableObject {
             await afterLastVideo()
         }
         startNext()
+        if !isBusy { onIdle?() }
     }
 
     private struct WrittenPrompt {
@@ -237,6 +257,7 @@ final class VideoController: ObservableObject {
         var automatic: Bool
         var useEnhancer: Bool
         var motion: String?
+        var triggers: [String] = []
     }
 
     /// Empty prompt → written from the picture; otherwise "Improve my video prompt".
@@ -257,11 +278,26 @@ final class VideoController: ObservableObject {
                 w.useEnhancer = engine == .ltx
             }
         }
-        // Wan with a General NSFW LoRA on: its trigger word first.
-        if engine == .wan, settings.loras(for: .wan).contains(where: { $0.name.lowercased().contains("nsfw") }),
-           !w.prompt.lowercased().hasPrefix("nsfwsks") {
-            w.prompt = "nsfwsks, " + w.prompt
+        // Trigger words of the LoRAs that are on: NSFW-22 → "nsfwsks"; others from the Best
+        // settings finder (cached). Added at the start; Info lists them.
+        var triggers: [String] = []
+        for l in settings.loras(for: engine) {
+            let file = (l.name as NSString).lastPathComponent
+            if file.lowercased().contains("nsfw-22") {
+                triggers.append("nsfwsks")
+            } else if let b = BestSettingsStore.cached(file) {
+                triggers.append(contentsOf: b.triggerWords)
+            }
         }
+        var seen: Set<String> = []
+        triggers = triggers.filter { (t: String) -> Bool in
+            let k = t.lowercased()
+            if seen.contains(k) || w.prompt.lowercased().contains(k) { return false }
+            seen.insert(k)
+            return true
+        }
+        if !triggers.isEmpty { w.prompt = triggers.joined(separator: ", ") + ", " + w.prompt }
+        w.triggers = triggers
         if w.automatic {
             writtenPrompts[job.id] = w.prompt
             if let src = job.sourceImageID ?? existing?.id { lastPromptForSource[src] = w.prompt }
@@ -276,6 +312,7 @@ final class VideoController: ObservableObject {
         let aspect: String = try await LTXServerCheck.shared.check(client, key: server.id, width: frame.width, height: frame.height,
                                                                    loras: settings.loras(for: .ltx).map { $0.name })
         guard let png = UIImage(cgImage: frame).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
+        mark("Upload")
         let name = try await client.upload(png: png, name: "maceit-frame-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                            temp: true)
         let seed1: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
@@ -311,6 +348,7 @@ final class VideoController: ObservableObject {
             if Task.isCancelled { throw CancellationError() }
             if p > 0, let last = joined, let f = await VideoFrames.lastFrame(last) { current = f }
             guard let png = UIImage(cgImage: current).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
+            mark("Upload")
             let name = try await client.upload(png: png, name: "maceit-wan-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                temp: true)
             let wan = WanJob(imageName: name, width: size.0, height: size.1, prompt: prompt, settings: settings.wanValues,
@@ -319,6 +357,7 @@ final class VideoController: ObservableObject {
             timings.append((parts > 1 ? "part \(p + 1): " : "") + out.timing)
             if let prev = joined {
                 stage = "Joining…"
+                mark("Joining parts")
                 let both = VideoStore.folder.appendingPathComponent(UUID().uuidString + ".mp4")
                 try await VideoFrames.join(prev, out.clip, fps: WanWorkflow.fps, to: both)
                 try? FileManager.default.removeItem(at: prev)
@@ -340,6 +379,7 @@ final class VideoController: ObservableObject {
         stage = partPrefix + (ahead > 0 ? "Waiting in queue (\(ahead) ahead)" : "Loading video model…")
         lastEventAt = Date()
         serverStarted = false
+        mark("Waiting in queue")
         let poller = Task { [weak self] in await self?.pollQueue(client) }
         defer { poller.cancel() }
         let result: ComfyRunResult = try await client.runJob(graph, previews: false) { [weak self] (e: ComfyEvent) in
@@ -347,6 +387,7 @@ final class VideoController: ObservableObject {
         }
         guard let file = result.files.first else { throw VideoError.failed("No video came back.") }
         stage = partPrefix + "Downloading…"
+        mark("Download")
         progress = overall(0.96)
         let downloadStart = Date()
         let data = try await client.download(file, preview: nil, timeout: 300)
@@ -421,11 +462,12 @@ final class VideoController: ObservableObject {
     /// After the last video: ComfyUI frees the GPU, the chat model is loaded again, and
     /// picture models warm up again later.
     private func afterLastVideo() async {
-        guard let server = PCLink.shared.activeServer, let client = ComfyClient(address: server.comfyAddress) else { return }
-        let body = try? JSONSerialization.data(withJSONObject: ["unload_models": true, "free_memory": true])
+        // The video models stay cached. Only when a chat message or a picture is waiting do
+        // they leave (never free_memory); the chat model loads with the next message.
+        guard waiting > 0, let server = PCLink.shared.activeServer, let client = ComfyClient(address: server.comfyAddress) else { return }
+        let body = try? JSONSerialization.data(withJSONObject: ["unload_models": true, "free_memory": false])
         _ = try? await client.data("/free", method: "POST", body: body, contentType: "application/json", timeout: 20)
         PCLink.shared.resetWarm(server.id)
-        _ = await VideoPromptWriter.setChatLoaded(true)
     }
 
     // MARK: Progress
@@ -450,7 +492,9 @@ final class VideoController: ObservableObject {
             progress = max(progress, overall(0.04))
         case .executing(let node):
             serverStarted = true
-            phase = VideoController.phase(node, engine: activeEngine)
+            let newPhase: Phase = VideoController.phase(node, engine: activeEngine)
+            if newPhase != phase && newPhase != .other { mark(VideoController.stageName(newPhase, engine: activeEngine)) }
+            phase = newPhase
             switch phase {
             case .loading: stage = partPrefix + "Loading video model…"; progress = max(progress, overall(0.05))
             case .enhancer: stage = partPrefix + "Writing prompt (LTX)…"
@@ -561,6 +605,89 @@ extension VideoController {
             let t = ChatPrompts.visibleText(x.text).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !t.isEmpty else { return nil }
             return (x.role == .user ? "User: " : name + ": ") + String(t.prefix(300))
+        }
+    }
+}
+
+// MARK: Waiting for the video, time per stage
+
+extension VideoController {
+    /// Chat replies, the prompt helper, character writing and pictures wait while a video is
+    /// queued or running (nothing talks to Ollama or starts a picture meanwhile).
+    func waitIfBusy() async {
+        guard isBusy else { return }
+        waiting += 1
+        while isBusy && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        }
+        waiting = max(0, waiting - 1)
+    }
+
+    /// A picture job is held back until the video is done.
+    func holdPicture() { waiting += 1 }
+    func releasePicture() { waiting = max(0, waiting - 1) }
+
+    /// Starts timing a stage (the previous one is closed); nil = stop.
+    func mark(_ name: String?) {
+        let now = Date()
+        if let m = stageMark {
+            let d = now.timeIntervalSince(m.at)
+            if let i = stageTimes.firstIndex(where: { $0.0 == m.name }) {
+                stageTimes[i].1 += d
+            } else {
+                stageTimes.append((m.name, d))
+            }
+        }
+        stageMark = name.map { (name: $0, at: now) }
+    }
+
+    func resetStages() {
+        stageTimes = []
+        stageMark = nil
+    }
+
+    /// "Time per stage: Prompt writing 3.1 s · Freeing the GPU 0.8 s · …"
+    func stageSummary(total: Double) -> String {
+        let parts: [String] = stageTimes.filter { $0.1 >= 0.05 }.map { String(format: "%@ %.1f s", $0.0, $0.1) }
+        return "Time per stage: " + parts.joined(separator: " · ") + String(format: " · total %.1f s", total)
+    }
+}
+
+/// The last 3 real times per engine + quality + duration (the Animate sheet's estimate).
+enum VideoTimeStats {
+    private static func key(_ engine: VideoEngine, quality: String, duration: Int) -> String {
+        "video.times.\(engine.rawValue).\(quality).\(duration)"
+    }
+
+    static func record(_ seconds: Double, engine: VideoEngine, quality: String, duration: Int) {
+        let k = key(engine, quality: quality, duration: duration)
+        var list: [Double] = (UserDefaults.standard.array(forKey: k) as? [Double]) ?? []
+        list.append(seconds)
+        UserDefaults.standard.set(Array(list.suffix(3)), forKey: k)
+    }
+
+    /// Average of the last 3 runs, else a first guess (Wan Fast 5 s ≈ 50 s, LTX Default 10 s ≈ 55 s).
+    static func estimate(engine: VideoEngine, quality: String, duration: Int) -> (seconds: Double, measured: Bool) {
+        let list: [Double] = (UserDefaults.standard.array(forKey: key(engine, quality: quality, duration: duration)) as? [Double]) ?? []
+        if !list.isEmpty { return (list.reduce(0, +) / Double(list.count), true) }
+        if engine == .wan {
+            let perPart: Double = quality == "Fast" ? 50 : (quality == "High" ? 130 : 95)
+            return (perPart * Double(max(1, Int((Double(duration) / 5).rounded(.up)))), false)
+        }
+        let base: Double = quality == "Fast" ? 40 : (quality == "High" ? 80 : 55)
+        return (base * Double(max(1, duration)) / 10, false)
+    }
+}
+
+extension VideoController {
+    static func stageName(_ p: Phase, engine: VideoEngine) -> String {
+        switch p {
+        case .loading: return "Model loading"
+        case .enhancer: return "LTX prompt enhancer"
+        case .first: return engine == .wan ? "Motion stage" : "Stage 1"
+        case .second: return engine == .wan ? "Detail stage" : "Stage 2"
+        case .decoding: return "Decoding"
+        case .other: return "Other"
         }
     }
 }

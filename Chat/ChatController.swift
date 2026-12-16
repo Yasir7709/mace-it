@@ -59,6 +59,9 @@ final class ChatController: ObservableObject {
     var picForced: Set<UUID> = []
     var picHandled: Set<UUID> = []
     var pendingPics: [UUID: () -> Void] = [:]
+    /// Avatar options (Gallery ids) per character and how many are still coming.
+    @Published var avatarOptions: [UUID: [String]] = [:]
+    @Published var avatarOptionsPending: [UUID: Int] = [:]
     /// <pic> lines waiting for their reply to finish.
     var picLines: [UUID: PicLine] = [:]
     /// <vid> lines waiting for their reply to finish, and videos waiting for their picture.
@@ -962,6 +965,7 @@ final class ChatController: ObservableObject {
             }
             x.config = resolved.config
             x.configSources = resolved.sources
+            x.serverModel = PCLink.shared.characterModel(character)
             generator.chatExtras[replyID.uuidString] = x
         }
         // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
@@ -1028,7 +1032,7 @@ final class ChatController: ObservableObject {
             e.imageStatus = .queued
             e.imagePrompt = prompt
             e.scenePrompt = scene
-            e.imageNote = nil
+            e.imageNote = VideoController.shared.isBusy && PCLink.shared.isCloud ? "Waiting for the video to finish…" : nil
             e.imageFile = nil
         }
         clearTag(replyID.uuidString)
@@ -1169,27 +1173,56 @@ final class ChatController: ObservableObject {
         let built: BuiltPrompt = PromptBuilder.avatarPrompt(character: character, style: style, settings: settingsStore.settings)
         var settings = ChatController.pictureSettings(base: settingsStore.settings, character: character, model: model)
         settings.negativePrompt = built.negative
-        let seed: Int = Int(UInt32.random(in: 0...999_999_999))
-        settings.seed = seed
-        // 1:1 at the model's normal size (SDXL 1024, or 768 for a Fast size; SD 1.5 512).
-        let fast: Bool = character.sizeID.hasSuffix("Fast")
-        let side: Int = model?.isSDXL == true ? (fast ? 768 : 1024) : 512
+        // 4 options at the base size, no hires (the chosen one gets the hires fix after).
+        settings.hiresFix = false
+        settings.batchSize = 1
+        let onServer: Bool = PCLink.shared.isActive
+        let side: Int = onServer || model?.isSDXL == true ? 1024 : 512
         settings.width = side
         settings.height = side
-        let prefix = "avatar:" + character.id.uuidString
-        let tag = prefix + ":" + UUID().uuidString
+        let prefix = "avatarpick:" + character.id.uuidString
         generator.cancelTags(prefix: prefix, except: nil)
-        clearTag(tag)
-        let ok = generator.enqueue(prompt: built.positive, mode: .generate, inputImage: nil, mask: nil, settings: settings,
-                                   model: model,
-                                   loras: ChatController.pictureLoRAs(models: models, character: character),
-                                   gallery: gallery, tag: tag, characterName: "Avatar · \(character.name)", first: true)
-        guard ok else { return ("The picture queue is full.", character.fixedSeed) }
+        avatarOptions[character.id] = []
+        avatarOptionsPending[character.id] = 4
+        var firstSeed: Int = character.fixedSeed
+        for n in 0..<4 {
+            let seed: Int = Int(UInt32.random(in: 0...999_999_999))
+            if n == 0 { firstSeed = seed }
+            var s = settings
+            s.seed = seed
+            let tag = prefix + ":" + UUID().uuidString
+            clearTag(tag)
+            // The character's own model on the server; never a face reference.
+            var x = ChatPictureExtra()
+            x.fast = false
+            x.size = (side, side)
+            x.serverModel = PCLink.shared.characterModel(character)
+            generator.chatExtras[tag] = x
+            let ok = generator.enqueue(prompt: built.positive, mode: .generate, inputImage: nil, mask: nil, settings: s,
+                                       model: model,
+                                       loras: ChatController.pictureLoRAs(models: models, character: character),
+                                       gallery: gallery, tag: tag, characterName: "Avatar · \(character.name)", first: n == 0)
+            guard ok else { return ("The picture queue is full.", character.fixedSeed) }
+        }
+        return (nil, firstSeed)
+    }
+
+    /// The person tapped one of the 4 avatar options: it becomes the avatar now, and on the
+    /// server it gets the hires fix (the sharper version replaces it when ready).
+    func chooseAvatar(_ item: GalleryItem, for character: ChatCharacter) {
+        if let image = UIImage(contentsOfFile: item.imageURL.path) {
+            characters.setAvatar(image, for: character.id)
+            rememberAvatar(item.id, for: character.id)
+        }
+        avatarOptions[character.id] = nil
+        avatarOptionsPending[character.id] = nil
         if character.useFixedSeed, var saved = characters.character(character.id) {
-            saved.fixedSeed = seed
+            saved.fixedSeed = Int(item.metadata.seed)
             characters.save(saved)
         }
-        return (nil, seed)
+        if PCLink.shared.isActive, let gallery = gallery {
+            generator?.hiresAvatar(item, character: character, tag: "avatar:" + character.id.uuidString + ":hires", gallery: gallery)
+        }
     }
 
     // MARK: Avatars
@@ -1216,6 +1249,15 @@ final class ChatController: ObservableObject {
         for (tag, item) in results where !handledTags.contains(tag) {
             handledTags.insert(tag)
             JobBreadcrumb.finish(tag: tag)
+            if tag.hasPrefix("avatarpick:") {
+                // One of the 4 avatar options (the person picks one).
+                let idText = String(String(tag.dropFirst("avatarpick:".count)).prefix(36))
+                if let id = UUID(uuidString: idText) {
+                    avatarOptions[id, default: []].append(item.id)
+                    avatarOptionsPending[id] = max(0, (avatarOptionsPending[id] ?? 1) - 1)
+                }
+                continue
+            }
             if tag.hasPrefix("avatar:") {
                 // "avatar:<character id>:<version>"
                 let idText = String(String(tag.dropFirst("avatar:".count)).prefix(36))
@@ -1252,6 +1294,9 @@ final class ChatController: ObservableObject {
     private func applyFailures(_ failures: [String: String]) {
         for (tag, message) in failures where !handledTags.contains(tag) {
             handledTags.insert(tag)
+            if tag.hasPrefix("avatarpick:"), let id = UUID(uuidString: String(String(tag.dropFirst("avatarpick:".count)).prefix(36))) {
+                avatarOptionsPending[id] = max(0, (avatarOptionsPending[id] ?? 1) - 1)
+            }
             JobBreadcrumb.finish(tag: tag)
             guard let found = characters.entry(tag: tag), found.entry.imageStatus == .queued else { continue }
             characters.update(found.entry.id) { (e: inout ChatEntry) in
@@ -1931,6 +1976,7 @@ extension ChatController {
         extra.modeReason = decided.reason
         extra.config = config
         extra.configSources = resolvedConfig.sources
+        extra.serverModel = PCLink.shared.characterModel(character)
         extra.fast = false
         extra.outfitState = state.outfit
         extra.location = state.location

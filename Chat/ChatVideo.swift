@@ -105,11 +105,17 @@ extension ChatController {
 
     /// While a video records, the chat model is out of the GPU: messages wait.
     func waitForVideo(name: String) async {
-        guard VideoController.shared.isBusy else { return }
-        while VideoController.shared.isBusy && !Task.isCancelled {
-            status = "\(name) is recording a video…"
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
+        let videos = VideoController.shared
+        if videos.isBusy {
+            status = "Waiting for the video to finish…"
+            await videos.waitIfBusy()
         }
-        status = ""
+        // The chat model was unloaded for the video: it loads now with this message.
+        if videos.chatUnloaded && PCChat.shared.activeCloudServer != nil || videos.chatUnloaded && PCLink.shared.isCloud {
+            status = "Loading chat…"
+            videos.chatUnloaded = false
+        } else {
+            status = ""
+        }
     }
 }

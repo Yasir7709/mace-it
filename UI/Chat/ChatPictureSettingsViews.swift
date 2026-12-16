@@ -188,6 +188,7 @@ struct SDXLPictureSettingsGroup: View {
             PictureToggleRow(title: "Face reference", isOn: $c.faceRef, recommended: rec.faceRef)
             if c.faceRef {
                 PictureDoubleRow(title: "Face weight", value: $c.faceWeight, range: 0...1.5, step: 0.05, recommended: rec.faceWeight)
+                FaceRefExtraRows(c: $c)
             }
             ThemedTextField(placeholder: "Extra negative prompt (optional)", text: $c.negative)
                 .padding(.vertical, 6)
@@ -476,5 +477,32 @@ struct ServerHiresCard: View {
             SettingsNote(text: "Used for pictures made on the Cloud GPU / My PC. Characters can have their own values (Edit character › Chat picture settings), which come first.")
         }
         .onChange(of: server) { (_: ServerImageSettings, new: ServerImageSettings) in ServerImageSettings.current = new }
+    }
+}
+
+/// Face reference end (share of the steps) and weight type, from the model's family
+/// (Illustrious: end 60 %, "ease in-out"). Shown and editable.
+struct FaceRefExtraRows: View {
+    @Binding var c: SDXLPictureConfig
+
+    private var family: PictureFamily { PictureFamily.of(PCLink.shared.chatSDXLModel ?? "") }
+
+    private var end: Binding<Double> {
+        Binding(get: { c.faceEndValue(family) }, set: { (v: Double) in c.faceEnd = v })
+    }
+
+    private var type: Binding<String> {
+        Binding(get: { c.faceTypeValue(family) }, set: { (v: String) in c.faceType = v })
+    }
+
+    var body: some View {
+        PictureDoubleRow(title: "Face end", value: end, range: 0.2...1.0, step: 0.05, recommended: family.faceEnd)
+        PictureNameRow(title: "Face weight type", value: type,
+                       options: ["standard", "ease in-out", "linear", "ease in", "ease out", "weak input", "strong style transfer"],
+                       recommended: family.faceWeightType)
+        if family.isIllustrious {
+            Text("Illustrious models: the face reference is off by default (it makes pictures look painted).")
+                .font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+        }
     }
 }

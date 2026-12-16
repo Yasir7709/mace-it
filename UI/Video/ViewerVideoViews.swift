@@ -10,15 +10,54 @@ struct ViewerVideoPage: View {
     let onSingleTap: () -> Void
     let onClose: () -> Void
     @StateObject private var model: ViewerPlayerModel = ViewerPlayerModel()
+    @State private var scale: CGFloat = 1
+    @State private var lastScale: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var lastOffset: CGSize = .zero
+
+    private var zoomed: Bool { scale > 1.01 }
+
+    /// Pinch to zoom (up to 4×), playing or paused.
+    private var pinch: some Gesture {
+        MagnifyGesture()
+            .onChanged { (v: MagnifyGesture.Value) in scale = min(4, max(1, lastScale * v.magnification)) }
+            .onEnded { (_: MagnifyGesture.Value) in
+                lastScale = scale
+                if scale <= 1.01 { resetZoom() }
+            }
+    }
+
+    /// Drag while zoomed (swiping to the next item only when not zoomed).
+    private var pan: some Gesture {
+        DragGesture()
+            .onChanged { (v: DragGesture.Value) in
+                offset = CGSize(width: lastOffset.width + v.translation.width, height: lastOffset.height + v.translation.height)
+            }
+            .onEnded { (_: DragGesture.Value) in lastOffset = offset }
+    }
+
+    private func resetZoom() {
+        withAnimation(appSpring) {
+            scale = 1; lastScale = 1; offset = .zero; lastOffset = .zero
+        }
+    }
 
     var body: some View {
         ZStack(alignment: .bottom) {
             ViewerPlayerLayer(player: model.player)
+                .scaleEffect(scale)
+                .offset(offset)
                 .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    // Double tap: 2× / back.
+                    if zoomed { resetZoom() } else { withAnimation(appSpring) { scale = 2; lastScale = 2 } }
+                }
                 .onTapGesture(perform: onSingleTap)
+                .simultaneousGesture(pinch)
+                .highPriorityGesture(pan, including: zoomed ? .all : .none)
                 .gesture(DragGesture(minimumDistance: 30).onEnded { (v: DragGesture.Value) in
-                    if v.translation.height > 120 && abs(v.translation.width) < 90 { onClose() }
-                })
+                    if !zoomed && v.translation.height > 120 && abs(v.translation.width) < 90 { onClose() }
+                }, including: zoomed ? .none : .all)
             if chromeVisible {
                 VideoControlsBar(model: model)
                     .padding(.horizontal, 14)
@@ -27,7 +66,9 @@ struct ViewerVideoPage: View {
             }
         }
         .onAppear { model.load(item.url, play: active) }
-        .onChange(of: active) { (_: Bool, now: Bool) in now ? model.play() : model.pause() }
+        .onChange(of: active) { (_: Bool, now: Bool) in
+            if now { model.play() } else { model.pause(); resetZoom() }
+        }
         .onChange(of: item.fileName) { (_: String, _: String) in model.load(item.url, play: active) }
         .onDisappear { model.pause() }
     }

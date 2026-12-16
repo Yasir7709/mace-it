@@ -21,6 +21,9 @@ struct CharacterEditor: View {
     @State private var showsGenerator: Bool
     @State private var male: Bool
     @State private var shimmer = false
+    @State private var idea: String = ""
+    @State private var writing = false
+    @State private var offerRemake = false
 
     init(original: ChatCharacter) {
         self.original = original
@@ -49,12 +52,18 @@ struct CharacterEditor: View {
                         SettingsNote(text: "Mia is special: every new chat with her is a different random girl (look, vibe, personality and seed are made when the chat starts). Use \u{201C}Save as character\u{201D} in her chat to keep one.",
                                      color: Theme.textSecondary)
                     }
+                    if !original.isAssistantChat {
+                        CharacterStyleCard(draft: $draft) { if draft.avatarFile != nil || pendingAvatar != nil { offerRemake = true } }
+                    }
                     if showsGenerator {
                         CharacterRandomCard(male: $male, onGenerate: { generateRandom() })
                     }
                     SettingsSectionTitle(text: "Name & age")
                     CharacterBasicsCard(draft: $draft)
                         .modifier(FieldShimmer(active: shimmer))
+                    if !original.isAssistantChat && !original.makesRandomPersonas {
+                        CharacterRandomizeCard(idea: $idea, busy: writing, onRandomize: { randomize() })
+                    }
                     SettingsSectionTitle(text: "Avatar")
                     CharacterAvatarCard(draft: draft, pending: pendingAvatar, note: note,
                                         onPick: { showGalleryPicker = true },
@@ -97,6 +106,10 @@ struct CharacterEditor: View {
                 .environmentObject(gallery)
                 .themedSheetStyle(detents: [.medium, .large])
         }
+        .themedConfirm(isPresented: $offerRemake, title: "Remake avatar in this style?",
+                       message: "The avatar is made again as \(draft.style.title.lowercased()).", confirmTitle: "Remake") {
+            generateAvatar()
+        }
         .themedConfirm(isPresented: $confirmDelete, title: "Delete \(original.name)?",
                        message: "Their chats are removed too. Pictures stay in the Gallery.",
                        confirmTitle: "Delete") {
@@ -124,17 +137,44 @@ struct CharacterEditor: View {
     }
 
     /// Fills every field for a random girl or man (like Mia), then makes the avatar.
+    /// "Generate random character": fully random (the style still applies) by the smart writer;
+    /// the built-in generator when no chat model is reachable.
     private func generateRandom() {
         Haptics.light()
-        let fresh: ChatCharacter = PersonaGenerator.randomCharacter(male: male, keeping: draft)
-        withAnimation(appSpring) {
-            draft = fresh
-            pendingAvatar = nil
-            shimmer = true
-        }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
-            withAnimation(.easeOut(duration: 0.3)) { shimmer = false }
-            generateAvatar()
+        var base = draft
+        base.gender = male ? "male" : "female"
+        base.name = ""
+        base.appearance = ""
+        base.personality = ""
+        write(base, keep: false) { PersonaGenerator.randomCharacter(male: male, keeping: draft) }
+    }
+
+    /// "Randomize": keeps everything typed and completes the rest.
+    private func randomize() {
+        Haptics.light()
+        write(draft, keep: true) { PersonaGenerator.fill(draft) }
+    }
+
+    private func write(_ base: ChatCharacter, keep: Bool, fallback: @escaping () -> ChatCharacter) {
+        writing = true
+        withAnimation(appSpring) { shimmer = true }
+        note = VideoController.shared.isBusy ? "Waiting for the video to finish…" : "Writing the character…"
+        let typedIdea = idea
+        Task { @MainActor in
+            let result: CharacterWriter.Result? = await CharacterWriter.write(base, idea: typedIdea, keep: keep)
+            var fresh: ChatCharacter = result?.character ?? fallback()
+            fresh.style = base.style
+            fresh.ageModeRaw = base.ageModeRaw
+            withAnimation(appSpring) {
+                draft = fresh
+                pendingAvatar = nil
+            }
+            note = result == nil ? "Written on the phone (no chat model reachable)." : ("Written by the chat model" + (result?.webUsed == true ? " · web ideas used" : ""))
+            writing = false
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                withAnimation(.easeOut(duration: 0.3)) { shimmer = false }
+                generateAvatar()
+            }
         }
     }
 
@@ -175,9 +215,7 @@ struct CharacterBasicsCard: View {
             ThemedTextField(placeholder: "Name", text: $draft.name)
                 .padding(.vertical, 8)
             SettingsHairline()
-            CompactRow(title: "Age (18+)", topic: nil) {
-                ThemedStepper(value: draft.age, range: ChatCharacter.minimumAge...99) { (n: Int) in draft.age = n }
-            }
+            CharacterAgeRow(draft: $draft)
             SettingsHairline()
             CompactRow(title: "Gender", topic: nil) {
                 ThemedSegmented(options: [(title: "Woman", value: false), (title: "Man", value: true)],
@@ -301,6 +339,10 @@ struct CharacterAvatarCard: View {
                 }
             }
             .padding(.vertical, 10)
+            if !(chat.avatarOptions[draft.id] ?? []).isEmpty || (chat.avatarOptionsPending[draft.id] ?? 0) > 0 {
+                AvatarOptionsGrid(character: saved ?? draft, onMore: onGenerate)
+                    .padding(.bottom, 8)
+            }
             if recent.count > 1 {
                 RecentAvatarsRow(items: recent, onPick: onPickRecent)
                     .padding(.bottom, 8)

@@ -185,6 +185,10 @@ struct ImageViewer: View {
                 .buttonStyle(BarButtonStyle())
                 barButton("Remix", "arrow.triangle.2.circlepath") { remix(item) }
                 barButton("Edit", "wand.and.rays") { edit(item) }
+                barButton("Animate", "video") {
+                    dismiss()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { VideoController.shared.animate(item) }
+                }
                 barButton("Upscale", "arrow.up.left.and.arrow.down.right") { upscaleTapped() }
                 barButton("Info", "info.circle") { showMetadata = true }
             }

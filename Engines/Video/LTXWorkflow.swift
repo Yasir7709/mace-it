@@ -15,7 +15,7 @@ enum VideoEmptyPrompt: String, Codable, CaseIterable, Hashable {
 
 /// Video settings (nothing locked): global default, and per character.
 struct VideoSettings: Codable, Hashable {
-    var duration: Int = 10
+    var duration: Int = 5
     var fps: Int = 24
     /// Quality = megapixels: 0.5 fast / 0.9 default / 1.2 high.
     var megapixels: Double = 0.9

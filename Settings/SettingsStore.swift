@@ -141,18 +141,21 @@ struct ModelQualityValues: Codable {
 extension SettingsStore {
     /// The selected model changed (phone model or a server model): the old model's values
     /// are saved, the new model's own values come back (first time: the values stay).
-    func switchModelSettings(from old: String, to new: String) {
-        guard old != new else { return }
+    /// Returns true when the new model had its own saved values.
+    @discardableResult
+    func switchModelSettings(from old: String, to new: String) -> Bool {
+        guard old != new else { return true }
         let d = UserDefaults.standard
         if !old.isEmpty, let data = try? JSONEncoder().encode(ModelQualityValues(settings)) {
             d.set(data, forKey: "settings.model." + old)
         }
         guard let data = d.data(forKey: "settings.model." + new),
-              let saved = try? JSONDecoder().decode(ModelQualityValues.self, from: data) else { return }
+              let saved = try? JSONDecoder().decode(ModelQualityValues.self, from: data) else { return false }
         silently { (s: inout GenerationSettings) in
             saved.apply(to: &s)
             s.clamp()
         }
+        return true
     }
 }
 

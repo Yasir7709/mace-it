@@ -34,6 +34,9 @@ struct ComfyJobSpec {
     var hiresDenoise: Double = 0.35
     /// IP-Adapter face weight.
     var faceWeight: Double = 0.6
+    /// IP-Adapter end (share of the steps) and weight type ("ease in-out" for Illustrious).
+    var faceEnd: Double = 1.0
+    var faceWeightType: String = "standard"
     /// img2img: the uploaded picture is scaled to this (SDXL base) size first.
     var scaleSourceTo: (Int, Int)? = nil
     /// Hires in pixel space with this upscale model (nil = latent upscale).
@@ -85,7 +88,7 @@ enum ComfyWorkflow {
             g["31"] = ["class_type": "IPAdapterUnifiedLoader", "inputs": ["preset": "PLUS FACE (portraits)", "model": model] as [String: Any]]
             g["32"] = ["class_type": "IPAdapter",
                        "inputs": ["model": link("31", 0), "ipadapter": link("31", 1), "image": link("30", 0),
-                                  "weight": j.faceWeight, "start_at": 0.0, "end_at": 1.0, "weight_type": "standard"] as [String: Any]]
+                                  "weight": j.faceWeight, "start_at": 0.0, "end_at": j.faceEnd, "weight_type": j.faceWeightType] as [String: Any]]
             model = link("32", 0)
         }
         g["2"] = ["class_type": "CLIPSetLastLayer", "inputs": ["stop_at_clip_layer": -max(1, min(12, j.clipSkip)), "clip": clip] as [String: Any]]
@@ -381,8 +384,8 @@ extension ComfyWorkflow {
 
     /// LoadImage (original PNG) → UpscaleModelLoader → ImageUpscaleWithModel → ImageScaleBy
     /// (to the chosen factor) → [VAEEncodeTiled → KSampler (denoise 0.3) → VAEDecodeTiled] → SaveImage.
-    static func serverUpscale(imageName: String, model: String, factor: Int, refine: UpscaleRefine?) -> [String: Any] {
-        let scaleBy: Double = Double(factor) / Double(max(1, modelScale(model)))
+    static func serverUpscale(imageName: String, model: String, factor: Double, refine: UpscaleRefine?) -> [String: Any] {
+        let scaleBy: Double = factor / Double(max(1, modelScale(model)))
         var g: [String: Any] = [
             "1": ["class_type": "LoadImage", "inputs": ["image": imageName]],
             "2": ["class_type": "UpscaleModelLoader", "inputs": ["model_name": model]],

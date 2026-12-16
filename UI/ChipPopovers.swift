@@ -98,7 +98,7 @@ struct AspectChipView: View {
     }
 
     var body: some View {
-        let estimate: CGFloat = 48 + CGFloat(rowCount) * 46 + (isXL ? 110 : 50)
+        let estimate: CGFloat = photoSize != nil || models.activeLockedSize != nil ? 48 + CGFloat(rowCount) * 46 + 50 : 170
         ThemedPopover(width: 280, estimate: estimate, label: { AspectChipLabel(photoSize: photoSize) }) { (close: @escaping () -> Void) in
             AspectChipContent(photoSize: photoSize, isXL: isXL, close: close)
         }
@@ -127,7 +127,8 @@ struct AspectChipLabel: View {
                 Image(systemName: "lock").font(.system(size: 10))
             } else {
                 AspectShapeIcon(width: CGFloat(s.width), height: CGFloat(s.height), maxSide: 12)
-                Text((isXL ? xlCurrent?.label : current?.rawValue) ?? "\(s.width)×\(s.height)").font(.system(size: 14, weight: .medium))
+                Text(AspectChipLabel.chipText(width: s.width, height: s.height, xl: isXL, xlLabel: xlCurrent?.label, ratio: current?.rawValue))
+                    .font(.system(size: 14, weight: .medium))
                 Image(systemName: "chevron.down").font(.system(size: 9)).opacity(0.7)
             }
         }
@@ -168,8 +169,9 @@ struct AspectChipContent: View {
                 PopoverRow(title: "Fixed", detail: "\(locked.width)×\(locked.height)", selected: true, disabled: true,
                            icon: { AspectShapeIcon(width: CGFloat(locked.width), height: CGFloat(locked.height), maxSide: 16) }) {}
             }
-        } else if PCLink.shared.isActive, let server = ServerSizeMenu.groups(PCLink.shared) {
-            ServerSizeMenu(title: server.title, note: server.note, groups: server.groups, close: close)
+        } else if true {
+            // The compact menu: ratios, Full quality | Fast, the result line.
+            CompactSizeMenu(close: close)
         } else {
             let s = settingsStore.settings
             ChipPopoverPanel(title: isXL ? "SDXL size" : "Image shape",
@@ -365,5 +367,17 @@ struct ServerSizeGroup: View {
                 }
             }
         }
+    }
+}
+
+extension AspectChipLabel {
+    /// The chip: the ratio, plus ⚡ when it's a Fast size.
+    static func chipText(width: Int, height: Int, xl: Bool, xlLabel: String?, ratio: String?) -> String {
+        if let fast = SizeTable.fast.first(where: { $0.width == width && $0.height == height }) { return fast.ratio.rawValue + " ⚡" }
+        if let s = ServerSizes.sdxlFull.first(where: { $0.width == width && $0.height == height }) { return s.label }
+        if let s = (ServerSizes.qwen + ServerSizes.zImage + ServerSizes.krea).first(where: { $0.width == width && $0.height == height }) {
+            return s.label
+        }
+        return (xl ? xlLabel?.replacingOccurrences(of: " Fast", with: " ⚡") : ratio) ?? "\(width)×\(height)"
     }
 }

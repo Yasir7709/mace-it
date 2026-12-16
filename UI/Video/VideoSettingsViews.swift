@@ -10,20 +10,11 @@ struct VideoSettingsEditor: View {
         VStack(alignment: .leading, spacing: 12) {
             CompactGroup {
                 PictureGroupHeader(title: "Video (Cloud GPU)", changed: s != rec) { s = rec }
-                VideoEngineRow(s: $s)
-                PictureIntRow(title: "Duration (s)", value: $s.duration, range: 1...20, recommended: rec.duration)
+                VideoCommonRows(s: $s)
                 if s.engine == .ltx {
                     PictureIntRow(title: "FPS", value: $s.fps, range: 8...30, recommended: rec.fps)
-                    VideoQualityRow(settings: $s)
-                    PictureToggleRow(title: "Sound", isOn: $s.sound, recommended: rec.sound)
-                }
-                PictureToggleRow(title: "Improve my video prompt", isOn: $s.improve, recommended: true)
-                if s.engine == .ltx {
-                    VideoStrengthRows(s: $s)
                     PictureDoubleRow(title: "Extend strength", value: $s.extendStrength, range: 0.7...1.0, step: 0.05, recommended: rec.extendStrength)
                 }
-                VideoSeedRow(s: $s)
-                VideoEmptyPromptRow(s: $s)
             }
             if s.engine == .wan {
                 WanSettingsGroup(w: $s.wanValues)
@@ -244,12 +235,13 @@ struct VideoStrengthRows: View {
 struct VideoLoRAsGroup: View {
     @Binding var s: VideoSettings
     var title: String = "Video LoRAs"
-    @ObservedObject private var pc: PCLink = PCLink.shared
+    @ObservedObject private var list: VideoLoRAList = VideoLoRAList.shared
     @State private var showOther = false
 
+    /// Read from the Cloud GPU each time this opens (with subfolders like "wan/…", "ltx/…").
     private var files: [String] {
-        guard let server = pc.activeServer ?? RemoteServers.shared.enabledServers.first else { return [] }
-        return pc.lists(for: server.id).loras
+        _ = list.version
+        return list.files
     }
 
     /// Rows for a kind: files grouped by their pair name.
@@ -266,6 +258,7 @@ struct VideoLoRAsGroup: View {
         let main: [VideoLoRAPair] = rows(kind)
         let other: [VideoLoRAPair] = rows(.other)
         CompactGroup {
+            if list.loading && list.files.isEmpty { ProgressView().tint(Theme.accent).padding(.vertical, 6) }
             HStack {
                 Text(title + " · " + s.engine.shortName).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 Spacer(minLength: 6)
@@ -296,6 +289,7 @@ struct VideoLoRAsGroup: View {
                 }
             }
         }
+        .onAppear { VideoLoRAList.shared.refresh() }
     }
 }
 
@@ -344,6 +338,7 @@ struct VideoLoRARow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 6)
+                VideoLoRAUseMenu(files: pair.files)
                 Toggle("", isOn: on).labelsHidden().tint(Theme.accent)
             }
             if on.wrappedValue {
@@ -351,5 +346,30 @@ struct VideoLoRARow: View {
             }
         }
         .padding(.vertical, 4)
+    }
+}
+
+/// "⋯" → Use for: Wan / LTX / Pictures / Hide (saved per file), or automatic.
+struct VideoLoRAUseMenu: View {
+    let files: [String]
+
+    private func item(_ title: String, _ kind: VideoLoRAKind?) -> ThemedMenuItem {
+        let current: VideoLoRAKind? = files.first.flatMap { VideoLoRAUse.get($0) }
+        return ThemedMenuItem(title: title, selected: current == kind, action: {
+            for f in files { VideoLoRAList.shared.setUse(f, kind) }
+        })
+    }
+
+    var body: some View {
+        ThemedMenu(items: [ThemedMenuItem(title: "Use for", disabled: true),
+                           item("Automatic (from the name)", nil), item("Wan", .wan), item("LTX", .ltx),
+                           item("Pictures", .picture), item("Hide", .hidden)],
+                   title: "LoRA", width: 240) {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Theme.textSecondary)
+                .frame(width: 30, height: 30)
+        }
+        .accessibilityLabel("Use this LoRA for")
     }
 }

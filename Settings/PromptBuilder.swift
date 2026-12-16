@@ -655,33 +655,42 @@ enum PromptBuilder {
                                              "piercing", "necklace", "earring", "glasses", "beard", "stubble", "scar",
                                              "dimple", "braids", "bangs", "bob", "curls", "highlights"]
 
-    /// Character-sheet avatar: the distinctive details first (1.3), the full appearance word
-    /// for word (1.2), gender and age, then the photo style and portrait words. Same
-    /// negative rules as chat pictures.
+    /// Avatar prompt by style. Realistic: "<age>-year-old <ethnicity> woman, <look>, confident
+    /// sexy pose, looking at viewer, upper body portrait, <setting>, professional photoshoot,
+    /// 85mm lens, soft key light, rim light, sharp focus on eyes, detailed skin". Anime:
+    /// Danbooru tags (1girl, look, upper body, looking at viewer, background) + anime quality
+    /// words. No age when age is Off (unless the look names one). Never a face reference.
     static func avatarPrompt(character c: ChatCharacter, style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
         let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
-        let pieces: [String] = appearance.components(separatedBy: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.filter { !$0.isEmpty }
-        let distinctive: [String] = pieces.filter { (p: String) -> Bool in
-            let l = p.lowercased()
-            return distinctiveWords.contains { l.contains($0) }
-        }
-        var parts: [String] = distinctive.prefix(6).map { "(\($0):1.3)" }
-        if !appearance.isEmpty { parts.append("(\(appearance):1.2)") }
         let lower = " " + appearance.lowercased() + " "
-        parts.append(c.isMale ? "man, male" : "woman")
-        if !lower.contains("year-old") && !lower.contains("years old") { parts.append("\(c.age) years old") }
+        let hasAge: Bool = lower.contains("year-old") || lower.contains("years old")
+        let age: Int? = hasAge ? nil : c.ageForPrompts
+        let setting: String = (c.favoritePlaces ?? "").split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) }
+            ?? "luxury penthouse at golden hour"
         let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !trigger.isEmpty { parts.append(trigger) }
-        parts.append(style.isTags ? "solo, portrait, head and shoulders, looking at viewer, detailed face, sharp focus"
-                                  : "portrait, head and shoulders, looking at viewer, detailed face, sharp focus")
-        let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let global = settings.positivePrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        parts.append(!photoStyle.isEmpty ? photoStyle : (!global.isEmpty ? global : style.qualityTags))
+        var parts: [String] = []
+        if c.style == .anime {
+            parts.append(c.isMale ? "1boy, solo" : "1girl, solo")
+            if !appearance.isEmpty { parts.append(appearance) }
+            if !trigger.isEmpty { parts.append(trigger) }
+            parts.append("upper body, looking at viewer, " + setting + " background")
+            parts.append("masterpiece, best quality, amazing quality")
+        } else {
+            let who: String = c.isMale ? "man" : "woman"
+            let ethnicity: String = (c.ethnicity ?? "").trimmingCharacters(in: .whitespaces)
+            parts.append([age.map { "\($0)-year-old" } ?? "", ethnicity, who].filter { !$0.isEmpty }.joined(separator: " "))
+            if !appearance.isEmpty { parts.append(appearance) }
+            if !trigger.isEmpty { parts.append(trigger) }
+            parts.append((c.isMale ? "confident pose" : "confident sexy pose") + ", looking at viewer, upper body portrait")
+            parts.append(setting)
+            parts.append("professional photoshoot, 85mm lens, soft key light, rim light, sharp focus on eyes, detailed skin")
+            let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !photoStyle.isEmpty { parts.append(photoStyle) }
+        }
         let positive = parts.joined(separator: ", ")
         var extras: [String] = []
-        if let r = ChatPrompts.realismNegative(character: c, globalPositive: settings.positivePrompt) { extras.append(r) }
+        if c.style == .realistic, let r = ChatPrompts.realismNegative(character: c, globalPositive: settings.positivePrompt) { extras.append(r) }
         extras.append(ChatPrompts.safetyNegative)
         if c.isMale { extras.append("woman, female, breasts") }
         let negative = buildNegative(base: settings.negativePrompt, extras: extras, positive: positive,

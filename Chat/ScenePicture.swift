@@ -273,6 +273,8 @@ struct ChatPictureExtra {
     var config: ChatPictureConfig? = nil
     /// Where each value came from (Info): "sdxl.cfg" → "character".
     var configSources: [String: String] = [:]
+    /// The server model to use (the character's), nil = the usual one.
+    var serverModel: String? = nil
     /// Negative tags for clothes that are off (outfit state).
     var extraNegative: String = ""
     /// Outfit state and location (Info).

@@ -58,26 +58,33 @@ struct ServerImageSettings: Codable, Equatable {
 }
 
 extension SDXLPictureConfig {
-    /// Recommended chat picture values for the server's SDXL model family.
+    /// Recommended chat picture values for the model: its best settings (cache / built-in),
+    /// else the family's. Illustrious: the face reference is OFF (only on by hand).
+    @MainActor
     static func recommended(for model: String?) -> SDXLPictureConfig {
         var c = SDXLPictureConfig()
         guard let m = model else { return c }
-        if ServerImageSettings.isRealistic(m) && !m.lowercased().contains("wai") {
+        let fam = PictureFamily.of(m)
+        if fam == .sdxlPhoto {
             // Lustify, CyberRealistic, epiCRealism.
             c.clipSkip = 1
             c.cfg = 4
             c.sampler = "dpmpp_2m_sde"
             c.scheduler = "karras"
             c.steps = 30
-            c.faceWeight = 0.45
         } else {
-            // Illustrious (WAI, WAI-REALISM).
+            // Illustrious (WAI, WAI-REALISM), Pony.
             c.clipSkip = 2
-            c.cfg = 5.5
+            c.cfg = 6
             c.sampler = "euler_ancestral"
             c.scheduler = "normal"
             c.steps = 28
         }
+        c.hiresSteps = PictureFamily.hiresSteps
+        c.hiresDenoise = fam.hiresDenoise
+        if let b = BestSettingsStore.known((m as NSString).lastPathComponent) { b.apply(to: &c) }
+        c.faceRef = fam.faceRefDefault
+        c.faceWeight = fam.faceWeight
         return c
     }
 

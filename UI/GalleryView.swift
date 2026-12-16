@@ -6,6 +6,7 @@ struct GalleryView: View {
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var gallery: GalleryStore
     @EnvironmentObject private var generator: GenerationController
+    @ObservedObject private var videoStore: VideoStore = VideoStore.shared
 
     @State private var selecting = false
     @State private var selected: Set<String> = []
@@ -20,6 +21,20 @@ struct GalleryView: View {
 
     private var selectedItems: [GalleryItem] {
         gallery.items.filter { selected.contains($0.id) }
+    }
+
+    /// Videos are selected as "v:<id>".
+    private var selectedVideos: [VideoItem] {
+        videoStore.items.filter { selected.contains("v:" + $0.id) }
+    }
+
+    private var allIDs: [String] { gallery.items.map { $0.id } + videoStore.items.map { "v:" + $0.id } }
+
+    private func deleteVideo(_ v: VideoItem) {
+        if let e = VideoExtend.entry(for: v) {
+            CharacterStore.shared.update(e) { (x: inout ChatEntry) in x.videoID = nil }
+        }
+        VideoStore.shared.delete(v)
     }
 
     var body: some View {
@@ -45,7 +60,7 @@ struct GalleryView: View {
                 ScrollView {
                     VideoJobsSection(chatToo: true)
                         .padding(.horizontal, 3)
-                    GalleryVideosStrip()
+                    GalleryVideosStrip(selecting: selecting, selected: $selected)
                     LazyVGrid(columns: columns, spacing: 3) {
                         upscaleCells
                         ForEach(gallery.items) { item in
@@ -65,10 +80,11 @@ struct GalleryView: View {
         }
         .animation(appSpring, value: selecting)
         .themedConfirm(isPresented: $confirmDelete,
-                       title: "Delete \(selected.count) image\(selected.count == 1 ? "" : "s")?",
+                       title: "Delete \(selected.count) item\(selected.count == 1 ? "" : "s")?",
                        message: "They are removed from the app. Copies already saved to Photos stay there.",
                        confirmTitle: "Delete \(selected.count)") {
             for item in selectedItems { gallery.delete(item) }
+            for v in selectedVideos { deleteVideo(v) }
             selected.removeAll()
             selecting = false
         }
@@ -101,22 +117,22 @@ struct GalleryView: View {
                 Text("Gallery")
                     .font(.title2.weight(.bold))
                     .foregroundStyle(.white)
-                Text("\(gallery.items.count)")
+                Text("\(gallery.items.count + videoStore.items.count)")
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
             Spacer()
             if selecting {
-                Button(selected.count == gallery.items.count ? "Deselect All" : "Select All") {
-                    if selected.count == gallery.items.count {
+                Button(selected.count == allIDs.count ? "Deselect All" : "Select All") {
+                    if selected.count == allIDs.count {
                         selected.removeAll()
                     } else {
-                        selected = Set(gallery.items.map { $0.id })
+                        selected = Set(allIDs)
                     }
                 }
                 .font(.subheadline.weight(.medium))
             }
-            if !gallery.items.isEmpty {
+            if !gallery.items.isEmpty || !videoStore.items.isEmpty {
                 Button(selecting ? "Done" : "Select") {
                     selecting.toggle()
                     if !selecting { selected.removeAll() }
@@ -175,7 +191,7 @@ struct GalleryView: View {
             }
             .disabled(selected.isEmpty || saving)
 
-            ShareLink(items: selectedItems.map { $0.imageURL }) {
+            ShareLink(items: selectedItems.map { $0.imageURL } + selectedVideos.map { $0.url }) {
                 barLabel("Share", systemImage: "square.and.arrow.up")
             }
             .disabled(selected.isEmpty)
@@ -211,7 +227,12 @@ struct GalleryView: View {
     /// Saves the selected images to Photos one after another (add-only permission).
     private func saveSelected() {
         let urls = selectedItems.map { $0.imageURL }
-        guard !urls.isEmpty else { return }
+        // Videos go to Photos as videos.
+        for v in selectedVideos { VideoActions.saveToPhotos(v.url) { (_: String) in } }
+        guard !urls.isEmpty else {
+            if !selectedVideos.isEmpty { app.showToast("Saved \(selectedVideos.count) video\(selectedVideos.count == 1 ? "" : "s") to Photos") }
+            return
+        }
         saving = true
         var remaining = urls
         var savedCount = 0

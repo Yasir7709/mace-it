@@ -465,7 +465,28 @@ private struct PerModelSettingsObserver: ViewModifier {
     func body(content: Content) -> some View {
         content
             .onChange(of: key) { (old: String, new: String) in
-                settingsStore.switchModelSettings(from: old, to: new)
+                let had: Bool = settingsStore.switchModelSettings(from: old, to: new)
+                // "Use best settings when I switch models": the first time a model is chosen.
+                if !had && BestSettingsStore.autoApply { applyBest() }
             }
+    }
+}
+
+private extension PerModelSettingsObserver {
+    func applyBest() {
+        let file: String
+        if pc.isActive {
+            guard let m = pc.effectiveModel, PCLink.isSDXLName(m) || pc.usesNonSDXLModel else { return }
+            file = (m as NSString).lastPathComponent
+        } else {
+            guard let m = models.selectedModel else { return }
+            file = m.name.hasSuffix(".safetensors") ? m.name : m.name + ".safetensors"
+        }
+        let store = settingsStore
+        Task { @MainActor in
+            if case .found(let b) = await BestSettingsFinder.find(file: file, lora: false) {
+                store.silently { (s: inout GenerationSettings) in b.apply(to: &s) }
+            }
+        }
     }
 }

@@ -21,9 +21,7 @@ struct AnimateSheet: View {
                         ThumbnailView(url: request.imageURL, maxPixel: 300)
                             .frame(width: 84, height: 112)
                             .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                        Text("LTX-2.5 with sound on the Cloud GPU · about 50–55 s for 10 s (first video ~70 s). The chat model pauses meanwhile.")
-                            .font(Theme.caption)
-                            .foregroundStyle(Theme.textSecondary)
+                        VideoTimeEstimate(settings: settings)
                     }
                     VideoPromptField(prompt: $prompt, writing: writing, emptyMode: settings.emptyPrompt, onWrite: writePrompt)
                     VideoQuickSettings(settings: $settings)
@@ -111,31 +109,76 @@ struct VideoQuickSettings: View {
 
     var body: some View {
         CompactGroup {
-            VideoEngineRow(s: $settings, remember: true)
-            PictureIntRow(title: "Duration (s)", value: $settings.duration, range: 1...20, recommended: 10)
-            if settings.engine == .ltx {
-                PictureToggleRow(title: "Sound", isOn: $settings.sound, recommended: true)
-                VideoQualityRow(settings: $settings)
-            }
-            PictureToggleRow(title: "Improve my video prompt", isOn: $settings.improve, recommended: true)
-            if settings.engine == .ltx { VideoStrengthRows(s: $settings) }
+            VideoCommonRows(s: $settings, rememberEngine: true)
         }
     }
 }
 
-/// Fast 0.5 MP / Default 0.9 / High 1.2 as pills.
+/// The rows both video models share: Video model, Duration, Quality, (LTX: Sound and
+/// First-frame strength; Wan: "No sound with Wan"), Improve my video prompt, Seed, Empty prompt.
+struct VideoCommonRows: View {
+    @Binding var s: VideoSettings
+    var rememberEngine: Bool = false
+
+    var body: some View {
+        VideoEngineRow(s: $s, remember: rememberEngine)
+        PictureIntRow(title: "Duration (s)", value: $s.duration, range: 1...20, recommended: s.engine == .wan ? 5 : 10)
+        VideoQualityRow(settings: $s)
+        if s.engine == .ltx {
+            PictureToggleRow(title: "Sound", isOn: $s.sound, recommended: true)
+            VideoStrengthRows(s: $s)
+        } else {
+            Text("No sound with Wan. One part = 5 s. 10 s = 2 parts ≈ 2× the time.")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textTertiary)
+                .padding(.vertical, 4)
+        }
+        PictureToggleRow(title: "Improve my video prompt", isOn: $s.improve, recommended: true)
+        VideoSeedRow(s: $s)
+        VideoEmptyPromptRow(s: $s)
+    }
+}
+
+/// Fast / Default / High (Wan fills its steps, split, CFGs and Lightning; LTX the megapixels).
+/// Changed by hand (Wan) = "Custom".
 struct VideoQualityRow: View {
     @Binding var settings: VideoSettings
+
+    private var options: [(title: String, value: String)] {
+        var o: [(title: String, value: String)] = [(title: "Fast", value: "Fast"), (title: "Default", value: "Default"),
+                                                   (title: "High", value: "High")]
+        if settings.qualityName == "Custom" { o.append((title: "Custom", value: "Custom")) }
+        return o
+    }
+
+    private var selection: Binding<String> {
+        Binding(get: { settings.qualityName },
+                set: { (v: String) in if v != "Custom" { settings.setQuality(v) } })
+    }
 
     var body: some View {
         HStack(spacing: 8) {
             PictureRowTitle(title: "Quality", recommended: "Default")
             Spacer(minLength: 6)
-            ThemedSegmented(options: [(title: "Fast", value: 0.5), (title: "Default", value: 0.9), (title: "High", value: 1.2)],
-                            selection: $settings.megapixels)
-                .frame(width: 200)
+            ThemedSegmented(options: options, selection: selection)
+                .frame(width: settings.qualityName == "Custom" ? 250 : 200)
         }
         .frame(minHeight: 44)
+    }
+}
+
+/// "≈ 52 s (average of your last 3)" for this model, quality and duration.
+struct VideoTimeEstimate: View {
+    let settings: VideoSettings
+
+    var body: some View {
+        let e = VideoTimeStats.estimate(engine: settings.engine, quality: settings.qualityName, duration: settings.duration)
+        Text(settings.engine.shortName + String(format: " · ≈ %.0f s", e.seconds)
+             + (e.measured ? " (average of your last runs)" : " (first guess until you've made some)")
+             + ". The chat model pauses meanwhile.")
+            .font(Theme.caption)
+            .foregroundStyle(Theme.textSecondary)
+            .fixedSize(horizontal: false, vertical: true)
     }
 }
 

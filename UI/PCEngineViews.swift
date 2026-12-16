@@ -266,7 +266,7 @@ struct PCLoRAChipView: View {
 
     var body: some View {
         let active: Int = pc.enabledLoRAs.count
-        let rows: Int = max(1, pc.lists.loras.count)
+        let rows: Int = max(1, pc.pictureLoRAs.count)
         ThemedPopover(width: 300, estimate: 48 + CGFloat(rows) * 52, label: {
             PillLabel(text: (pc.isCloud ? "Cloud LoRA" : "PC LoRA") + (active > 0 ? " · \(active)" : ""),
                       systemImage: "slider.horizontal.below.square.filled.and.square", highlighted: active > 0)
@@ -284,10 +284,10 @@ struct PCLoRAPopupContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             ThemedMenuHeader(text: "LoRAs on \(pc.serverName)", trailing: "\(pc.enabledLoRAs.count) on")
-            if pc.lists.loras.isEmpty {
+            if pc.pictureLoRAs.isEmpty {
                 LoRAPopupNote(text: "No LoRAs found on the PC (ComfyUI/models/loras). Tap Test in Settings › Engine to read them again.")
             }
-            ForEach(pc.lists.loras, id: \.self) { (name: String) in
+            ForEach(pc.pictureLoRAs, id: \.self) { (name: String) in
                 PCLoRARow(name: name)
             }
         }
