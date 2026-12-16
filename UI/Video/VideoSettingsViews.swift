@@ -3,6 +3,7 @@ import SwiftUI
 /// Every video value (nothing locked), with recommended values and "Reset to recommended".
 struct VideoSettingsEditor: View {
     @Binding var s: VideoSettings
+    var loraTitle: String = "Video LoRAs"
     private let rec = VideoSettings()
 
     var body: some View {
@@ -19,6 +20,7 @@ struct VideoSettingsEditor: View {
                 VideoSeedRow(s: $s)
                 VideoEmptyPromptRow(s: $s)
             }
+            VideoLoRAsGroup(s: $s, title: loraTitle)
             VideoAdvancedGroup(s: $s)
         }
     }
@@ -139,7 +141,7 @@ struct CharacterVideoSettingsCard: View {
                                 isOn: own)
             }
             if draft.videoSettings != nil {
-                VideoSettingsEditor(s: values)
+                VideoSettingsEditor(s: values, loraTitle: "Default video LoRAs")
             }
         }
     }
@@ -160,5 +162,79 @@ struct VideoStrengthRows: View {
         if !s.strengthAuto {
             PictureDoubleRow(title: "Strength", value: $s.strength, range: 0.3...1.0, step: 0.05, recommended: 0.7)
         }
+    }
+}
+
+/// "Video LoRAs": the Cloud GPU's LoRA files, each with on/off and strength (0.0–1.5,
+/// default 0.5). Nothing locked.
+struct VideoLoRAsGroup: View {
+    @Binding var s: VideoSettings
+    var title: String = "Video LoRAs"
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var files: [String] {
+        guard let server = pc.activeServer ?? RemoteServers.shared.enabledServers.first else { return [] }
+        return pc.lists(for: server.id).loras
+    }
+
+    var body: some View {
+        CompactGroup {
+            HStack {
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                Spacer(minLength: 6)
+                Text("\(s.videoLoRAs.count) on").font(.system(size: 12)).foregroundStyle(Theme.textTertiary)
+            }
+            .padding(.vertical, 8)
+            if files.isEmpty {
+                SettingsNote(text: "No LoRAs found on the Cloud GPU (ComfyUI/models/loras). Tap Test in Settings › Servers to read them again.")
+            }
+            ForEach(files, id: \.self) { (name: String) in
+                VideoLoRARow(name: name, s: $s)
+            }
+            if !s.videoLoRAs.isEmpty {
+                SettingsNote(text: "Each LoRA on is chained after the video model (LoraLoaderModelOnly). Info shows the ones used.")
+            }
+        }
+    }
+}
+
+struct VideoLoRARow: View {
+    let name: String
+    @Binding var s: VideoSettings
+
+    private var on: Binding<Bool> {
+        Binding(get: { s.videoLoRAs[name] != nil },
+                set: { (v: Bool) in
+                    var l = s.videoLoRAs
+                    l[name] = v ? (l[name] ?? 0.5) : nil
+                    s.videoLoRAs = l
+                })
+    }
+
+    private var strength: Binding<Double> {
+        Binding(get: { s.videoLoRAs[name] ?? 0.5 },
+                set: { (v: Double) in
+                    var l = s.videoLoRAs
+                    l[name] = (v * 20).rounded() / 20
+                    s.videoLoRAs = l
+                })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Text(PCLink.displayName(name))
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Theme.textPrimary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 6)
+                Toggle("", isOn: on).labelsHidden().tint(Theme.accent)
+            }
+            if s.videoLoRAs[name] != nil {
+                PictureDoubleRow(title: "Strength", value: strength, range: 0...1.5, step: 0.05, recommended: 0.5)
+            }
+        }
+        .padding(.vertical, 4)
     }
 }

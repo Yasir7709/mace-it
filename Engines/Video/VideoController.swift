@@ -197,7 +197,8 @@ final class VideoController: ObservableObject {
             let unloadTime = Date().timeIntervalSince(unloadStart)
             // 4) Check the server, upload the frame (PNG), send the job.
             stage = "Checking the Cloud GPU…"
-            let aspect: String = try await LTXServerCheck.shared.check(client, key: server.id, width: frame.width, height: frame.height)
+            let aspect: String = try await LTXServerCheck.shared.check(client, key: server.id, width: frame.width, height: frame.height,
+                                                                       loras: settings.loraList.map { $0.name })
             let name = try await client.upload(png: png, name: "maceit-frame-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                temp: true)
             let seed1: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
@@ -239,6 +240,9 @@ final class VideoController: ObservableObject {
                                  strength: strength, timing: timing, totalSeconds: Date().timeIntervalSince(started))
             part.userPrompt = userPrompt
             part.strengthReason = strengthReason
+            part.loras = settings.loraList.map { (l: (name: String, strength: Double)) -> String in
+                PCLink.displayName(l.name) + " " + String(format: "%.2f", l.strength)
+            }
             let item: VideoItem = try await save(clip: clipURL, part: part, job: job, existing: existing, settings: settings, frame: frame)
             if let e = job.entryID { attach(item.id, to: e) }
             justFinished = item

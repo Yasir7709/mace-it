@@ -16,6 +16,8 @@ struct VideoPart: Codable, Hashable {
     /// What the person typed (before "Improve my video prompt") and why the strength.
     var userPrompt: String? = nil
     var strengthReason: String? = nil
+    /// Video LoRAs used ("name 0.50").
+    var loras: [String]? = nil
 }
 
 /// A video in the app (Documents/Videos/<id>.mp4), shown in the Gallery and in chat.
@@ -61,6 +63,7 @@ struct VideoItem: Codable, Identifiable, Hashable {
             lines.append("Prompt sent" + (p.automatic ? " (automatic)" : "") + " — " + (p.prompt.isEmpty ? "(none)" : p.prompt))
             lines.append("Seed 1: \(p.seed1) · seed 2: \(p.seed2) · first-frame strength \(String(format: "%.2f", p.strength))"
                          + (p.strengthReason.map { " (" + $0 + ")" } ?? ""))
+            lines.append("Video LoRAs: " + ((p.loras ?? []).isEmpty ? "none" : (p.loras ?? []).joined(separator: ", ")))
             lines.append("Time on server: " + p.timing)
             lines.append(String(format: "Total time: %.1f s", p.totalSeconds))
         }

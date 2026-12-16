@@ -27,6 +27,7 @@ struct AnimateSheet: View {
                     }
                     VideoPromptField(prompt: $prompt, writing: writing, emptyMode: settings.emptyPrompt, onWrite: writePrompt)
                     VideoQuickSettings(settings: $settings)
+                    VideoLoRAsGroup(s: $settings)
                     ThemedPillButton(title: sent ? "Make another" : "Make video", systemImage: "video", style: .gradient,
                                      height: 46, action: make)
                         .disabled(!videos.available)

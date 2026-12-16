@@ -1437,3 +1437,13 @@ files don't count against the Actions storage, and only one release ever exists.
   high-quality scaling; Info shows "Shown: original W×H"; the viewer zooms to 4×.
 - **Keyboard:** a keyboard-down button above the keyboard on every text field; scrolling or
   tapping an empty area hides it.
+
+## Update: video LoRAs
+
+- **Video LoRAs** (Animate sheet, Settings › Video, and Edit character › Video › "Default
+  video LoRAs"): the LoRA files on the Cloud GPU, each with on/off and a strength
+  (0.0–1.5, default 0.5).
+- Each LoRA that's on is chained after the video model (LoraLoaderModelOnly after
+  "398:384"), and the last one feeds both LTXVDualCFGGuider nodes ("398:388" / "398:391").
+- The server check names a missing LoRA file or node. Info lists each LoRA used and its
+  strength. Chat videos use the character's video settings, including their LoRAs.

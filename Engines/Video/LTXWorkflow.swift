@@ -32,6 +32,18 @@ struct VideoSettings: Codable, Hashable {
     var emptyPrompt: VideoEmptyPrompt = .writeFromPicture
     /// "Improve my video prompt" (nil = on) and "First-frame strength: Auto" (nil = on).
     var improvePrompt: Bool? = nil
+    /// Video LoRAs on the Cloud GPU that are on (file → strength 0.0–1.5).
+    var loras: [String: Double]? = nil
+
+    var videoLoRAs: [String: Double] {
+        get { loras ?? [:] }
+        set { loras = newValue.isEmpty ? nil : newValue }
+    }
+
+    /// The enabled LoRAs, sorted by name.
+    var loraList: [(name: String, strength: Double)] {
+        videoLoRAs.keys.sorted().map { (k: String) -> (name: String, strength: Double) in (k, videoLoRAs[k] ?? 0.5) }
+    }
     var autoStrength: Bool? = nil
 
     var improve: Bool {
@@ -178,8 +190,16 @@ enum LTXWorkflow {
                                    "audio_vae": l("398:386", 0)] as [String: Any]]
         g["398:377"] = ["class_type": "LTXVConcatAVLatent",
                         "inputs": ["video_latent": l("398:357", 0), "audio_latent": l("398:366", 0)] as [String: Any]]
+        // Video LoRAs: LoraLoaderModelOnly chained after the UNETLoader; the last one feeds both guiders.
+        var model: [Any] = l("398:384", 0)
+        for (i, lora) in s.loraList.enumerated() {
+            let id = "398:\(500 + i)"
+            g[id] = ["class_type": "LoraLoaderModelOnly",
+                     "inputs": ["lora_name": lora.name, "strength_model": lora.strength, "model": model] as [String: Any]]
+            model = l(id, 0)
+        }
         g["398:388"] = ["class_type": "LTXVDualCFGGuider",
-                        "inputs": ["video_cfg": 1, "audio_cfg": 1, "model": l("398:384", 0), "positive": l("398:365", 0),
+                        "inputs": ["video_cfg": 1, "audio_cfg": 1, "model": model, "positive": l("398:365", 0),
                                    "negative": l("398:365", 1)] as [String: Any]]
         g["398:352"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": s.sampler]]
         g["398:339"] = ["class_type": "RandomNoise", "inputs": ["noise_seed": Int(j.seed1)]]
@@ -196,7 +216,7 @@ enum LTXWorkflow {
         g["398:340"] = ["class_type": "LTXVConcatAVLatent",
                         "inputs": ["video_latent": l("398:349", 0), "audio_latent": l("398:367", 1)] as [String: Any]]
         g["398:391"] = ["class_type": "LTXVDualCFGGuider",
-                        "inputs": ["video_cfg": 1, "audio_cfg": 1, "model": l("398:384", 0), "positive": l("398:365", 0),
+                        "inputs": ["video_cfg": 1, "audio_cfg": 1, "model": model, "positive": l("398:365", 0),
                                    "negative": l("398:365", 1)] as [String: Any]]
         g["398:341"] = ["class_type": "KSamplerSelect", "inputs": ["sampler_name": s.sampler]]
         g["398:338"] = ["class_type": "RandomNoise", "inputs": ["noise_seed": Int(j.seed2)]]
@@ -243,8 +263,18 @@ final class LTXServerCheck {
     }
 
     /// The aspect option to use, or throws naming what's missing.
-    func check(_ client: ComfyClient, key: String, width: Int, height: Int) async throws -> String {
+    func check(_ client: ComfyClient, key: String, width: Int, height: Int, loras: [String] = []) async throws -> String {
         let all = try await info(client, key: key)
+        if !loras.isEmpty {
+            guard all["LoraLoaderModelOnly"] != nil else {
+                throw ComfyError(kind: .comfy, message: "The Cloud GPU's ComfyUI doesn't have the node LoraLoaderModelOnly. Update ComfyUI.")
+            }
+            let have: [String] = ComfyClient.options(all, node: "LoraLoaderModelOnly", input: "lora_name")
+            if let missing = loras.first(where: { !have.contains($0) }) {
+                cache[key] = nil
+                throw ComfyError(kind: .comfy, message: "The Cloud GPU is missing the LoRA \(missing) (models/loras).")
+            }
+        }
         if let missing = LTXWorkflow.nodes.first(where: { all[$0] == nil }) {
             cache[key] = nil
             throw ComfyError(kind: .comfy, message: "The Cloud GPU's ComfyUI doesn't have the node \(missing). Update ComfyUI / install the LTX-2.5 nodes.")
