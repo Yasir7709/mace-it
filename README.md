@@ -1447,3 +1447,31 @@ files don't count against the Actions storage, and only one release ever exists.
   "398:384"), and the last one feeds both LTXVDualCFGGuider nodes ("398:388" / "398:391").
 - The server check names a missing LoRA file or node. Info lists each LoRA used and its
   strength. Chat videos use the character's video settings, including their LoRAs.
+
+## Update: Wan 2.2 video (default) + LTX-2.5, progress card, keyboard
+
+- **Video model:** "Wan 2.2 · better motion (default)" or "LTX-2.5 · with sound", in the
+  Animate sheet (your last choice is remembered), Settings › Video and per character.
+  Chat <vid> videos use the character's model. Sound only exists with LTX.
+- **Wan 2.2:** the tested workflow (two 14B models, Lightning LoRAs, ModelSamplingSD3,
+  WanImageToVideo 480×832 / 832×480 / 640×640, a motion stage and a detail stage with
+  KSamplerAdvanced, 16 fps). Settings: total steps 8, split 4, motion CFG 3.5, detail CFG 1,
+  shift 8, "Lightning on motion stage" 0.0, negative, plus a "Fast mode" preset. Nothing is
+  locked.
+  - One run is 5 s; 10 or 15 s are made in parts from the last frame and joined on the
+    phone ("Part 1/2").
+  - Prompts are rewritten step by step without sounds, with big movements spelled out.
+    "nsfwsks, " is added first when a NSFW LoRA is on.
+  - The chat model is unloaded / reloaded around the video, like LTX.
+- **Video LoRAs:** only the selected model's LoRAs are listed; high + low pairs are one row
+  (e.g. "NSFW-22 (high + low)", default 0.9 for Wan, 0.5 for LTX). Picture LoRAs and the
+  Lightning LoRAs aren't listed; unknown files are under "Other (may not work)".
+- **Progress card** (feed, chat, Gallery): the step (Writing prompt / Waiting in queue (N
+  ahead) / Unloading chat model / Loading video model / Motion stage 3/4 / Detail stage /
+  Stage 1 / Stage 2 / Decoding / Downloading / Part 1/2), a bar from the websocket's
+  progress and executing messages, the live time, the model and length, and Cancel. Cancel
+  deletes a waiting job from the queue or interrupts a running one. Without the websocket,
+  /queue is read every 2 s.
+- **Keyboard:** in the chat and Imagine composers, a small round chevron button hides the
+  keyboard. Scrolling down or tapping outside a field hides it too. Sheets have a plain
+  "Done" button above the keyboard.

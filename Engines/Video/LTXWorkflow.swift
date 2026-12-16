@@ -32,6 +32,9 @@ struct VideoSettings: Codable, Hashable {
     var emptyPrompt: VideoEmptyPrompt = .writeFromPicture
     /// "Improve my video prompt" (nil = on) and "First-frame strength: Auto" (nil = on).
     var improvePrompt: Bool? = nil
+    /// The video model (nil = Wan 2.2) and the Wan 2.2 values.
+    var engineRaw: String? = nil
+    var wan: WanSettings? = nil
     /// Video LoRAs on the Cloud GPU that are on (file → strength 0.0–1.5).
     var loras: [String: Double]? = nil
 
@@ -192,7 +195,7 @@ enum LTXWorkflow {
                         "inputs": ["video_latent": l("398:357", 0), "audio_latent": l("398:366", 0)] as [String: Any]]
         // Video LoRAs: LoraLoaderModelOnly chained after the UNETLoader; the last one feeds both guiders.
         var model: [Any] = l("398:384", 0)
-        for (i, lora) in s.loraList.enumerated() {
+        for (i, lora) in s.loras(for: .ltx).enumerated() {
             let id = "398:\(500 + i)"
             g[id] = ["class_type": "LoraLoaderModelOnly",
                      "inputs": ["lora_name": lora.name, "strength_model": lora.strength, "model": model] as [String: Any]]
@@ -252,6 +255,10 @@ final class LTXServerCheck {
     private init() {}
 
     func forget(_ key: String) { cache[key] = nil }
+
+    func objectInfo(_ client: ComfyClient, key: String) async throws -> [String: Any] {
+        try await info(client, key: key)
+    }
 
     private func info(_ client: ComfyClient, key: String) async throws -> [String: Any] {
         if let c = cache[key] { return c }

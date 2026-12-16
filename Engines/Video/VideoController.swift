@@ -59,8 +59,14 @@ final class VideoController: ObservableObject {
     /// Last automatic prompt per picture / video (the sheet shows it for "Make another").
     @Published private(set) var lastPromptForSource: [String: String] = [:]
 
-    private var stageIndex = 0
-    private var lastStep = 0
+    private var currentPart = 0
+    private var totalParts = 1
+    private var phase: Phase = .other
+    private var lastEventAt = Date()
+    private var serverStarted = false
+    /// The running job's ComfyUI prompt id and video model (Cancel, progress).
+    private(set) var activePromptID: String?
+    @Published private(set) var activeEngine: VideoEngine = .wan
     private var runner: Task<Void, Never>?
 
     private init() {}
@@ -77,6 +83,12 @@ final class VideoController: ObservableObject {
     }
 
     func isActive(entry: UUID) -> Bool { active?.entryID == entry }
+
+    /// The running or waiting job of a chat message.
+    func job(entry: UUID) -> VideoJob? {
+        if let a = active, a.entryID == entry { return a }
+        return queue.first { $0.entryID == entry }
+    }
 
     func enqueue(_ job: VideoJob) {
         guard available else {
@@ -96,9 +108,22 @@ final class VideoController: ObservableObject {
         }
         queue.removeAll { $0.id == id }
         if active?.id == id {
+            stopActiveOnServer()
             runner?.cancel()
-            if let s = PCLink.shared.activeServer, let c = ComfyClient(address: s.comfyAddress) {
-                Task.detached { await c.interrupt() }
+        }
+    }
+
+    /// Stops the running job on the server: still waiting → POST /queue delete; running →
+    /// POST /interrupt.
+    private func stopActiveOnServer() {
+        guard let s = PCLink.shared.activeServer, let c = ComfyClient(address: s.comfyAddress) else { return }
+        let id: String? = activePromptID
+        let running: Bool = serverStarted
+        Task.detached {
+            if let p = id, !running {
+                await c.deleteFromQueue(p)
+            } else {
+                await c.interrupt()
             }
         }
     }
@@ -106,10 +131,8 @@ final class VideoController: ObservableObject {
     func cancel(entry: UUID) {
         queue.removeAll { $0.entryID == entry }
         if active?.entryID == entry {
+            stopActiveOnServer()
             runner?.cancel()
-            if let s = PCLink.shared.activeServer, let c = ComfyClient(address: s.comfyAddress) {
-                Task.detached { await c.interrupt() }
-            }
         }
         markEntry(entry, pending: false, note: "The video was stopped.")
     }
@@ -121,8 +144,10 @@ final class VideoController: ObservableObject {
         startedAt = Date()
         progress = 0.02
         stage = "Getting ready…"
-        stageIndex = 0
-        lastStep = 0
+        currentPart = 0
+        totalParts = job.settings.engine == .wan ? job.settings.wanParts : 1
+        phase = .other
+        activeEngine = job.settings.engine
         runner = Task { [weak self] in
             await self?.run(job)
         }
@@ -141,7 +166,8 @@ final class VideoController: ObservableObject {
             if case .extend(let vid) = job.kind {
                 existing = VideoStore.shared.item(vid)
                 if let e = existing {
-                    // Same size / fps / sound / seed mode as the original.
+                    // Same model / size / fps / sound / seed mode as the original.
+                    settings.engine = e.settings.engine
                     settings.fps = e.fps
                     settings.sound = e.sound
                     settings.megapixels = e.settings.megapixels
@@ -149,119 +175,203 @@ final class VideoController: ObservableObject {
                     settings.fixedSeed = e.settings.fixedSeed
                 }
             }
+            let engine: VideoEngine = settings.engine
+            activeEngine = engine
             // 1) The first frame: the picture, or the video's exact last frame.
             stage = "Preparing the first frame…"
             let frame: CGImage = try await firstFrame(job, existing: existing)
-            guard let png = UIImage(cgImage: frame).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
-            // 2) An empty prompt: written by the chat model BEFORE it leaves the GPU.
-            var prompt: String = job.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
-            var automatic = false
-            var useEnhancer = false
-            let userPrompt: String = prompt
-            var motion: String? = nil
-            if prompt.isEmpty {
-                switch settings.emptyPrompt {
-                case .writeFromPicture:
-                    stage = "Writing prompt…"
-                    if let written = await VideoPromptWriter.compose(image: frame, idea: "", character: job.character,
-                                                                     history: job.history, previous: existing?.lastPrompt) {
-                        prompt = written.prompt
-                        motion = written.motion
-                        automatic = true
-                    } else {
-                        useEnhancer = true
-                    }
-                case .ltxEnhancer:
-                    useEnhancer = true
-                case .none:
-                    break
-                }
-            } else if settings.improve {
-                // "Improve my video prompt": the chat model rewrites it into LTX's format.
-                stage = "Writing prompt…"
-                if let written = await VideoPromptWriter.compose(image: frame, idea: prompt, character: job.character,
-                                                                 history: job.history, previous: existing?.lastPrompt) {
-                    prompt = written.prompt
-                    motion = written.motion
-                    automatic = true
-                }
-            }
-            if automatic {
-                writtenPrompts[job.id] = prompt
-                if let src = job.sourceImageID ?? existing?.id { lastPromptForSource[src] = prompt }
-            }
-            // 3) The chat model leaves the GPU (LTX and the chat model don't fit together).
-            stage = "Unloading the chat model…"
+            // 2) The prompt: written / improved by the chat model BEFORE it leaves the GPU.
+            let written = await writePrompt(job, settings: settings, frame: frame, existing: existing, engine: engine)
+            // 3) The chat model leaves the GPU (the video models and the chat model don't fit together).
+            stage = "Unloading chat model…"
             let unloadStart = Date()
             _ = await VideoPromptWriter.setChatLoaded(false)
             let unloadTime = Date().timeIntervalSince(unloadStart)
-            // 4) Check the server, upload the frame (PNG), send the job.
-            stage = "Checking the Cloud GPU…"
-            let aspect: String = try await LTXServerCheck.shared.check(client, key: server.id, width: frame.width, height: frame.height,
-                                                                       loras: settings.loraList.map { $0.name })
-            let name = try await client.upload(png: png, name: "maceit-frame-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
-                                               temp: true)
-            let seed1: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
-            let seed2: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : seed1 &+ 1
-            // First-frame strength: Auto from the motion (small 0.7, big 0.45), or the manual value.
-            var strength: Double = existing != nil ? settings.extendStrength : settings.strength
-            var strengthReason: String = existing != nil ? "extend" : "manual"
-            if existing == nil, settings.strengthAuto, let m = motion {
-                strength = m == "big" ? 0.45 : 0.7
-                strengthReason = "auto: " + m + " motion"
-            } else if existing == nil, settings.strengthAuto {
-                strengthReason = "auto: motion unknown, manual value"
+            // 4) Make it: LTX in one job; Wan in 5 s parts from the last frame, joined on the phone.
+            let made: (clip: URL, seeds: (UInt32, UInt32), strength: Double, reason: String, timing: String)
+            if engine == .wan {
+                made = try await runWan(job, settings: settings, frame: frame, prompt: written.prompt, client: client, server: server)
+            } else {
+                made = try await runLTX(job, settings: settings, frame: frame, written: written, existing: existing,
+                                        client: client, server: server)
             }
-            let ltx = LTXJob(imageName: name, aspectOption: aspect, prompt: prompt, useEnhancer: useEnhancer,
-                             settings: settings, strength: strength, seed1: seed1, seed2: seed2)
-            let ahead: Int = await client.queueState().map { $0.running.count + $0.pending.count } ?? 0
-            stage = ahead > 0 ? "Waiting in queue (\(ahead) ahead)" : "Starting on the Cloud GPU…"
-            let steps1: Int = max(1, settings.sigmas1.split(separator: ",").count - 1)
-            let steps2: Int = max(1, settings.sigmas2.split(separator: ",").count - 1)
-            let result: ComfyRunResult = try await client.runJob(LTXWorkflow.graph(ltx), previews: false) { [weak self] (e: ComfyEvent) in
-                Task { @MainActor in self?.handle(e, steps1: steps1, steps2: steps2) }
-            }
-            guard let file = result.files.first else { throw VideoError.failed("No video came back.") }
-            stage = "Downloading…"
-            progress = 0.95
-            let downloadStart = Date()
-            let data = try await client.download(file, preview: nil, timeout: 300)
-            let downloadTime = Date().timeIntervalSince(downloadStart)
-            await client.deleteHistory(result.promptID)
-            let ext: String = (file.filename as NSString).pathExtension.isEmpty ? "mp4" : (file.filename as NSString).pathExtension
-            let clipURL = VideoStore.folder.appendingPathComponent(UUID().uuidString + "." + ext)
-            try data.write(to: clipURL)
-            // 5) Timing for Info.
-            let queueTime: Double = result.started.map { $0.timeIntervalSince(result.sent) } ?? 0
-            let sampling: Double = result.sampling.map { result.finished.timeIntervalSince($0) } ?? result.finished.timeIntervalSince(result.sent)
-            let timing = String(format: "queue %.1f s · unloading chat %.1f s · sampling + decoding %.1f s · download %.1f s",
-                                queueTime, unloadTime, sampling, downloadTime)
-            var part = VideoPart(prompt: prompt, automatic: automatic, seed1: seed1, seed2: seed2, seconds: settings.duration,
-                                 strength: strength, timing: timing, totalSeconds: Date().timeIntervalSince(started))
-            part.userPrompt = userPrompt
-            part.strengthReason = strengthReason
-            part.loras = settings.loraList.map { (l: (name: String, strength: Double)) -> String in
+            let timing = String(format: "unloading chat %.1f s · ", unloadTime) + made.timing
+            var part = VideoPart(prompt: written.prompt, automatic: written.automatic, seed1: made.seeds.0, seed2: made.seeds.1,
+                                 seconds: settings.duration, strength: made.strength, timing: timing,
+                                 totalSeconds: Date().timeIntervalSince(started))
+            part.userPrompt = written.userPrompt
+            part.strengthReason = made.reason
+            part.loras = settings.loras(for: engine).map { (l: (name: String, strength: Double)) -> String in
                 PCLink.displayName(l.name) + " " + String(format: "%.2f", l.strength)
             }
-            let item: VideoItem = try await save(clip: clipURL, part: part, job: job, existing: existing, settings: settings, frame: frame)
+            if engine == .wan { settings.fps = WanWorkflow.fps; settings.sound = false }
+            let item: VideoItem = try await save(clip: made.clip, part: part, job: job, existing: existing, settings: settings, frame: frame)
             if let e = job.entryID { attach(item.id, to: e) }
             justFinished = item
             CloudCostReminder.shared.touch()
         } catch is CancellationError {
             if let e = job.entryID { markEntry(e, pending: false, note: "The video was stopped.") }
         } catch {
-            let message: String = (error as? ComfyError)?.message ?? error.localizedDescription
-            if let e = job.entryID { markEntry(e, pending: false, note: message) }
-            PopupCenter.shared.notice("The video couldn't be made", message: message)
+            if Task.isCancelled {
+                if let e = job.entryID { markEntry(e, pending: false, note: "The video was stopped.") }
+            } else {
+                let message: String = (error as? ComfyError)?.message ?? error.localizedDescription
+                if let e = job.entryID { markEntry(e, pending: false, note: message) }
+                PopupCenter.shared.notice("The video couldn't be made", message: message)
+            }
         }
         active = nil
         stage = ""
         progress = 0
         startedAt = nil
+        activePromptID = nil
         if queue.isEmpty {
             await afterLastVideo()
         }
         startNext()
+    }
+
+    private struct WrittenPrompt {
+        var prompt: String
+        var userPrompt: String
+        var automatic: Bool
+        var useEnhancer: Bool
+        var motion: String?
+    }
+
+    /// Empty prompt → written from the picture; otherwise "Improve my video prompt".
+    private func writePrompt(_ job: VideoJob, settings: VideoSettings, frame: CGImage, existing: VideoItem?,
+                             engine: VideoEngine) async -> WrittenPrompt {
+        let typed: String = job.prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        var w = WrittenPrompt(prompt: typed, userPrompt: typed, automatic: false, useEnhancer: false, motion: nil)
+        let wantsWrite: Bool = typed.isEmpty ? settings.emptyPrompt == .writeFromPicture : settings.improve
+        if typed.isEmpty && settings.emptyPrompt == .ltxEnhancer { w.useEnhancer = engine == .ltx }
+        if wantsWrite {
+            stage = "Writing prompt…"
+            if let r = await VideoPromptWriter.compose(image: frame, idea: typed, character: job.character,
+                                                       history: job.history, previous: existing?.lastPrompt, engine: engine) {
+                w.prompt = r.prompt
+                w.motion = r.motion
+                w.automatic = true
+            } else if typed.isEmpty {
+                w.useEnhancer = engine == .ltx
+            }
+        }
+        // Wan with a General NSFW LoRA on: its trigger word first.
+        if engine == .wan, settings.loras(for: .wan).contains(where: { $0.name.lowercased().contains("nsfw") }),
+           !w.prompt.lowercased().hasPrefix("nsfwsks") {
+            w.prompt = "nsfwsks, " + w.prompt
+        }
+        if w.automatic {
+            writtenPrompts[job.id] = w.prompt
+            if let src = job.sourceImageID ?? existing?.id { lastPromptForSource[src] = w.prompt }
+        }
+        return w
+    }
+
+    private func runLTX(_ job: VideoJob, settings: VideoSettings, frame: CGImage, written: WrittenPrompt, existing: VideoItem?,
+                        client: ComfyClient, server: RemoteServer)
+        async throws -> (clip: URL, seeds: (UInt32, UInt32), strength: Double, reason: String, timing: String) {
+        stage = "Checking the Cloud GPU…"
+        let aspect: String = try await LTXServerCheck.shared.check(client, key: server.id, width: frame.width, height: frame.height,
+                                                                   loras: settings.loras(for: .ltx).map { $0.name })
+        guard let png = UIImage(cgImage: frame).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
+        let name = try await client.upload(png: png, name: "maceit-frame-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                           temp: true)
+        let seed1: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
+        let seed2: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : seed1 &+ 1
+        // First-frame strength: Auto from the motion (small 0.7, big 0.45), or the manual value.
+        var strength: Double = existing != nil ? settings.extendStrength : settings.strength
+        var reason: String = existing != nil ? "extend" : "manual"
+        if existing == nil, settings.strengthAuto, let m = written.motion {
+            strength = m == "big" ? 0.45 : 0.7
+            reason = "auto: " + m + " motion"
+        } else if existing == nil, settings.strengthAuto {
+            reason = "auto: motion unknown, manual value"
+        }
+        let ltx = LTXJob(imageName: name, aspectOption: aspect, prompt: written.prompt, useEnhancer: written.useEnhancer,
+                         settings: settings, strength: strength, seed1: seed1, seed2: seed2)
+        let out = try await send(LTXWorkflow.graph(ltx), client: client, part: 0, parts: 1)
+        return (out.clip, (seed1, seed2), strength, reason, out.timing)
+    }
+
+    private func runWan(_ job: VideoJob, settings: VideoSettings, frame: CGImage, prompt: String, client: ComfyClient,
+                        server: RemoteServer)
+        async throws -> (clip: URL, seeds: (UInt32, UInt32), strength: Double, reason: String, timing: String) {
+        stage = "Checking the Cloud GPU…"
+        let loras = settings.loras(for: .wan)
+        try await LTXServerCheck.shared.checkWan(client, key: server.id, loras: loras.map { $0.name })
+        let size = WanWorkflow.size(width: frame.width, height: frame.height)
+        let parts: Int = settings.wanParts
+        let seed: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
+        var joined: URL? = nil
+        var current: CGImage = frame
+        var timings: [String] = []
+        for p in 0..<parts {
+            if Task.isCancelled { throw CancellationError() }
+            if p > 0, let last = joined, let f = await VideoFrames.lastFrame(last) { current = f }
+            guard let png = UIImage(cgImage: current).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
+            let name = try await client.upload(png: png, name: "maceit-wan-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                               temp: true)
+            let wan = WanJob(imageName: name, width: size.0, height: size.1, prompt: prompt, settings: settings.wanValues,
+                             seed: seed &+ UInt32(p), loras: loras)
+            let out = try await send(WanWorkflow.graph(wan), client: client, part: p, parts: parts)
+            timings.append((parts > 1 ? "part \(p + 1): " : "") + out.timing)
+            if let prev = joined {
+                stage = "Joining…"
+                let both = VideoStore.folder.appendingPathComponent(UUID().uuidString + ".mp4")
+                try await VideoFrames.join(prev, out.clip, fps: WanWorkflow.fps, to: both)
+                try? FileManager.default.removeItem(at: prev)
+                try? FileManager.default.removeItem(at: out.clip)
+                joined = both
+            } else {
+                joined = out.clip
+            }
+        }
+        guard let clip = joined else { throw VideoError.failed("No video came back.") }
+        return (clip, (seed, 0), 1.0, "Wan start image", timings.joined(separator: " · "))
+    }
+
+    /// Sends one graph, follows it (websocket, with a /queue poll as a fallback), downloads the video.
+    private func send(_ graph: [String: Any], client: ComfyClient, part: Int, parts: Int) async throws -> (clip: URL, timing: String) {
+        currentPart = part
+        totalParts = parts
+        let ahead: Int = await client.queueState().map { $0.running.count + $0.pending.count } ?? 0
+        stage = partPrefix + (ahead > 0 ? "Waiting in queue (\(ahead) ahead)" : "Loading video model…")
+        lastEventAt = Date()
+        serverStarted = false
+        let poller = Task { [weak self] in await self?.pollQueue(client) }
+        defer { poller.cancel() }
+        let result: ComfyRunResult = try await client.runJob(graph, previews: false) { [weak self] (e: ComfyEvent) in
+            Task { @MainActor in self?.handle(e) }
+        }
+        guard let file = result.files.first else { throw VideoError.failed("No video came back.") }
+        stage = partPrefix + "Downloading…"
+        progress = overall(0.96)
+        let downloadStart = Date()
+        let data = try await client.download(file, preview: nil, timeout: 300)
+        let downloadTime = Date().timeIntervalSince(downloadStart)
+        await client.deleteHistory(result.promptID)
+        let ext: String = (file.filename as NSString).pathExtension.isEmpty ? "mp4" : (file.filename as NSString).pathExtension
+        let clipURL = VideoStore.folder.appendingPathComponent(UUID().uuidString + "." + ext)
+        try data.write(to: clipURL)
+        let queueTime: Double = result.started.map { $0.timeIntervalSince(result.sent) } ?? 0
+        let sampling: Double = result.sampling.map { result.finished.timeIntervalSince($0) } ?? result.finished.timeIntervalSince(result.sent)
+        return (clipURL, String(format: "queue %.1f s · sampling + decoding %.1f s · download %.1f s", queueTime, sampling, downloadTime))
+    }
+
+    /// No websocket message for a while: read /queue every 2 s so the step and time stay right.
+    private func pollQueue(_ client: ComfyClient) async {
+        while !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard Date().timeIntervalSince(lastEventAt) > 4, let id = activePromptID,
+                  let q = await client.queueState() else { continue }
+            if let i = q.pending.firstIndex(of: id) {
+                stage = partPrefix + "Waiting in queue (\(q.running.count + i) ahead)"
+            } else if q.running.contains(id) && !serverStarted {
+                stage = partPrefix + "Running on the Cloud GPU…"
+            }
+        }
     }
 
     private func firstFrame(_ job: VideoJob, existing: VideoItem?) async throws -> CGImage {
@@ -296,7 +406,7 @@ final class VideoController: ObservableObject {
         let size: CGSize = await VideoController.pixelSize(clip) ?? CGSize(width: frame.width, height: frame.height)
         let item = VideoItem(id: UUID().uuidString, fileName: clip.lastPathComponent, createdAt: Date(),
                              width: Int(size.width), height: Int(size.height), fps: settings.fps, sound: settings.sound,
-                             seconds: seconds, parts: [part], model: LTXWorkflow.modelName,
+                             seconds: seconds, parts: [part], model: settings.engine == .wan ? WanWorkflow.modelName : LTXWorkflow.modelName,
                              conversationID: job.conversationID, characterName: job.character?.name,
                              sourceImageID: job.sourceImageID, settings: settings)
         VideoStore.shared.add(item)
@@ -320,27 +430,75 @@ final class VideoController: ObservableObject {
 
     // MARK: Progress
 
-    /// Stage 1 (the first sigmas), stage 2 (the second), then decoding — from the websocket.
-    private func handle(_ e: ComfyEvent, steps1: Int, steps2: Int) {
+    private var partPrefix: String { totalParts > 1 ? "Part \(currentPart + 1)/\(totalParts) · " : "" }
+
+    /// This part's progress (0…1) as a share of the whole job.
+    private func overall(_ partProgress: Double) -> Double {
+        let n = Double(max(1, totalParts))
+        return min(0.99, (Double(currentPart) + max(0, min(1, partProgress))) / n)
+    }
+
+    /// The websocket's "executing" (which node) and "progress" (value / max) for this prompt.
+    private func handle(_ e: ComfyEvent) {
+        lastEventAt = Date()
         switch e {
+        case .queued(let id):
+            activePromptID = id
         case .started:
-            stage = "Loading the video model…"
-            progress = max(progress, 0.05)
-        case .progress(let step, let total):
-            if total == steps1 && stageIndex <= 1 {
-                stageIndex = 1
-                stage = "Stage 1 · \(step)/\(total)"
-                progress = 0.08 + 0.6 * Double(step) / Double(max(1, total))
-            } else if total == steps2 && stageIndex >= 1 {
-                stageIndex = 2
-                stage = step >= total ? "Decoding…" : "Stage 2 · \(step)/\(total)"
-                progress = step >= total ? 0.9 : 0.7 + 0.2 * Double(step) / Double(max(1, total))
-            } else {
-                stage = stageIndex == 0 ? "Writing the prompt (LTX)… \(step)/\(total)" : "Decoding…"
+            serverStarted = true
+            stage = partPrefix + "Loading video model…"
+            progress = max(progress, overall(0.04))
+        case .executing(let node):
+            serverStarted = true
+            phase = VideoController.phase(node, engine: activeEngine)
+            switch phase {
+            case .loading: stage = partPrefix + "Loading video model…"; progress = max(progress, overall(0.05))
+            case .enhancer: stage = partPrefix + "Writing prompt (LTX)…"
+            case .first: stage = partPrefix + (activeEngine == .wan ? "Motion stage" : "Stage 1"); progress = max(progress, overall(0.1))
+            case .second: stage = partPrefix + (activeEngine == .wan ? "Detail stage" : "Stage 2"); progress = max(progress, overall(0.55))
+            case .decoding: stage = partPrefix + "Decoding…"; progress = max(progress, overall(0.88))
+            case .other: break
             }
-            lastStep = step
+        case .progress(let step, let total):
+            serverStarted = true
+            let f = Double(step) / Double(max(1, total))
+            switch phase {
+            case .first:
+                stage = partPrefix + (activeEngine == .wan ? "Motion stage \(step)/\(total)" : "Stage 1 · \(step)/\(total)")
+                progress = max(progress, overall(0.1 + 0.45 * f))
+            case .second:
+                stage = partPrefix + (activeEngine == .wan ? "Detail stage \(step)/\(total)" : "Stage 2 · \(step)/\(total)")
+                progress = max(progress, overall(0.55 + 0.3 * f))
+            case .enhancer:
+                stage = partPrefix + "Writing prompt (LTX)… \(step)/\(total)"
+            default:
+                break
+            }
         default:
             break
+        }
+    }
+
+    enum Phase { case loading, enhancer, first, second, decoding, other }
+
+    /// Which part of the graph a node belongs to.
+    static func phase(_ node: String, engine: VideoEngine) -> Phase {
+        if engine == .wan {
+            switch node {
+            case "1", "2", "3", "4", "9", "10", "12", "13", "14": return .loading
+            case "15": return .first
+            case "16": return .second
+            case "17", "18", "19": return .decoding
+            default: return node.count == 3 ? .loading : .other
+            }
+        }
+        switch node {
+        case "398:380", "398:393": return .enhancer
+        case "398:344": return .first
+        case "398:368": return .second
+        case "398:374", "398:358", "398:370", "75": return .decoding
+        case "398:384", "398:387", "398:385", "398:386", "398:371", "398:364", "398:373": return .loading
+        default: return .other
         }
     }
 

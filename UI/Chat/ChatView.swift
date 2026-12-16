@@ -293,6 +293,8 @@ struct ChatMessagesList: View {
                 .padding(.top, 8)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Tapping outside a text field hides the keyboard.
+            .simultaneousGesture(TapGesture().onEnded { KeyboardHider.hide() })
             .onScrollGeometryChange(for: Bool.self, of: { (g: ScrollGeometry) -> Bool in
                 g.contentOffset.y + g.containerSize.height >= g.contentSize.height - 60
             }, action: { (_: Bool, bottom: Bool) in

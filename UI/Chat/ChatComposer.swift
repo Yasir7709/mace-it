@@ -25,7 +25,6 @@ struct ChatComposer: View {
             }
             TextField(chat.editingEntry == nil ? "Message \(characterName)…" : "Edit message…", text: $chat.draft, axis: .vertical)
                 .lineLimit(1...5)
-                .keyboardDoneBar()
                 .font(.system(size: 16))
                 .focused($focused)
                 .padding(.horizontal, 6)
@@ -36,6 +35,12 @@ struct ChatComposer: View {
                 PCThinkChip(assistant: CharacterStore.shared.currentCharacter?.isAssistantChat == true)
                 ChatModePill()
                 Spacer(minLength: 4)
+                if focused {
+                    // Hides the keyboard (same style as the other composer buttons).
+                    CircleIconButton(systemName: "chevron.down", size: 36) { focused = false }
+                        .accessibilityLabel("Hide keyboard")
+                        .transition(.scale.combined(with: .opacity))
+                }
                 ChatSendButton(replying: chat.isReplying, enabled: canSend) {
                     if chat.isReplying {
                         chat.stop()

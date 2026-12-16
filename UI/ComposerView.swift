@@ -98,6 +98,12 @@ private var composerBox: some View {
         }
         HStack(alignment: .top, spacing: 6) {
             promptField
+            if focused {
+                // Hides the keyboard (same style as the other composer buttons).
+                CircleIconButton(systemName: "chevron.down", size: 36) { focused = false }
+                    .accessibilityLabel("Hide keyboard")
+                    .transition(.scale.combined(with: .opacity))
+            }
             PromptWandButton(text: $app.prompt, family: PromptRewriter.family(models: models))
         }
         if chat.helperBusy {
@@ -158,7 +164,6 @@ private var promptPlaceholder: String {
 private var promptField: some View {
     TextField(promptPlaceholder, text: $app.prompt, axis: .vertical)
         .lineLimit(1...5)
-        .keyboardDoneBar()
         .font(.system(size: 17))
         .foregroundStyle(.white)
         .tint(Theme.accent)

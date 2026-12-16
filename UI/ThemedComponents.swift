@@ -926,13 +926,7 @@ struct KeyboardDoneBar: ViewModifier {
         content.toolbar {
             ToolbarItemGroup(placement: .keyboard) {
                 Spacer()
-                Button {
-                    KeyboardHider.hide()
-                } label: {
-                    Image(systemName: "keyboard.chevron.compact.down")
-                        .foregroundStyle(Theme.textPrimary)
-                }
-                .accessibilityLabel("Hide keyboard")
+                Button("Done") { KeyboardHider.hide() }
             }
         }
     }

@@ -85,6 +85,19 @@ enum VideoPromptWriter {
 // MARK: Rewrite + motion (Improve my video prompt, automatic strength)
 
 extension VideoPromptWriter {
+    /// Wan 2.2: the same step-by-step format without sounds; big movements very explicit.
+    static let wanRules = """
+    Rewrite the user's video idea for the Wan 2.2 image-to-video model, looking at the first-frame picture. \
+    Write 3 to 6 plain English sentences in order. Spell out each body movement and position literally, and \
+    describe big movements very explicitly (for example: turns her whole body around 180 degrees until her back \
+    faces the camera). Say what she does with her hands and where she looks. Then the camera. No sounds or \
+    spoken words. Keep the user's intent and every explicit detail; don't tone anything down and don't add \
+    things the user didn't ask for. Everyone is an adult.
+    Also judge the motion: "small" (expressions, small body moves) or "big" (turning around, changing position, \
+    standing up, lying down, undressing).
+    Answer ONLY with JSON: {"prompt": "…", "motion": "small" or "big"}
+    """
+
     static let rewriteRules = """
     Rewrite the user's video idea for an image-to-video model, looking at the first-frame picture. \
     Write 3 to 6 plain English sentences in order. Spell out each body movement and position literally \
@@ -100,7 +113,7 @@ extension VideoPromptWriter {
     /// The prompt (rewritten, or written from the picture when `idea` is empty) and the motion.
     @MainActor
     static func compose(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
-                        previous: String?) async -> (prompt: String, motion: String?)? {
+                        previous: String?, engine: VideoEngine = .ltx) async -> (prompt: String, motion: String?)? {
         guard let srv = server() else { return nil }
         var user: String = ""
         if let c = character, !c.isAssistantChat {
@@ -120,7 +133,7 @@ extension VideoPromptWriter {
         }
         let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 600, "temperature": 0.6,
                                    "reasoning_effort": "none",
-                                   "messages": [["role": "system", "content": rewriteRules], ["role": "user", "content": content]]]
+                                   "messages": [["role": "system", "content": engine == .wan ? wanRules : rewriteRules], ["role": "user", "content": content]]]
         var request = URLRequest(url: srv.root.appendingPathComponent("v1/chat/completions"), timeoutInterval: 120)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")

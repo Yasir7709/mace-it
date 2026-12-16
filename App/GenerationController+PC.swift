@@ -863,6 +863,8 @@ extension GenerationController {
         case .stuck(let id, let last, let idle):
             pcStuck = PCStuck(promptID: id, lastStatus: last, seconds: idle, seed: jobs[index].seed)
             PCLink.shared.logPC("PC seems stuck: no message for \(Int(idle)) s · last status: \(last) · job \(id)")
+        case .executing:
+            pcServerStarted = true
         }
     }
 

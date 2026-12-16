@@ -111,11 +111,14 @@ struct VideoQuickSettings: View {
 
     var body: some View {
         CompactGroup {
+            VideoEngineRow(s: $settings, remember: true)
             PictureIntRow(title: "Duration (s)", value: $settings.duration, range: 1...20, recommended: 10)
-            PictureToggleRow(title: "Sound", isOn: $settings.sound, recommended: true)
-            VideoQualityRow(settings: $settings)
+            if settings.engine == .ltx {
+                PictureToggleRow(title: "Sound", isOn: $settings.sound, recommended: true)
+                VideoQualityRow(settings: $settings)
+            }
             PictureToggleRow(title: "Improve my video prompt", isOn: $settings.improve, recommended: true)
-            VideoStrengthRows(s: $settings)
+            if settings.engine == .ltx { VideoStrengthRows(s: $settings) }
         }
     }
 }
@@ -156,9 +159,11 @@ struct ExtendVideoSheet: View {
                     ThemedTextField(placeholder: "What happens next (empty = automatic)", text: $prompt, multiline: true)
                     CompactGroup {
                         PictureIntRow(title: "Duration (s)", value: $settings.duration, range: 1...20, recommended: 10)
-                        PictureToggleRow(title: "Sound", isOn: $settings.sound, recommended: true)
-                        PictureDoubleRow(title: "First-frame strength", value: $settings.extendStrength, range: 0.7...1.0,
-                                         step: 0.05, recommended: 0.9)
+                        if item.settings.engine == .ltx {
+                            PictureToggleRow(title: "Sound", isOn: $settings.sound, recommended: true)
+                            PictureDoubleRow(title: "First-frame strength", value: $settings.extendStrength, range: 0.7...1.0,
+                                             step: 0.05, recommended: 0.9)
+                        }
                     }
                     ThemedPillButton(title: "Extend", systemImage: "forward.end", style: .gradient, height: 46, action: extend)
                         .disabled(!VideoController.shared.available)

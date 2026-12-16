@@ -72,6 +72,8 @@ enum ComfyEvent {
     case queued(String)
     case started
     case progress(step: Int, total: Int)
+    /// This node of our prompt started running (stages of video jobs).
+    case executing(String)
     /// A preview image (JPEG / PNG bytes) when ComfyUI sends previews.
     case preview(Data)
     /// No message from the PC for a long time (watchdog): prompt id, last status, idle seconds.
@@ -661,6 +663,7 @@ struct ComfyClient: Sendable {
                     activity.markDone()
                 } else if !node.isEmpty {
                     activity.markStarted()
+                    onEvent(.executing(node))
                 }
             case "execution_cached":
                 activity.markStarted()

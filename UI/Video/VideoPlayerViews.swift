@@ -116,7 +116,11 @@ struct ChatVideoBubble: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            if videos.isActive(entry: entry.id) || videos.queuePosition(entry: entry.id) != nil {
+            if let job = videos.job(entry: entry.id) {
+                // The same card as in the feed and the Gallery.
+                VideoJobCard(job: job)
+                    .frame(width: 260)
+            } else if entry.videoPending == true && entry.videoID == nil && entry.videoNote == nil {
                 VideoProgressCard(entryID: entry.id)
             } else if let v = item {
                 VideoTile(item: v, width: 230)

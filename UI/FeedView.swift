@@ -27,6 +27,8 @@ struct FeedView: View {
             .animation(appSpring, value: gallery.items.count)
         }
         .scrollDismissesKeyboard(.interactively)
+        // Tapping outside a text field hides the keyboard.
+        .simultaneousGesture(TapGesture().onEnded { KeyboardHider.hide() })
     }
 
     /// The image being made, or the NEW image being upscaled.

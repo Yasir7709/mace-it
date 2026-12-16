@@ -9,19 +9,91 @@ struct VideoSettingsEditor: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             CompactGroup {
-                PictureGroupHeader(title: "Video (Cloud GPU · LTX-2.5)", changed: s != rec) { s = rec }
+                PictureGroupHeader(title: "Video (Cloud GPU)", changed: s != rec) { s = rec }
+                VideoEngineRow(s: $s)
                 PictureIntRow(title: "Duration (s)", value: $s.duration, range: 1...20, recommended: rec.duration)
-                PictureIntRow(title: "FPS", value: $s.fps, range: 8...30, recommended: rec.fps)
-                VideoQualityRow(settings: $s)
-                PictureToggleRow(title: "Sound", isOn: $s.sound, recommended: rec.sound)
+                if s.engine == .ltx {
+                    PictureIntRow(title: "FPS", value: $s.fps, range: 8...30, recommended: rec.fps)
+                    VideoQualityRow(settings: $s)
+                    PictureToggleRow(title: "Sound", isOn: $s.sound, recommended: rec.sound)
+                }
                 PictureToggleRow(title: "Improve my video prompt", isOn: $s.improve, recommended: true)
-                VideoStrengthRows(s: $s)
-                PictureDoubleRow(title: "Extend strength", value: $s.extendStrength, range: 0.7...1.0, step: 0.05, recommended: rec.extendStrength)
+                if s.engine == .ltx {
+                    VideoStrengthRows(s: $s)
+                    PictureDoubleRow(title: "Extend strength", value: $s.extendStrength, range: 0.7...1.0, step: 0.05, recommended: rec.extendStrength)
+                }
                 VideoSeedRow(s: $s)
                 VideoEmptyPromptRow(s: $s)
             }
+            if s.engine == .wan {
+                WanSettingsGroup(w: $s.wanValues)
+            }
             VideoLoRAsGroup(s: $s, title: loraTitle)
-            VideoAdvancedGroup(s: $s)
+            if s.engine == .ltx {
+                VideoAdvancedGroup(s: $s)
+            }
+        }
+    }
+}
+
+/// "Video model": Wan 2.2 (better motion, default) or LTX-2.5 (with sound).
+struct VideoEngineRow: View {
+    @Binding var s: VideoSettings
+    /// Also remember it as the default for next time (Animate sheet).
+    var remember: Bool = false
+
+    private var engine: Binding<VideoEngine> {
+        Binding(get: { s.engine }, set: { (e: VideoEngine) in
+            s.engine = e
+            if remember {
+                var g = VideoSettings.global
+                g.engine = e
+                VideoSettings.global = g
+            }
+        })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                PictureRowTitle(title: "Video model", recommended: "Wan 2.2")
+                Spacer(minLength: 6)
+                ThemedSegmented(options: [(title: "Wan 2.2", value: VideoEngine.wan), (title: "LTX-2.5", value: VideoEngine.ltx)],
+                                selection: engine)
+                    .frame(width: 190)
+            }
+            Text(s.engine.title).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+        }
+        .frame(minHeight: 44)
+    }
+}
+
+/// Wan 2.2: steps, split, the two CFGs, shift, "Lightning on motion stage", negative;
+/// "Fast mode" preset and "Reset to recommended". Nothing locked.
+struct WanSettingsGroup: View {
+    @Binding var w: WanSettings
+    private let rec = WanSettings.recommended
+
+    var body: some View {
+        CompactGroup {
+            PictureGroupHeader(title: "Wan 2.2", changed: w != rec) { w = rec }
+            PictureIntRow(title: "Total steps", value: $w.steps, range: 2...40, recommended: rec.steps)
+            PictureIntRow(title: "Split step", value: $w.split, range: 1...39, recommended: rec.split)
+            PictureDoubleRow(title: "Motion CFG", value: $w.cfgMotion, range: 1...10, step: 0.5, recommended: rec.cfgMotion)
+            PictureDoubleRow(title: "Detail CFG", value: $w.cfgDetail, range: 1...10, step: 0.5, recommended: rec.cfgDetail)
+            PictureDoubleRow(title: "Shift", value: $w.shift, range: 1...16, step: 0.5, recommended: rec.shift)
+            PictureDoubleRow(title: "Lightning on motion stage", value: $w.lightningMotion, range: 0...1.5, step: 0.05,
+                             recommended: rec.lightningMotion)
+            VideoTextRow(title: "Negative prompt", text: $w.negative)
+            HStack(spacing: 8) {
+                ThemedPillButton(title: "Fast mode", systemImage: "bolt", style: .glass, height: 36) { w = WanSettings.fast }
+                    .fixedSize()
+                Spacer(minLength: 0)
+            }
+            SettingsNote(text: "Fast mode = Lightning 1.0 on the motion stage, 4 steps, split 2, CFG 1 / 1. One Wan run is 5 s (81 frames, 16 fps); 10 or 15 s are made in parts from the last frame and joined. No sound with Wan.")
+            if w.split >= w.steps {
+                PictureWarnings(warnings: ["The split step should be lower than the total steps."])
+            }
         }
     }
 }
@@ -165,57 +237,100 @@ struct VideoStrengthRows: View {
     }
 }
 
-/// "Video LoRAs": the Cloud GPU's LoRA files, each with on/off and strength (0.0–1.5,
-/// default 0.5). Nothing locked.
+/// "Video LoRAs": the Cloud GPU's LoRA files for the selected video model only (Wan or LTX),
+/// a high + low pair as one row, each with on/off and one strength (0.0–1.5; default 0.9
+/// for Wan, 0.5 for LTX). Picture LoRAs and the Wan Lightning LoRAs aren't listed; unknown
+/// files are under "Other (may not work)". Nothing locked.
 struct VideoLoRAsGroup: View {
     @Binding var s: VideoSettings
     var title: String = "Video LoRAs"
     @ObservedObject private var pc: PCLink = PCLink.shared
+    @State private var showOther = false
 
     private var files: [String] {
         guard let server = pc.activeServer ?? RemoteServers.shared.enabledServers.first else { return [] }
         return pc.lists(for: server.id).loras
     }
 
+    /// Rows for a kind: files grouped by their pair name.
+    private func rows(_ kind: VideoLoRAKind) -> [VideoLoRAPair] {
+        var groups: [String: [String]] = [:]
+        for f in files where VideoLoRAKind.of(f) == kind {
+            groups[VideoLoRAKind.pairKey(f), default: []].append(f)
+        }
+        return groups.keys.sorted().map { (k: String) -> VideoLoRAPair in VideoLoRAPair(key: k, files: groups[k] ?? []) }
+    }
+
     var body: some View {
+        let kind: VideoLoRAKind = s.engine == .wan ? .wan : .ltx
+        let main: [VideoLoRAPair] = rows(kind)
+        let other: [VideoLoRAPair] = rows(.other)
         CompactGroup {
             HStack {
-                Text(title).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.textPrimary)
+                Text(title + " · " + s.engine.shortName).font(.system(size: 15, weight: .semibold)).foregroundStyle(Theme.textPrimary)
                 Spacer(minLength: 6)
-                Text("\(s.videoLoRAs.count) on").font(.system(size: 12)).foregroundStyle(Theme.textTertiary)
+                Text("\(s.loras(for: s.engine).count) on").font(.system(size: 12)).foregroundStyle(Theme.textTertiary)
             }
             .padding(.vertical, 8)
-            if files.isEmpty {
-                SettingsNote(text: "No LoRAs found on the Cloud GPU (ComfyUI/models/loras). Tap Test in Settings › Servers to read them again.")
+            if main.isEmpty {
+                SettingsNote(text: "No \(s.engine.shortName) LoRAs found on the Cloud GPU (ComfyUI/models/loras). Tap Test in Settings › Servers to read them again.")
             }
-            ForEach(files, id: \.self) { (name: String) in
-                VideoLoRARow(name: name, s: $s)
+            ForEach(main) { (p: VideoLoRAPair) in
+                VideoLoRARow(pair: p, s: $s)
             }
-            if !s.videoLoRAs.isEmpty {
-                SettingsNote(text: "Each LoRA on is chained after the video model (LoraLoaderModelOnly). Info shows the ones used.")
+            if !other.isEmpty {
+                Button { withAnimation(appSpring) { showOther.toggle() } } label: {
+                    HStack {
+                        Text("Other (may not work) · \(other.count)").font(.system(size: 13, weight: .medium)).foregroundStyle(Theme.textSecondary)
+                        Spacer(minLength: 6)
+                        Image(systemName: showOther ? "chevron.up" : "chevron.down").font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                    }
+                    .frame(minHeight: 40)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                if showOther {
+                    ForEach(other) { (p: VideoLoRAPair) in
+                        VideoLoRARow(pair: p, s: $s)
+                    }
+                }
             }
         }
     }
 }
 
+/// One LoRA row: a single file, or a high + low pair.
+struct VideoLoRAPair: Identifiable {
+    let key: String
+    let files: [String]
+    var id: String { key }
+
+    var title: String {
+        files.count > 1 ? key + " (high + low)" : (((files.first ?? key) as NSString).lastPathComponent as NSString).deletingPathExtension
+    }
+}
+
 struct VideoLoRARow: View {
-    let name: String
+    let pair: VideoLoRAPair
     @Binding var s: VideoSettings
 
+    private var defaultStrength: Double { s.engine == .wan ? 0.9 : 0.5 }
+
     private var on: Binding<Bool> {
-        Binding(get: { s.videoLoRAs[name] != nil },
+        Binding(get: { pair.files.contains { s.videoLoRAs[$0] != nil } },
                 set: { (v: Bool) in
                     var l = s.videoLoRAs
-                    l[name] = v ? (l[name] ?? 0.5) : nil
+                    let current: Double = pair.files.compactMap { l[$0] }.first ?? defaultStrength
+                    for f in pair.files { l[f] = v ? current : nil }
                     s.videoLoRAs = l
                 })
     }
 
     private var strength: Binding<Double> {
-        Binding(get: { s.videoLoRAs[name] ?? 0.5 },
+        Binding(get: { pair.files.compactMap { s.videoLoRAs[$0] }.first ?? defaultStrength },
                 set: { (v: Double) in
                     var l = s.videoLoRAs
-                    l[name] = (v * 20).rounded() / 20
+                    for f in pair.files { l[f] = (v * 20).rounded() / 20 }
                     s.videoLoRAs = l
                 })
     }
@@ -223,7 +338,7 @@ struct VideoLoRARow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 8) {
-                Text(PCLink.displayName(name))
+                Text(pair.title)
                     .font(.system(size: 14, weight: .medium))
                     .foregroundStyle(Theme.textPrimary)
                     .lineLimit(1)
@@ -231,8 +346,8 @@ struct VideoLoRARow: View {
                 Spacer(minLength: 6)
                 Toggle("", isOn: on).labelsHidden().tint(Theme.accent)
             }
-            if s.videoLoRAs[name] != nil {
-                PictureDoubleRow(title: "Strength", value: strength, range: 0...1.5, step: 0.05, recommended: 0.5)
+            if on.wrappedValue {
+                PictureDoubleRow(title: "Strength", value: strength, range: 0...1.5, step: 0.05, recommended: defaultStrength)
             }
         }
         .padding(.vertical, 4)
