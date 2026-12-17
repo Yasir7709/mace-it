@@ -9,7 +9,8 @@ struct BestSettingsSheet: View {
     @EnvironmentObject private var models: ModelStore
     @ObservedObject private var pc: PCLink = PCLink.shared
     @State private var result: BestSettings?
-    @State private var choices: [(id: Int, name: String)] = []
+    @State private var choices: [BestChoice] = []
+    @State private var familyNote: String?
     @State private var loading = true
     @State private var message: String?
     @State private var before: GenerationSettings?
@@ -29,7 +30,8 @@ struct BestSettingsSheet: View {
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(Theme.textPrimary)
                         .lineLimit(2)
-                    BestSettingsBody(loading: loading, result: result, choices: choices, message: message, onChoose: choose)
+                    BestSettingsBody(loading: loading, result: result, choices: choices, message: message, familyNote: familyNote,
+                                     onChoose: choose)
                     AdviceApplyRow(canApply: result != nil, canUndo: before != nil, onApply: apply, onUndo: undo)
                     if result != nil {
                         ThemedPillButton(title: "Pick a different model page", systemImage: "list.bullet", style: .glass, height: 38) {
@@ -56,12 +58,20 @@ struct BestSettingsSheet: View {
         guard !file.isEmpty else { loading = false; return }
         loading = true
         message = nil
-        choices = []
+        familyNote = nil
         let outcome = await BestSettingsFinder.find(file: file, lora: false, versionID: version, force: force)
         loading = false
         switch outcome {
         case .found(let b): result = b
-        case .choices(let c): choices = c
+        case .verified(let b, let others):
+            result = b
+            if !others.isEmpty { choices = others }
+        case .familyDefaults(let d, let others, let why):
+            result = d
+            choices = others
+            familyNote = why
+        case .choices(let c):
+            choices = c.map { (x: (id: Int, name: String)) -> BestChoice in BestChoice(id: x.id, name: x.name, baseModel: "", verified: false, compatible: true) }
         case .none: message = "No best settings found for this model. Your values stay."
         }
     }
@@ -73,7 +83,8 @@ struct BestSettingsSheet: View {
         loading = true
         result = nil
         message = nil
-        choices = await BestSettingsFinder.matches(file: file, lora: false)
+        familyNote = nil
+        choices = await BestSettingsFinder.choices(file: file, verifiedID: nil)
         loading = false
         if choices.isEmpty { message = "No model pages found on Civitai for this file." }
     }
@@ -98,37 +109,93 @@ struct BestSettingsSheet: View {
     }
 }
 
-/// Loading / the values with their sources / the top 3 to choose from / nothing found.
+/// Loading / the values with their source and ✓ Verified badge / the other results / nothing found.
 struct BestSettingsBody: View {
     let loading: Bool
     let result: BestSettings?
-    let choices: [(id: Int, name: String)]
+    let choices: [BestChoice]
     let message: String?
+    let familyNote: String?
     let onChoose: (Int) -> Void
 
     var body: some View {
         if loading {
             HStack(spacing: 8) {
                 ProgressView().tint(Theme.accent)
-                Text("Reading the creator's page and pictures…").font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            }
-        } else if let b = result {
-            if !b.modelName.isEmpty {
-                Text(b.modelName + (b.baseModel.isEmpty ? "" : " · " + b.baseModel))
-                    .font(Theme.caption)
-                    .foregroundStyle(Theme.textSecondary)
-            }
-            BestSettingsRows(rows: b.rows)
-        } else if !choices.isEmpty {
-            Text("Which model page is it?").font(Theme.caption).foregroundStyle(Theme.textSecondary)
-            ForEach(choices, id: \.id) { (c: (id: Int, name: String)) in
-                ThemedPillButton(title: c.name, style: .glass, height: 38) { onChoose(c.id) }
+                Text("Checking the exact file and reading the creator's page…").font(Theme.caption).foregroundStyle(Theme.textSecondary)
             }
         } else {
-            Text(message ?? "No best settings found for this model.")
-                .font(.system(size: 14))
-                .foregroundStyle(Theme.textSecondary)
+            if let note = familyNote {
+                Text(note).font(.system(size: 13, weight: .semibold)).foregroundStyle(Theme.textSecondary)
+            }
+            if let b = result {
+                HStack(spacing: 8) {
+                    if !b.modelName.isEmpty {
+                        Text(b.modelName + (b.baseModel.isEmpty ? "" : " · " + b.baseModel))
+                            .font(Theme.caption)
+                            .foregroundStyle(Theme.textSecondary)
+                            .lineLimit(2)
+                    }
+                    Spacer(minLength: 4)
+                    BestVerifiedBadge(verified: b.verified == true)
+                }
+                BestSettingsRows(rows: b.rows)
+            } else if choices.isEmpty {
+                Text(message ?? "No best settings found for this model.")
+                    .font(.system(size: 14))
+                    .foregroundStyle(Theme.textSecondary)
+            }
+            if !choices.isEmpty {
+                Text("Results on Civitai").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+                ForEach(choices) { (c: BestChoice) in
+                    BestChoiceRow(choice: c, onChoose: onChoose)
+                }
+            }
         }
+    }
+}
+
+/// "✓ Verified" (exact SHA256 match) or "Not verified".
+struct BestVerifiedBadge: View {
+    let verified: Bool
+
+    var body: some View {
+        Text(verified ? "✓ Verified" : "Not verified")
+            .font(.system(size: 11, weight: .semibold))
+            .foregroundStyle(verified ? Color.black : Theme.textSecondary)
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(verified ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Color.white.opacity(0.08))))
+    }
+}
+
+/// One Civitai result: name, model type and badge; a different model type is disabled.
+struct BestChoiceRow: View {
+    let choice: BestChoice
+    let onChoose: (Int) -> Void
+
+    var body: some View {
+        Button(action: { if choice.compatible { onChoose(choice.id) } }) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(choice.name).font(.system(size: 14, weight: .semibold)).foregroundStyle(Theme.textPrimary).lineLimit(2)
+                    if !choice.compatible {
+                        Text("Different model type" + (choice.baseModel.isEmpty ? "" : " (" + choice.baseModel + ")"))
+                            .font(.system(size: 12, weight: .semibold)).foregroundStyle(Theme.danger)
+                    } else if !choice.baseModel.isEmpty {
+                        Text(choice.baseModel).font(.system(size: 12)).foregroundStyle(Theme.textTertiary)
+                    }
+                }
+                Spacer(minLength: 6)
+                BestVerifiedBadge(verified: choice.verified)
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.white.opacity(0.05)))
+            .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).stroke(Theme.border, lineWidth: 1))
+            .opacity(choice.compatible ? 1 : 0.5)
+        }
+        .buttonStyle(PressableStyle())
+        .disabled(!choice.compatible)
     }
 }
 
@@ -168,7 +235,7 @@ struct BestSettingsAutoToggle: View {
 
     var body: some View {
         ThemedToggleRow(title: "Use best settings when I switch models",
-                        subtitle: "The first time a model is chosen it's looked up and applied; later the saved result is used",
+                        subtitle: "Only a ✓ Verified result (exact file hash) is applied by itself; otherwise the family defaults",
                         isOn: $on)
             .onChange(of: on) { (_: Bool, v: Bool) in BestSettingsStore.autoApply = v }
     }

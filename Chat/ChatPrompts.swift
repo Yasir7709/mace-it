@@ -149,6 +149,9 @@ enum ChatPrompts {
         if let m = memory?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
             lines.append("Things you remember about the user: \(m)")
         }
+        // App fix: extra roleplay instructions.
+        let extraRules: String = RulesStore.shared.text("chat.roleplayRules").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extraRules.isEmpty { lines.append(extraRules) }
         return lines.joined(separator: "\n\n")
     }
 

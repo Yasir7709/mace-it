@@ -71,20 +71,16 @@ enum PictureFamily: String, Codable {
 
     // MARK: Prompt words
 
+    /// Quality words per family (Settings › Advanced › app fix).
     var positivePrefix: [String] {
-        switch self {
-        case .illustriousAnime, .illustrious: return ["masterpiece", "best quality", "amazing quality"]
-        case .illustriousRealism: return ["masterpiece", "best quality", "amazing quality", "photorealistic", "realistic"]
-        case .pony: return ["score_9", "score_8_up", "score_7_up"]
-        case .sdxlPhoto, .natural: return []
-        }
+        self == .natural ? [] : RulesStore.shared.list("family.quality." + rawValue)
     }
 
     var negativePrefix: [String] {
-        isIllustrious ? ["bad quality", "worst quality", "worst detail", "sketch", "censor"] : []
+        isIllustrious ? RulesStore.shared.list("family.negative.illustrious") : []
     }
 
-    var negativeAdd: [String] { self == .illustriousRealism ? ["anime", "cartoon", "illustration", "painting"] : [] }
+    var negativeAdd: [String] { self == .illustriousRealism ? RulesStore.shared.list("family.negative.realismAdd") : [] }
 
     /// The Lustify realism words that make Illustrious pictures look painted.
     static let photoWords: [String] = ["iphone photo", "realistic iphone photo", "film grain", "slight film grain",

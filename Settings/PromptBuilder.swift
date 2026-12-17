@@ -286,8 +286,8 @@ enum PromptBuilder {
     static func makeNude(_ state: OutfitState) -> OutfitState {
         var o = state
         o.pieces = o.pieces.filter { (p: String) -> Bool in
-            guard let g = groupOf(phrase: p), let k = kind(g) else { return true }
-            return k.covers.isEmpty
+            guard let g = groupOf(phrase: p), let k = kind(g) else { return RulesStore.shared.double("outfit.rules") < 0.5 }
+            return k.covers.isEmpty && RulesStore.shared.double("outfit.rules") < 0.5
         }
         o.topless = true
         o.bottomless = true
@@ -487,7 +487,7 @@ enum PromptBuilder {
     /// app doesn't know the outfit yet, and never clothes the person removed.
     static func adopt(scene: String, into state: OutfitState) -> OutfitState {
         var o = state
-        guard o.pieces.isEmpty else { return o }
+        guard o.pieces.isEmpty, !o.nude else { return o }
         for phrase in splitScene(scene).clothing {
             guard let g = groupOf(phrase: phrase), let k = kind(g) else { continue }
             if o.removed.contains(g) || (k.underwear && o.removed.contains("underwear")) { continue }
@@ -499,8 +499,8 @@ enum PromptBuilder {
     }
 
     /// Replays a whole chat: every message the person wrote and every picture's scene.
-    static func outfit(replaying entries: [ChatEntry]) -> OutfitState {
-        var o = OutfitState()
+    static func outfit(replaying entries: [ChatEntry], start: OutfitState = OutfitState()) -> OutfitState {
+        var o = start
         for e in entries {
             switch e.role {
             case .user:
@@ -582,9 +582,15 @@ enum PromptBuilder {
     /// then the photo style. Same for every model.
     static func chatPicture(character c: ChatCharacter, scene: String, outfit state: OutfitState,
                             pose: PoseState = PoseState(),
-                            style: ChatPromptStyle, settings: GenerationSettings, leading: [String] = []) -> BuiltPrompt {
+                            style: ChatPromptStyle, settings: GenerationSettings, leading: [String] = [],
+                            hairstyle: String? = nil) -> BuiltPrompt {
         let safe = settings.safeMode
         var o: OutfitState = adopt(scene: scene, into: state)
+        // Dressed again (or never undressed) with nothing named: the default outfit, minus the
+        // pieces taken off. The outfit state replaces the default, it never adds to it.
+        if o.pieces.isEmpty && !o.topless && !o.bottomless {
+            o.pieces = defaultPieces(c, removed: o.removed)
+        }
         // "Take off your shirt / top" before the outfit was known: nothing else covers the
         // top any more, so it's topless (shirtless for men).
         let topRemoved: Bool = o.removed.contains { (g: String) -> Bool in kind(g)?.covers.contains(.top) == true }
@@ -594,7 +600,9 @@ enum PromptBuilder {
         }
         if topRemoved && !topCovered { o.topless = true }
         let level: NudityLevel = safe ? .none : NudityLevel.from(o)
-        let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
+        // LOOK only (body, face, hair, eyes, makeup, accessories), with exactly one hairstyle.
+        let lookTags: [String] = CharacterLook.withHairstyle(CharacterLook.tags(c.lookText), hairstyle)
+        let appearance = lookTags.joined(separator: ", ")
             .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
         let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
         var rest: [String] = splitScene(ChatPrompts.sanitizeScene(scene)).rest
@@ -650,6 +658,16 @@ enum PromptBuilder {
         return BuiltPrompt(positive: finalPositive, negative: negative, outfit: o, pose: pose)
     }
 
+    /// The character's default outfit as outfit pieces (without the groups taken off).
+    static func defaultPieces(_ c: ChatCharacter, removed: [String]) -> [String] {
+        CharacterLook.tags(c.defaultOutfit).filter { (p: String) -> Bool in
+            guard let g = groupOf(phrase: p) else { return true }
+            if removed.contains(g) { return false }
+            if let k = kind(g), k.underwear && removed.contains("underwear") { return false }
+            return true
+        }
+    }
+
     /// Words that mark the most distinctive parts of a look (put first, extra weight).
     static let distinctiveWords: [String] = ["hair", "eyes", "eye", "skin", "freckle", "beauty mark", "mole", "tattoo",
                                              "piercing", "necklace", "earring", "glasses", "beard", "stubble", "scar",
@@ -661,7 +679,7 @@ enum PromptBuilder {
     /// Danbooru tags (1girl, look, upper body, looking at viewer, background) + anime quality
     /// words. No age when age is Off (unless the look names one). Never a face reference.
     static func avatarPrompt(character c: ChatCharacter, style: ChatPromptStyle, settings: GenerationSettings) -> BuiltPrompt {
-        let appearance = c.appearance.trimmingCharacters(in: .whitespacesAndNewlines)
+        let appearance = [c.lookText, c.defaultOutfit].filter { !$0.isEmpty }.joined(separator: ", ").trimmingCharacters(in: .whitespacesAndNewlines)
             .replacingOccurrences(of: "(", with: "").replacingOccurrences(of: ")", with: "")
         let lower = " " + appearance.lowercased() + " "
         let hasAge: Bool = lower.contains("year-old") || lower.contains("years old")

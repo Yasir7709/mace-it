@@ -131,19 +131,22 @@ final class OllamaGate {
         lastWarning = nil
         guard let srv = server, let model = srv.model else { lastNote = ""; return }
         if BigGPUMode.active {
-            lastNote = "Big GPU: everything stays loaded"
+            lastNote = "kept (Big GPU: everything stays loaded)"
             return
         }
         let loaded = await ps() ?? []
         if let m = loaded.first(where: { $0.name == model }), m.vram >= m.size, m.size > 0 {
-            lastNote = "chat model already fully on the GPU"
+            // Already fully on the GPU: nothing is freed.
+            lastNote = "kept (already fully on the GPU)"
             return
         }
+        var why = "loading"
         if let m = loaded.first(where: { $0.name == model }), m.vram < m.size {
             await unload(model)
+            why = "unloaded (partly on the CPU), loading again"
         }
         await freeComfy()
-        lastNote = String(format: "freeing the GPU %.1f s", Date().timeIntervalSince(started))
+        lastNote = why + String(format: " · ComfyUI freed in %.1f s", Date().timeIntervalSince(started))
     }
 
     /// After the request: the GPU / CPU split.

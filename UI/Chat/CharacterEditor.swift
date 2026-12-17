@@ -77,9 +77,13 @@ struct CharacterEditor: View {
                     CharacterTextCard(text: greetingBinding, placeholder: "hey you 😊 what are you up to?",
                                       hint: "Sent automatically as the first message of every new chat. Leave empty for none.")
                         .modifier(FieldShimmer(active: shimmer))
-                    SettingsSectionTitle(text: "Appearance (never changes)")
-                    CharacterTextCard(text: $draft.appearance, placeholder: "25-year-old woman, wavy auburn hair, green eyes…",
-                                      hint: "Hair, eyes, face, body type, age (adults only, 18+). Always put first in every picture with extra weight; the chat only adds outfit, place and pose, never hair, eyes or face.")
+                    SettingsSectionTitle(text: "Look")
+                    CharacterTextCard(text: $draft.appearance, placeholder: "25-year-old woman, wavy auburn hair, high ponytail, green eyes, choker…",
+                                      hint: "Body, face, skin, hair (one hairstyle), eyes, makeup and accessories always worn (choker, earrings). Adults only, 18+. No clothes here.")
+                        .modifier(FieldShimmer(active: shimmer))
+                    SettingsSectionTitle(text: "Default outfit")
+                    CharacterTextCard(text: outfitBinding, placeholder: "black oversized hoodie, cropped leggings, chunky sneakers",
+                                      hint: "Clothes and shoes. The chat's outfit replaces it (nude = no clothes or shoes, only the accessories); it comes back when she dresses again.")
                         .modifier(FieldShimmer(active: shimmer))
                     SettingsSectionTitle(text: "Photo style")
                     CharacterTextCard(text: photoStyleBinding, placeholder: "realistic iPhone photo, natural skin texture, slight grain",
@@ -88,7 +92,7 @@ struct CharacterEditor: View {
                     SettingsSectionTitle(text: "Pictures")
                     CharacterPictureCard(draft: $draft)
                     SettingsSectionTitle(text: "Chat picture settings")
-                    ChatPictureSettingsSection(config: pictureConfigBinding)
+                    ChatPictureSettingsSection(config: pictureConfigBinding, model: PCLink.shared.characterModel(draft))
                     SettingsSectionTitle(text: "Video")
                     CharacterVideoSettingsCard(draft: $draft)
                     CharacterEditorFooter(problem: problem, isNew: isNew,
@@ -126,14 +130,35 @@ struct CharacterEditor: View {
         Binding(get: { draft.pictureConfigOrDefault }, set: { (v: ChatPictureConfig) in draft.pictureConfig = v })
     }
 
+    private var outfitBinding: Binding<String> {
+        Binding(get: { draft.outfit ?? "" }, set: { (v: String) in draft.outfit = v })
+    }
+
     private var photoStyleBinding: Binding<String> {
         Binding(get: { draft.photoStyle ?? "" }, set: { (v: String) in draft.photoStyle = v })
     }
 
+    /// Saves the character, then the picked avatar (file first, then the character), then
+    /// reloads the editor from the saved character (never an older copy).
     private func save() {
-        characters.save(draft)
-        if let image = pendingAvatar { characters.setAvatar(image, for: draft.id) }
-        if isNew { chat.selectCharacter(draft.id) }
+        var c = draft
+        let wasNew: Bool = isNew
+        // Clothes typed into the look move to the default outfit; one hairstyle.
+        let parts = CharacterLook.split(c.appearance)
+        if !parts.outfit.isEmpty {
+            c.appearance = parts.look
+            c.outfit = [c.outfit ?? "", parts.outfit].filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }.joined(separator: ", ")
+        } else {
+            c.appearance = parts.look
+            if c.outfit == nil { c.outfit = "" }
+        }
+        characters.save(c)
+        if let image = pendingAvatar {
+            characters.setAvatar(image, for: c.id)
+            pendingAvatar = nil
+        }
+        if let saved = characters.character(c.id) { draft = saved }
+        if wasNew { chat.selectCharacter(c.id) }
     }
 
     /// Fills every field for a random girl or man (like Mia), then makes the avatar.

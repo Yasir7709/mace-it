@@ -58,6 +58,7 @@ struct AdvancedSettings: View {
         CollapsibleSection(title: "About", systemImage: "info.circle", open: $openAbout) {
             AboutContent()
         }
+        AppFixRow()
         SettingsSectionTitle(text: "General")
         GeneralSettingsCard(showHiresFix: false)
     }
@@ -613,8 +614,9 @@ struct PositivePromptEditor: View {
                     .modifier(SettingsCardChrome())
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 8) {
-                        NegativeChip(title: "Realistic photo") { text = PositivePromptEditor.realistic }
-                        NegativeChip(title: "Anime") { text = PositivePromptEditor.anime }
+                        ForEach(PositivePromptEditor.choices, id: \.name) { (c: (name: String, words: String)) in
+                            NegativeChip(title: c.name) { text = c.words }
+                        }
                         NegativeChip(title: "Clear") { text = "" }
                     }
                 }
@@ -692,5 +694,17 @@ struct ChatSettingsContent: View {
             AppTextButton(title: "Chat defaults", systemImage: "arrow.counterclockwise") { store.reset() }
         }
         .padding(.vertical, 8)
+    }
+}
+
+extension PositivePromptEditor {
+    /// "Name = words" lines from the rules store (Settings › Advanced › app fix).
+    static var choices: [(name: String, words: String)] {
+        RulesStore.shared.text("imagine.styleChoices").components(separatedBy: "\n").compactMap { (line: String) -> (name: String, words: String)? in
+            guard let eq = line.range(of: "=") else { return nil }
+            let name = line[..<eq.lowerBound].trimmingCharacters(in: .whitespaces)
+            let words = line[eq.upperBound...].trimmingCharacters(in: .whitespaces)
+            return name.isEmpty || words.isEmpty ? nil : (name, words)
+        }
     }
 }

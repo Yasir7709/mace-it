@@ -6,10 +6,12 @@ import SwiftUI
 /// LoRA. Each field shows its recommended value; each group has "Reset to recommended".
 struct ChatPictureSettingsSection: View {
     @Binding var config: ChatPictureConfig
+    /// The character's server model (its recommended values; nil = the chat SDXL model).
+    var model: String? = nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SDXLPictureSettingsGroup(c: $config.sdxl)
+            SDXLPictureSettingsGroup(c: $config.sdxl, model: model ?? PCLink.shared.chatSDXLModel)
             QwenPictureSettingsGroup(c: $config.qwen)
         }
     }
@@ -165,12 +167,14 @@ struct PictureWarnings: View {
 
 struct SDXLPictureSettingsGroup: View {
     @Binding var c: SDXLPictureConfig
-    /// Recommended for the server's SDXL model family (realistic or Illustrious).
-    private var rec: SDXLPictureConfig { SDXLPictureConfig.recommended(for: PCLink.shared.chatSDXLModel) }
+    let model: String?
+    /// Recommended for this model (the one source: family values + verified best settings).
+    private var rec: SDXLPictureConfig { SDXLPictureConfig.recommended(for: model) }
 
     var body: some View {
         CompactGroup {
             PictureGroupHeader(title: "SDXL", changed: c != rec) { c = rec }
+            SDXLPresetRow(c: $c, model: model)
             PictureIntRow(title: "Steps", value: $c.steps, range: 1...80, recommended: rec.steps)
             PictureDoubleRow(title: "CFG", value: $c.cfg, range: 1...15, step: 0.5, recommended: rec.cfg)
             PictureNameRow(title: "Sampler", value: $c.sampler, options: ComfyNames.samplers, recommended: rec.sampler)
@@ -182,7 +186,7 @@ struct SDXLPictureSettingsGroup: View {
             PictureDoubleRow(title: "Remix denoise", value: $c.remixDenoise, range: 0.5...0.9, step: 0.05, recommended: rec.remixDenoise)
             SDXLEditFromRow(c: $c)
             SettingsHairline()
-            SDXLHiresRows(c: $c)
+            SDXLHiresRows(c: $c, rec: rec)
             SettingsHairline()
             PictureIntRow(title: "CLIP skip", value: $c.clipSkip, range: 1...12, recommended: rec.clipSkip)
             PictureToggleRow(title: "Face reference", isOn: $c.faceRef, recommended: rec.faceRef)
@@ -284,7 +288,7 @@ struct SDXLEditFromRow: View {
 
 struct SDXLHiresRows: View {
     @Binding var c: SDXLPictureConfig
-    private let rec: SDXLPictureConfig = SDXLPictureConfig.recommended
+    let rec: SDXLPictureConfig
 
     var body: some View {
         PictureToggleRow(title: "Hires fix", isOn: $c.hires, recommended: rec.hires)
@@ -307,6 +311,7 @@ struct QwenPictureSettingsGroup: View {
     var body: some View {
         CompactGroup {
             PictureGroupHeader(title: "Qwen 2.1 edits", changed: c != rec) { c = rec }
+            QwenSpeedNote()
             QwenSigmasRow(c: $c)
             PictureIntRow(title: "Steps", value: $c.steps, range: 1...50, recommended: rec.steps)
             PictureDoubleRow(title: "CFG", value: $c.cfg, range: 1...10, step: 0.5, recommended: rec.cfg)
@@ -405,7 +410,7 @@ struct ChatPictureSettingsSheet: View {
                                                   : "Off: \(character?.name ?? "the character")'s settings (Edit character) are used",
                                     isOn: $own)
                     if own {
-                        ChatPictureSettingsSection(config: $config)
+                        ChatPictureSettingsSection(config: $config, model: PCLink.shared.characterModel(character))
                     }
                 }
                 .padding(.horizontal, 16)
@@ -504,5 +509,71 @@ struct FaceRefExtraRows: View {
             Text("Illustrious models: the face reference is off by default (it makes pictures look painted).")
                 .font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
         }
+    }
+}
+
+/// Fast / Default / High (from the model's recommended values); "Custom" after a hand change.
+struct SDXLPresetRow: View {
+    @Binding var c: SDXLPictureConfig
+    let model: String?
+
+    private var current: SDXLPreset { SDXLPreset.detect(c, model: model) }
+
+    private var selection: Binding<SDXLPreset> {
+        Binding(get: { current }, set: { (p: SDXLPreset) in
+            guard p != .custom else { return }
+            Haptics.light()
+            c = SDXLPreset.values(p, model: model, base: c)
+        })
+    }
+
+    private var options: [(title: String, value: SDXLPreset)] {
+        var list: [(title: String, value: SDXLPreset)] = [(title: "Fast", value: SDXLPreset.fast),
+                                                          (title: "Default", value: SDXLPreset.standard),
+                                                          (title: "High", value: SDXLPreset.high)]
+        if current == .custom { list.append((title: "Custom", value: SDXLPreset.custom)) }
+        return list
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            ThemedSegmented(options: options, selection: selection)
+            Text(note)
+                .font(.system(size: 11))
+                .foregroundStyle(Theme.textTertiary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+    }
+
+    private var note: String {
+        let fam: String = model.map { PictureFamily.of($0).title } ?? "SDXL"
+        switch current {
+        case .fast: return "Fewer steps, lighter hires (\(fam))"
+        case .standard: return "The model's recommended values (\(fam))"
+        case .high: return "More steps plus hires (\(fam))"
+        case .custom: return "Custom: a value was changed by hand"
+        }
+    }
+}
+
+/// What the server really has for fast Qwen edits; without a speed-up the full values are used.
+struct QwenSpeedNote: View {
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    private var speed: QwenSpeed { QwenSpeed.detect(pc.lists) }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Image(systemName: speed.fast ? "bolt.fill" : "exclamationmark.circle")
+                .font(.system(size: 12))
+                .foregroundStyle(speed.fast ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.textSecondary))
+            Text(speed.fast ? "Speed: " + speed.label + " · 8-step values used"
+                            : "No speed LoRA found: the full values are used (about 40 steps, CFG 4)")
+                .font(.system(size: 12))
+                .foregroundStyle(Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
     }
 }

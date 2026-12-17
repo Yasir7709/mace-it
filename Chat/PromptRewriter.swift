@@ -54,6 +54,8 @@ enum PromptRewriter {
         if character {
             r += " A character is selected: don't describe her appearance (the app adds it); describe only the action, pose, place and camera."
         }
+        let extraRules: String = RulesStore.shared.text("imagine.enhancerRules").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extraRules.isEmpty { r += "\n" + extraRules }
         return r
     }
 

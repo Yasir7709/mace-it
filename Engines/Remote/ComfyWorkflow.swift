@@ -209,11 +209,19 @@ enum ComfyWorkflow {
                          face: String? = nil, config q: QwenPictureConfig = QwenPictureConfig()) -> [String: Any]? {
         guard l.qwenReady, let unet = l.qwenUnet, let clipName = l.qwenClip, let vaeName = l.qwenVae else { return nil }
         var g: [String: Any] = [:]
+        // The 8-step turbo values only with a turbo model or a Lightning LoRA; else the full values.
+        let speed: QwenSpeed = QwenSpeed.detect(l)
+        let q: QwenPictureConfig = q.effective(speed)
         g["1"] = ["class_type": "LoadImage", "inputs": ["image": image]]
         g["2"] = ["class_type": "UNETLoader", "inputs": ["unet_name": unet, "weight_dtype": "default"]]
         g["3"] = ["class_type": "CLIPLoader", "inputs": ["clip_name": clipName, "type": "qwen_image", "device": "default"]]
         g["4"] = ["class_type": "VAELoader", "inputs": ["vae_name": vaeName]]
-        g["5"] = ["class_type": "QwenImage21Cache", "inputs": ["device": "auto", "dtype": "default", "model": link("2", 0)] as [String: Any]]
+        var modelLink: [Any] = link("2", 0)
+        if case .lightningLoRA(let f) = speed {
+            g["16"] = ["class_type": "LoraLoaderModelOnly", "inputs": ["lora_name": f, "strength_model": 1.0, "model": link("2", 0)] as [String: Any]]
+            modelLink = link("16", 0)
+        }
+        g["5"] = ["class_type": "QwenImage21Cache", "inputs": ["device": "auto", "dtype": "default", "model": modelLink] as [String: Any]]
         var encode: [String: Any] = ["prompt": instruction, "negative_prompt": "", "resolution": max(0, q.resolution),
                                      "clip": link("3", 0), "vae": link("4", 0), "images.image_1": link("1", 0)]
         if let f = face {

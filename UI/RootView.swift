@@ -484,7 +484,16 @@ private extension PerModelSettingsObserver {
         }
         let store = settingsStore
         Task { @MainActor in
-            if case .found(let b) = await BestSettingsFinder.find(file: file, lora: false) {
+            // Only a hash-verified result is applied by itself; otherwise the family's defaults.
+            let outcome = await BestSettingsFinder.find(file: file, lora: false)
+            var use: BestSettings? = nil
+            switch outcome {
+            case .verified(let b, _): use = (b.verified == true || !BestSettingsFinder.verifiedOnly) ? b : BestSettingsFinder.familyDefaults(file)
+            case .familyDefaults(let d, _, _): use = d
+            case .found(let b): use = b.verified == true ? b : BestSettingsFinder.familyDefaults(file)
+            case .choices, .none: use = nil
+            }
+            if let b = use {
                 store.silently { (s: inout GenerationSettings) in b.apply(to: &s) }
             }
         }

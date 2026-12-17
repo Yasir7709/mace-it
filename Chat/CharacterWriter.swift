@@ -57,7 +57,7 @@ enum CharacterWriter {
         let user: String = userMessage(base, typedName: typedName, typedLook: typedLook, typedPersonality: typedPersonality,
                                        idea: idea, starter: starter, web: web)
         for attempt in 0..<2 {
-            guard let json = await ask(srv, system: systemRules(base.style, male: base.isMale), user: user + (attempt > 0 ? "\nThe last answer was too short or missing fields: write every field in full." : "")) else { continue }
+            guard let json = await ask(srv, system: systemRules(base.style, male: base.isMale) + CharacterWriter.extraRules, user: user + (attempt > 0 ? "\nThe last answer was too short or missing fields: write every field in full." : "")) else { continue }
             if let c = merge(json, into: base, typedName: typedName, typedLook: typedLook, typedPersonality: typedPersonality),
                good(c) || attempt == 1 {
                 var out = c
@@ -230,5 +230,13 @@ enum CharacterWriter {
         var list = recentSummaries()
         list.append(summary)
         UserDefaults.standard.set(Array(list.suffix(30)), forKey: recentKey)
+    }
+}
+
+extension CharacterWriter {
+    /// App fix: extra rules for the character randomizer.
+    static var extraRules: String {
+        let t = RulesStore.shared.text("chat.randomizerRules").trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? "" : "\n" + t
     }
 }

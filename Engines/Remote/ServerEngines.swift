@@ -183,6 +183,8 @@ extension PCLink {
                     WarmUps.shared.jobs[id] = e
                 }
             }
+            // The server answered: "Warming up…" clears now (the jobs finish in the background).
+            self?.warming = false
             let started = Date()
             while !ids.isEmpty && Date().timeIntervalSince(started) < 240 {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)

@@ -52,6 +52,8 @@ struct SceneState: Codable, Equatable {
     var lastView: String? = nil
     /// Gallery id of the last picture made with "new" ("Edit from: last new picture").
     var lastNewPictureID: String? = nil
+    /// A hairstyle the person asked for in this chat (replaces the look's one).
+    var hairstyle: String? = nil
 
     /// "outfit: red dress · location: bedroom · time: night"
     var summary: String {
@@ -162,6 +164,8 @@ enum ScenePic {
         lines.append("Never write your name or nickname in the picture line.")
         lines.append("When the user asks for a picture, ALWAYS include the picture line — never say you can't send pictures right now. You may react in character in your message.")
         lines.append("Then write your normal text message on the next line. Never mention the picture line in your message. Everyone in pictures is an adult.")
+        let extraPic: String = RulesStore.shared.text("chat.picInstructionExtra").trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extraPic.isEmpty { lines.append(extraPic) }
         return lines.joined(separator: "\n")
     }
 
@@ -265,6 +269,10 @@ struct ChatPictureExtra {
     var isChat: Bool = false
     /// Avatar options: 4 in one server job (batch_size 4, one seed), previews shown together.
     var avatarBatch: Bool = false
+    /// Look / current outfit / requested pose: the last pass over the prompt (ChatPromptFinal).
+    var facts: ChatPromptFacts? = nil
+    /// Edited rules (Settings › Advanced › app fix) used for this picture (Info).
+    var customRules: [String] = []
     /// edit / remix / new and why ("model" or the auto switch).
     var picMode: PicLine.Mode? = nil
     var modeReason: String = ""
@@ -343,19 +351,8 @@ extension ScenePic {
         return (pic.mode, "model")
     }
 
-    private static let poseWords: [String] = [
-        "turn around", "turns around", "turning around", "turn", "turns", "show your back", "your back", "her back",
-        "from behind", "back view", "looking back", "sit", "sits", "sitting", "sit down", "lie", "lies", "lying",
-        "lie down", "lying down", "kneel", "kneeling", "stand up", "standing", "bend over", "bending", "squat",
-        "squatting", "different pose", "another pose", "new pose", "change pose", "pose", "walk", "walking",
-        "lean", "leaning", "on the bed", "on her back", "on her stomach", "from side", "side view", "from above",
-        "from below", "full body", "close up", "close-up"]
-    private static let fullUndressWords: [String] = [
-        "fully nude", "completely nude", "totally nude", "naked", "nude", "remove everything", "take everything off",
-        "takes everything off", "strip completely", "all clothes off", "no clothes", "bottomless", "take off her pants",
-        "takes off her pants", "pants off", "jeans off", "skirt off", "panties off", "take off your pants",
-        "take off your jeans", "take off your skirt", "take off your panties", "removes her jeans", "removes her pants",
-        "removes her skirt", "removes her panties", "pull down", "pulls down"]
+    private static var poseWords: [String] { RulesStore.shared.list("chat.autoSwitch") }
+    private static var fullUndressWords: [String] { RulesStore.shared.list("chat.autoSwitchNude") }
 
     /// A pose / view / framing change (small changes like a smile or looking at the camera aren't).
     static func isPoseChange(_ text: String) -> Bool { has(poseWords, in: text) }

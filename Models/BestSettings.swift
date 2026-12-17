@@ -25,6 +25,8 @@ struct BestSettings: Codable, Equatable {
     var sources: [String: String] = [:]
     var page: String = ""
     var fetchedAt: Date = Date()
+    /// The exact version, found by the file's SHA256 (Civitai by-hash).
+    var verified: Bool? = nil
 
     var family: PictureFamily? {
         let b = baseModel.lowercased()
@@ -110,6 +112,10 @@ enum BestSettingsFinder {
         /// No exact file match: the top 3 to choose from (model version ids and names).
         case choices([(id: Int, name: String)])
         case none
+        /// Checkpoints: the picked / hash-matched version (b.verified says which) and the rest.
+        case verified(BestSettings, [BestChoice])
+        /// No exact version: the family's defaults, the other results and why.
+        case familyDefaults(BestSettings, [BestChoice], String)
     }
 
     /// Built-in version ids.
@@ -125,7 +131,10 @@ enum BestSettingsFinder {
 
     static func find(file rawFile: String, lora: Bool, versionID: Int? = nil, force: Bool = false) async -> Outcome {
         let file = (rawFile as NSString).lastPathComponent
-        if !force, versionID == nil, let c = await MainActor.run(body: { BestSettingsStore.cached(file) }) { return .found(c) }
+        if !force, versionID == nil, let c = await MainActor.run(body: { BestSettingsStore.cached(file) }), lora || c.verified == true {
+            return lora ? .found(c) : .verified(c, [])
+        }
+        if !lora { return await findCheckpoint(file, versionID: versionID) }
         var vid: Int? = versionID ?? builtInVersion(file)
         if vid == nil {
             let stem = (file as NSString).deletingPathExtension
@@ -163,6 +172,31 @@ enum BestSettingsFinder {
             return .found(fallback)
         }
         return .none
+    }
+
+    /// Checkpoints: the exact version by the file's SHA256 (✓ Verified), else the family's
+    /// defaults with the other results (Not verified; other model types disabled).
+    static func findCheckpoint(_ file: String, versionID: Int?) async -> Outcome {
+        var hashID: Int? = nil
+        if let sha = await ServerHash.sha256(file), let v = await byHash(sha) {
+            if !sameFamilyOnly || compatible(base: v.base, file: file) { hashID = v.id }
+        }
+        let others: [BestChoice] = await choices(file: file, verifiedID: hashID)
+        if let id = versionID ?? hashID, var b = await read(version: id, file: file) {
+            // Never settings from a different model type than the file.
+            if sameFamilyOnly && !compatible(base: b.baseModel, file: file) {
+                let d: BestSettings = await MainActor.run { familyDefaults(file) }
+                return .familyDefaults(d, others, "\(b.baseModel) is a different model type — using the family defaults")
+            }
+            b.verified = id == hashID
+            fillFamilyDefaults(&b)
+            let found = b
+            if found.verified == true { await MainActor.run { BestSettingsStore.save(found) } }
+            return .verified(found, others)
+        }
+        let d: BestSettings = await MainActor.run { familyDefaults(file) }
+        let label: String = PictureFamily.isNatural(file) ? "family" : "SDXL family"
+        return .familyDefaults(d, others, "Exact version not found — using \(label) defaults")
     }
 
     /// The version's text (version + model descriptions), trained words, base model, and the

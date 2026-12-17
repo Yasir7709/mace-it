@@ -586,6 +586,21 @@ extension GenerationController {
             spec2.positive = words.positive
             spec2.negative = words.negative
             familyNotes.insert("Family: " + family.title, at: 0)
+            // Chat pictures: the request wins (outfit state, one hairstyle, requested pose / view,
+            // Illustrious tag order).
+            if isChat, let facts = r.chatExtra?.facts {
+                let fixed = ChatPromptFinal.fix(spec2.positive, facts: facts, family: family)
+                spec2.positive = fixed.positive
+                if !facts.outfitChange.isEmpty { familyNotes.append("Outfit before → after: " + facts.outfitChange) }
+                if !fixed.removed.isEmpty { familyNotes.append("Removed contradicting tags: " + fixed.removed.joined(separator: ", ")) }
+                if facts.nude {
+                    let neg: [String] = RulesStore.shared.list("chat.removedClothesNegative")
+                    spec2.negative = PromptHelper.mergeTags(spec2.negative, extra: neg)
+                }
+            }
+            if let custom = r.chatExtra?.customRules, !custom.isEmpty {
+                familyNotes.append("Custom rules used: " + custom.joined(separator: ", "))
+            }
             if chatCfg?.useFixVAE ?? server.vaeFix { spec2.vaeName = ServerImageSettings.fixVAE(pc.lists) }
             // Realistic models: the default negative when there's none of it yet.
             if ServerImageSettings.isRealistic(model) && !spec2.negative.lowercased().contains("lowres"),
@@ -667,6 +682,21 @@ extension GenerationController {
                 await PCChat.shared.unloadForPicture()
             }
             var prep: [String] = r.prepLines
+            // Cloud GPU: the chat model stays for SDXL pictures; it leaves only for big engines
+            // (Z-Image, Qwen, Krea) on GPUs under 80 GB.
+            if plan.cloud && (PCChat.shared.activeCloudServer != nil || PCLink.shared.activeServer?.chatRoot != nil) {
+                let big: Bool = plan.turbo != nil || plan.qwenGenerate || plan.qwenInstruction != nil
+                if BigGPUMode.active {
+                    prep.append("Chat model: kept (Big GPU)")
+                } else if big {
+                    statusText = "Unloading chat model…"
+                    let freed = await VideoPromptWriter.freeGPU()
+                    prep.append(freed.models.isEmpty ? "Chat model: not loaded"
+                                : String(format: "Chat model: unloaded (big engine on a GPU under 80 GB, %.1f s)", freed.seconds))
+                } else {
+                    prep.append("Chat model: kept (SDXL picture)")
+                }
+            }
             if plan.faceSourceURL != nil || plan.qwenSourceURL != nil || plan.qwenSourceImage != nil {
                 // The avatar step and the previous-picture step at the same time.
                 statusText = "Uploading picture…"
@@ -933,12 +963,12 @@ extension GenerationController {
     }
 
     /// The original couldn't be downloaded (3 retries): one tap Retry replaces the preview IN PLACE
-    /// (same Gallery item, never a second picture); Cancel removes the preview.
+    /// (same Gallery item, never a second picture); Cancel keeps the preview.
     func offerFullQualityRetry(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, file: ComfyFile,
                                client: ComfyClient, timing: PCTiming, preview: GalleryItem? = nil) {
         PCLink.shared.logPC("Full quality not downloaded: \(file.filename)")
         PopupCenter.shared.choice("Full quality not downloaded",
-                                  message: "The picture was made on your PC, but the full-quality file didn't arrive. Retry replaces the preview; Cancel removes it.",
+                                  message: "The picture was made on your PC, but the full-quality file didn't arrive. Retry replaces the preview; Cancel keeps the preview.",
                                   confirmTitle: "Retry", cancelTitle: "Cancel",
                                   onConfirm: { [weak self] in
             Task { @MainActor [weak self] in
@@ -955,9 +985,7 @@ extension GenerationController {
                     self.offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing, preview: preview)
                 }
             }
-        }, onCancel: {
-            if let p = preview, let item = r.gallery.items.first(where: { (g: GalleryItem) -> Bool in g.id == p.id }) { r.gallery.delete(item) }
-        })
+        }, onCancel: {})
     }
 
     /// Live progress from the PC: "PC is loading the model…" until the first step, then
@@ -1161,6 +1189,11 @@ extension GenerationController {
         m.remoteSeconds = seconds
         m.finalPrompt = spec.positive
         m.finalNegativePrompt = spec.negative
+        // Chat pictures: the top Prompt section shows exactly what was sent.
+        if r.chatExtra?.isChat == true {
+            m.prompt = spec.positive
+            m.negativePrompt = spec.negative
+        }
         m.paintedArea = r.mask != nil ? true : nil
         m.characterName = r.characterName
         m.promptNotes = r.promptNotes
@@ -1190,14 +1223,19 @@ extension GenerationController {
         if plan.qwenInstruction != nil || plan.qwenGenerate {
             let sent: String = plan.qwenInstruction ?? spec.positive
             m.modelName = "Qwen Image 2.1 Turbo"
-            let q: QwenPictureConfig = plan.qwenConfig ?? QwenPictureConfig()
+            let speed: QwenSpeed = plan.qwenLists.map { QwenSpeed.detect($0) } ?? .turboModel
+            let q: QwenPictureConfig = (plan.qwenConfig ?? QwenPictureConfig()).effective(speed)
             m.steps = q.manualSigmas ? 8 : q.steps
+            lines.append("Edit model: " + (plan.qwenLists?.qwenUnet.map { PCLink.displayName($0) } ?? "Qwen Image 2.1"))
+            lines.append("Speed LoRA: " + speed.label)
+            lines.append(String(format: "Edit time: %.1f s", seconds))
             m.cfgScale = q.cfg
             m.remoteSampler = q.sampler + " · " + (q.manualSigmas ? "manual turbo sigmas" : q.scheduler)
             m.loras = []
             m.negativePrompt = ""
             m.finalPrompt = sent
             m.finalNegativePrompt = nil
+            if r.chatExtra?.isChat == true { m.prompt = sent }
             m.qwen = true
             lines = lines.filter { !$0.hasPrefix("PC model:") && !$0.contains(" preset") && !$0.contains(" on \(plan.serverName):") }
             lines.append("Engine: Qwen Image 2.1 Turbo · \(m.steps) steps · \(m.remoteSampler ?? "") · CFG \(GenerationController.format(q.cfg))"

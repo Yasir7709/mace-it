@@ -65,24 +65,10 @@ extension SDXLPictureConfig {
         var c = SDXLPictureConfig()
         guard let m = model else { return c }
         let fam = PictureFamily.of(m)
-        if fam == .sdxlPhoto {
-            // Lustify, CyberRealistic, epiCRealism.
-            c.clipSkip = 1
-            c.cfg = 4
-            c.sampler = "dpmpp_2m_sde"
-            c.scheduler = "karras"
-            c.steps = 30
-        } else {
-            // Illustrious (WAI, WAI-REALISM), Pony.
-            c.clipSkip = 2
-            c.cfg = 6
-            c.sampler = "euler_ancestral"
-            c.scheduler = "normal"
-            c.steps = 28
-        }
-        c.hiresSteps = PictureFamily.hiresSteps
-        c.hiresDenoise = fam.hiresDenoise
-        if let b = BestSettingsStore.known((m as NSString).lastPathComponent) { b.apply(to: &c) }
+        // ONE source: the family's recommended values (editable in app fix), then the model's
+        // verified best settings. The "rec." labels, presets, Reset and Info all read this.
+        RecommendedValues.family(fam).apply(to: &c)
+        if let b = BestSettingsStore.known((m as NSString).lastPathComponent), b.verified == true { b.apply(to: &c) }
         c.faceRef = fam.faceRefDefault
         c.faceWeight = fam.faceWeight
         return c

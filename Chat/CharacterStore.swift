@@ -13,6 +13,8 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
     var personality: String
     /// Fixed look used in every picture (hair, eyes, face, body type…).
     var appearance: String
+    /// The default outfit (clothes and shoes); nil = an old character not split yet.
+    var outfit: String? = nil
     var useFixedSeed: Bool
     var fixedSeed: Int
     /// Optional LoRA (from Models) and its trigger words.
@@ -200,6 +202,8 @@ final class CharacterStore: ObservableObject {
     static let shared = CharacterStore()
 
     @Published private(set) var characters: [ChatCharacter] = []
+    /// Goes up whenever an avatar changes (list, chat header and editor refresh).
+    @Published private(set) var avatarVersion: Int = 0
     @Published var selectedID: UUID? {
         didSet { if oldValue != selectedID { saveCharacters() } }
     }
@@ -265,6 +269,10 @@ final class CharacterStore: ObservableObject {
         for i in characters.indices where characters[i].name == "Mia" && characters[i].isRandomPersona == nil
             && characters[i].appearance.contains("wavy auburn hair") {
             characters[i].isRandomPersona = true
+        }
+        // Look / Default outfit split (once): clothes and shoes leave the look; one hairstyle.
+        for i in characters.indices where characters[i].outfit == nil && !characters[i].isAssistantChat {
+            characters[i].splitLookAndOutfit()
         }
         conversations = CharacterStore.loadAll(characterIDs: Set(characters.map { $0.id }))
         if let c = savedCurrent, conversations.contains(where: { $0.id == c }) {
@@ -533,6 +541,9 @@ final class CharacterStore: ObservableObject {
         var c = character
         c.age = max(ChatCharacter.minimumAge, c.age)
         if let i = characters.firstIndex(where: { $0.id == c.id }) {
+            // The avatar is only changed by setAvatar: an older copy (an editor draft, a
+            // background save) never puts the old avatar back.
+            c.avatarFile = characters[i].avatarFile
             characters[i] = c
         } else {
             characters.append(c)
@@ -559,12 +570,19 @@ final class CharacterStore: ObservableObject {
     /// Copies a picture in as the character's avatar (square, 512 px).
     func setAvatar(_ image: UIImage, for id: UUID) {
         guard let i = characters.firstIndex(where: { $0.id == id }) else { return }
-        let file = "\(id.uuidString)-\(Int(Date().timeIntervalSince1970)).png"
+        let file = "\(id.uuidString)-\(Int(Date().timeIntervalSince1970 * 1000)).png"
         guard let data = CharacterStore.squareThumbnail(image, side: 512)?.pngData() else { return }
-        try? data.write(to: CharacterStore.avatarsFolder.appendingPathComponent(file), options: .atomic)
-        if let old = characters[i].avatarURL { try? FileManager.default.removeItem(at: old) }
+        guard (try? data.write(to: CharacterStore.avatarsFolder.appendingPathComponent(file), options: .atomic)) != nil else { return }
+        // The file is written first, then the character points at it, then it's saved.
+        let old: URL? = characters[i].avatarURL
         characters[i].avatarFile = file
         saveCharacters()
+        if let o = old, o.lastPathComponent != file {
+            try? FileManager.default.removeItem(at: o)
+            // The face crop of the old avatar (face reference) is made again from the new one.
+            PCFileCache.shared.crops = PCFileCache.shared.crops.filter { (k: (key: String, value: Data)) -> Bool in !k.key.hasPrefix(o.path) }
+        }
+        avatarVersion += 1
     }
 
     nonisolated static func squareThumbnail(_ image: UIImage, side: CGFloat) -> UIImage? {

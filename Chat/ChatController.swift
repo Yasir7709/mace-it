@@ -642,6 +642,7 @@ final class ChatController: ObservableObject {
     /// Always ends the typing state, and never leaves an empty reply bubble.
     private func finishReply(_ replyID: UUID, wantsPicture: Bool, assistant: Bool = false) {
         releaseOllamaGate()
+        PCLink.shared.warming = false
         // The <pic> line's picture starts now, matched to what the reply says.
         if let line = picLines.removeValue(forKey: replyID) {
             let replyText: String = characters.entry(tag: replyID.uuidString)?.entry.text ?? ""
@@ -982,9 +983,31 @@ final class ChatController: ObservableObject {
         }
         // Same builder as Imagine: outfit from the app, nudity words, Safe mode, negatives.
         let poses = poseBefore(replyID)
+        RulesStore.shared.beginTracking()
+        let convID: UUID? = conversation(containing: replyID)?.id
+        let hair: String? = convID.flatMap { (id: UUID) -> String? in ChatPictureSettings.shared.state(id).hairstyle }
+        let outfitNow: OutfitState = outfitBefore(replyID)
         let built: BuiltPrompt = PromptBuilder.chatPicture(character: character, scene: scene,
-                                                           outfit: outfitBefore(replyID), pose: overridePose ?? poses.now,
-                                                           style: style, settings: base, leading: leadingTags)
+                                                           outfit: outfitNow, pose: overridePose ?? poses.now,
+                                                           style: style, settings: base, leading: leadingTags,
+                                                           hairstyle: hair)
+        // The last pass on the server: look, the outfit actually worn, the requested pose / view.
+        if var x = generator.chatExtras[replyID.uuidString] {
+            var facts = ChatPromptFacts()
+            facts.look = CharacterLook.withHairstyle(CharacterLook.tags(character.lookText), hair)
+            let worn: OutfitState = built.outfit ?? outfitNow
+            facts.outfit = worn.pieces
+            facts.nude = worn.nude
+            facts.male = character.isMale
+            facts.requested = ChatPromptFinal.requestedTags(self.userText(before: replyID))
+            facts.outfitChange = outfitChangeLine(replyID, now: worn)
+            x.facts = facts
+            let custom: [String] = RulesStore.shared.endTracking()
+            if !custom.isEmpty { x.customRules = custom }
+            generator.chatExtras[replyID.uuidString] = x
+        } else {
+            _ = RulesStore.shared.endTracking()
+        }
         // Every tag once (the first one is kept).
         let prompt = ScenePic.dedupeTags(built.positive)
         var settings = ChatController.pictureSettings(base: base, character: character, model: model)
@@ -1071,10 +1094,27 @@ final class ChatController: ObservableObject {
     /// replayed by the app (so edits, deletes and regenerates always stay right).
     private func outfitBefore(_ replyID: UUID) -> OutfitState {
         let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        // Every chat starts in the character's default outfit; the outfit state replaces it.
+        var start = OutfitState()
+        if let c = characterOwning(replyID) { start.pieces = PromptBuilder.defaultPieces(c, removed: []) }
         guard let i = entries.firstIndex(where: { $0.id == replyID }) else {
-            return PromptBuilder.outfit(replaying: entries)
+            return PromptBuilder.outfit(replaying: entries, start: start)
         }
-        return PromptBuilder.outfit(replaying: Array(entries[..<i]))
+        return PromptBuilder.outfit(replaying: Array(entries[..<i]), start: start)
+    }
+
+    /// "Outfit before → after": the outfit at the previous picture and now.
+    func outfitChangeLine(_ replyID: UUID, now: OutfitState) -> String {
+        let entries: [ChatEntry] = conversationEntries(containing: replyID)
+        guard let i = entries.firstIndex(where: { $0.id == replyID }) else { return now.summary }
+        let earlier: [ChatEntry] = Array(entries[..<i])
+        let lastPic: Int? = earlier.lastIndex { (e: ChatEntry) -> Bool in e.role == .assistant && e.scenePrompt != nil }
+        var start = OutfitState()
+        if let c = characterOwning(replyID) { start.pieces = PromptBuilder.defaultPieces(c, removed: []) }
+        let before: OutfitState = lastPic.map { (k: Int) -> OutfitState in
+            PromptBuilder.outfit(replaying: Array(earlier[...k]), start: start)
+        } ?? start
+        return before.summary + " → " + now.summary
     }
 
     /// The pose / camera for this reply's picture, and the one of the picture before it.
@@ -2002,6 +2042,8 @@ extension ChatController {
         }
         let store = ChatPictureSettings.shared
         var state: SceneState = store.state(conv)
+        // A hairstyle change only when the person asks for it; then it's remembered.
+        if let h = CharacterLook.requestedHairstyle(said) { state.hairstyle = h }
         let engineChoice: ChatPictureEngine = store.engine(conv)
         let resolvedConfig: ResolvedPictureConfig = store.resolved(conv, character: character)
         let config: ChatPictureConfig = resolvedConfig.config
@@ -2053,7 +2095,8 @@ extension ChatController {
         extra.extraNegative = ScenePic.removedClothesNegative(state.outfit)
         extra.size = (config.sdxl.width, config.sdxl.height)
         if useQwen {
-            extra.qwenInstruction = ScenePic.naturalSentence(pic.text)
+            extra.qwenInstruction = RulesStore.shared.text("chat.qwenEditTemplate")
+                .replacingOccurrences(of: "{change}", with: ScenePic.naturalSentence(pic.text))
             extra.previousImage = previous
             extra.faceRef = character.avatarURL
         } else if pic.mode != .new, let prev = previous {
