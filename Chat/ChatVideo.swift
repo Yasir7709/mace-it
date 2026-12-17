@@ -119,3 +119,15 @@ extension ChatController {
         }
     }
 }
+
+extension ChatController {
+    /// The reply (or describe) finished: the GPU / CPU split is read, the next request may go.
+    func releaseOllamaGate() {
+        guard ollamaGateHeld else { return }
+        ollamaGateHeld = false
+        Task { @MainActor in
+            await OllamaGate.shared.check()
+            OllamaGate.shared.release()
+        }
+    }
+}

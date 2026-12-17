@@ -133,8 +133,17 @@ enum CharacterWriter {
 
     @MainActor
     private static func ask(_ srv: (url: URL, key: String?, model: String), system: String, user: String) async -> [String: Any]? {
+        await OllamaGate.shared.run { () async -> [String: Any]? in
+            if let r = await askRaw(srv, system: system, user: user) { return r }
+            await OllamaGate.shared.freeComfy()
+            return await askRaw(srv, system: system, user: user)
+        }
+    }
+
+    @MainActor
+    private static func askRaw(_ srv: (url: URL, key: String?, model: String), system: String, user: String) async -> [String: Any]? {
         let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 1400, "temperature": 1.0,
-                                   "reasoning_effort": "none", "think": false,
+                                   "reasoning_effort": "none", "options": ["num_gpu": 999], "think": false,
                                    "response_format": ["type": "json_object"],
                                    "messages": [["role": "system", "content": system], ["role": "user", "content": user]]]
         var request = URLRequest(url: srv.url.appendingPathComponent("v1/chat/completions"), timeoutInterval: 120)

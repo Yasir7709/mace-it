@@ -171,3 +171,40 @@ extension ComfyClient {
         return (out, job)
     }
 }
+
+// MARK: Downloads with progress (videos)
+
+/// Reports bytes received while a download runs.
+final class DownloadProgressDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let onProgress: @Sendable (Int64, Int64) -> Void
+    private var observation: NSKeyValueObservation?
+
+    init(onProgress: @escaping @Sendable (Int64, Int64) -> Void) {
+        self.onProgress = onProgress
+    }
+
+    func urlSession(_ session: URLSession, didCreateTask task: URLSessionTask) {
+        let report = onProgress
+        observation = task.progress.observe(\.completedUnitCount) { (p: Progress, _: NSKeyValueObservedChange<Int64>) in
+            report(p.completedUnitCount, p.totalUnitCount)
+        }
+    }
+}
+
+extension ComfyClient {
+    /// GET /view for a finished file, reporting (bytes received, total bytes).
+    func download(_ f: ComfyFile, timeout: TimeInterval, onProgress: @escaping @Sendable (Int64, Int64) -> Void) async throws -> Data {
+        var parts = URLComponents(url: base, resolvingAgainstBaseURL: false)
+        parts?.path = "/view"
+        parts?.queryItems = [URLQueryItem(name: "filename", value: f.filename), URLQueryItem(name: "subfolder", value: f.subfolder),
+                             URLQueryItem(name: "type", value: f.type)]
+        guard let url = parts?.url else { throw ComfyError(kind: .bad, message: "The download address isn't valid.") }
+        let request = URLRequest(url: url, timeoutInterval: timeout)
+        let delegate = DownloadProgressDelegate(onProgress: onProgress)
+        let (fileURL, response) = try await URLSession.shared.download(for: request, delegate: delegate)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw ComfyError(kind: .bad, message: "The video couldn't be downloaded.")
+        }
+        return try Data(contentsOf: fileURL)
+    }
+}

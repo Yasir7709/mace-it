@@ -31,8 +31,13 @@ struct BestSettingsSheet: View {
                         .lineLimit(2)
                     BestSettingsBody(loading: loading, result: result, choices: choices, message: message, onChoose: choose)
                     AdviceApplyRow(canApply: result != nil, canUndo: before != nil, onApply: apply, onUndo: undo)
+                    if result != nil {
+                        ThemedPillButton(title: "Pick a different model page", systemImage: "list.bullet", style: .glass, height: 38) {
+                            Task { @MainActor in await showMatches() }
+                        }
+                    }
                     ThemedPillButton(title: "Search again", systemImage: "arrow.clockwise", style: .glass, height: 38) {
-                        Task { @MainActor in await load(force: true) }
+                        Task { @MainActor in await showMatches() }
                     }
                     BestSettingsAutoToggle()
                     Text("Values come from the creator's text first, then the creator's own sample pictures, then the model family's defaults. Cached for 7 days.")
@@ -59,6 +64,18 @@ struct BestSettingsSheet: View {
         case .choices(let c): choices = c
         case .none: message = "No best settings found for this model. Your values stay."
         }
+    }
+
+    /// Clears the chosen match and lists the matches again (up to 5) to pick another.
+    private func showMatches() async {
+        guard !file.isEmpty else { return }
+        Haptics.light()
+        loading = true
+        result = nil
+        message = nil
+        choices = await BestSettingsFinder.matches(file: file, lora: false)
+        loading = false
+        if choices.isEmpty { message = "No model pages found on Civitai for this file." }
     }
 
     private func choose(_ id: Int) {
@@ -103,7 +120,7 @@ struct BestSettingsBody: View {
             }
             BestSettingsRows(rows: b.rows)
         } else if !choices.isEmpty {
-            Text("No exact file match. Which one is it?").font(Theme.caption).foregroundStyle(Theme.textSecondary)
+            Text("Which model page is it?").font(Theme.caption).foregroundStyle(Theme.textSecondary)
             ForEach(choices, id: \.id) { (c: (id: Int, name: String)) in
                 ThemedPillButton(title: c.name, style: .glass, height: 38) { onChoose(c.id) }
             }

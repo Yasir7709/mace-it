@@ -64,6 +64,8 @@ final class ChatController: ObservableObject {
     @Published var avatarOptionsPending: [UUID: Int] = [:]
     /// <pic> lines waiting for their reply to finish.
     var picLines: [UUID: PicLine] = [:]
+    /// This reply holds the Ollama gate (released when it finishes).
+    var ollamaGateHeld = false
     /// <vid> lines waiting for their reply to finish, and videos waiting for their picture.
     var vidLines: [UUID: VidLine] = [:]
     var videoAfterPicture: [UUID: VidLine] = [:]
@@ -630,6 +632,7 @@ final class ChatController: ObservableObject {
 
     /// Always ends the typing state, and never leaves an empty reply bubble.
     private func finishReply(_ replyID: UUID, wantsPicture: Bool, assistant: Bool = false) {
+        releaseOllamaGate()
         // The <pic> line's picture starts now, matched to what the reply says.
         if let line = picLines.removeValue(forKey: replyID) {
             let replyText: String = characters.entry(tag: replyID.uuidString)?.entry.text ?? ""
@@ -1613,6 +1616,13 @@ extension ChatController {
             status = "Switching to chat model…"
             await PCChat.shared.prepareForChat()
         }
+        // Cloud GPU (Ollama): one request at a time, the chat model fully on the GPU.
+        if PCChat.shared.activeCloudServer != nil && !ollamaGateHeld {
+            status = "Loading chat…"
+            await OllamaGate.shared.acquire()
+            ollamaGateHeld = true
+            await OllamaGate.shared.prepare()
+        }
         status = ""
         PCChat.shared.routing = true
     }
@@ -1676,6 +1686,7 @@ extension ChatController {
         describingForImage = true
         defer {
             describingForImage = false
+            releaseOllamaGate()
             PCChat.shared.routing = false
             try? FileManager.default.removeItem(at: url)
         }
@@ -1734,6 +1745,11 @@ extension ChatController {
             lines.append(line)
             lines.append("Chat server: " + (PCChat.shared.activeCloudServer == nil ? "PC" : PCChat.shared.serverName) + " · " + PCChat.shared.address)
             lines.append("Think: " + (thinking ? "on" : "off (reasoning_effort: none)"))
+            if PCChat.shared.activeCloudServer != nil {
+                let gate = OllamaGate.shared
+                if !gate.lastNote.isEmpty { lines.append("Chat model: " + gate.lastNote) }
+                if let w = gate.lastWarning { lines.append("⚠️ " + w) }
+            }
             if photoBefore(replyID) != nil { lines.append("Image sent to model: yes (JPEG, ≤ 1024 px)") }
         } else {
             if let m = local { lines.append("Engine: iPhone · \(m.name)") }

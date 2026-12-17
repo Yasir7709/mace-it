@@ -264,3 +264,40 @@ final class ThumbnailCache: @unchecked Sendable {
         return UIImage(cgImage: scaled)
     }
 }
+
+// MARK: Preview first, full file after
+
+extension GalleryStore {
+    /// Swaps a quick-preview picture for the full PNG (same file name, so chat bubbles, the
+    /// viewer and every action keep working — no flicker).
+    func replace(_ item: GalleryItem, image: CGImage, metadata: ImageMetadata) async throws -> GalleryItem {
+        let pngURL = item.imageURL
+        let jsonURL = item.metadataURL
+        try await Task.detached(priority: .userInitiated) { () throws -> Void in
+            guard let png = ImageProvenance.pngData(image, metadata: metadata) else {
+                throw NSError(domain: "Lumina", code: 1, userInfo: [NSLocalizedDescriptionKey: "Could not encode PNG."])
+            }
+            try png.write(to: pngURL, options: .atomic)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+            encoder.dateEncodingStrategy = .iso8601
+            try encoder.encode(metadata).write(to: jsonURL, options: .atomic)
+        }.value
+        ThumbnailCache.shared.remove(pngURL)
+        let updated = GalleryItem(imageURL: pngURL, metadataURL: jsonURL, metadata: metadata)
+        if let i = items.firstIndex(where: { $0.id == item.id }) { items[i] = updated }
+        FullFiles.done(item.id)
+        return updated
+    }
+}
+
+/// Gallery pictures showing the quick preview while the full PNG is still downloading.
+/// Save to Photos waits for the full file.
+enum FullFiles {
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var pending: Set<String> = []
+
+    static func markPending(_ id: String) { lock.lock(); pending.insert(id); lock.unlock() }
+    static func done(_ id: String) { lock.lock(); pending.remove(id); lock.unlock() }
+    static func isPending(_ id: String) -> Bool { lock.lock(); defer { lock.unlock() }; return pending.contains(id) }
+}

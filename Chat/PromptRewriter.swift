@@ -71,12 +71,21 @@ enum PromptRewriter {
     /// One rewritten positive prompt, or nil (no chat model reachable).
     @MainActor
     static func rewrite(_ text: String, family f: Family, character: Bool) async -> String? {
-        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // Nothing goes to the chat model while a video is queued or running.
+        // Nothing goes to the chat model while a video is queued or running; one request at a time.
         await VideoController.shared.waitIfBusy()
+        return await OllamaGate.shared.run { () async -> String? in
+            if let r = await rewriteRaw(text, family: f, character: character) { return r }
+            await OllamaGate.shared.freeComfy()
+            return await rewriteRaw(text, family: f, character: character)
+        }
+    }
+
+    @MainActor
+    private static func rewriteRaw(_ text: String, family f: Family, character: Bool) async -> String? {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !words.isEmpty, let srv = server() else { return nil }
         let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 400, "temperature": 0.5,
-                                   "reasoning_effort": "none",
+                                   "reasoning_effort": "none", "options": ["num_gpu": 999],
                                    "messages": [["role": "system", "content": rules(f, character: character)],
                                                 ["role": "user", "content": words]]]
         var request = URLRequest(url: srv.url.appendingPathComponent("v1/chat/completions"), timeoutInterval: 90)

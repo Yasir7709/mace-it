@@ -458,7 +458,7 @@ final class PCChat: ObservableObject {
         let request = PCChatRequest(base: base, key: apiKey, model: m, turns: turns,
                                     maxTokens: thinking ? max(4096, maxTokens) : maxTokens,
                                     temperature: temperature, topP: topP, thinking: thinking,
-                                    firstTokenTimeout: warm ? 20 : 120, sendThinkField: activeCloudServer != nil,
+                                    firstTokenTimeout: warm ? 60 : 120, sendThinkField: activeCloudServer != nil,
                                     serverLabel: serverLabel)
         stats.server = activeKey
         CloudCostReminder.shared.touch()
@@ -512,7 +512,11 @@ final class PCChat: ObservableObject {
                                    "temperature": r.temperature, "top_p": r.topP,
                                    "chat_template_kwargs": ["enable_thinking": r.thinking],
                                    "stream_options": ["include_usage": true]]
-        if r.sendThinkField { body["think"] = r.thinking }
+        if r.sendThinkField {
+            body["think"] = r.thinking
+            // Ollama: the whole model on the GPU (never partly on the CPU).
+            body["options"] = ["num_gpu": 999]
+        }
         // Ollama (and other OpenAI-compatible servers): Think off adds reasoning_effort "none";
         // Think on leaves it out.
         if !r.thinking { body["reasoning_effort"] = "none" }

@@ -5,6 +5,8 @@ import Foundation
 /// finder found on Civitai.
 enum PictureFamily: String, Codable {
     case illustriousAnime, illustriousRealism, illustrious, pony, sdxlPhoto
+    /// Z-Image Turbo, Krea 2 Turbo, Qwen Image: no tags, quality or style words, no hires.
+    case natural
 
     var title: String {
         switch self {
@@ -13,12 +15,14 @@ enum PictureFamily: String, Codable {
         case .illustrious: return "Illustrious"
         case .pony: return "Pony"
         case .sdxlPhoto: return "SDXL photo"
+        case .natural: return "Natural language"
         }
     }
 
     var isIllustrious: Bool { self == .illustriousAnime || self == .illustriousRealism || self == .illustrious }
 
     static func of(_ model: String) -> PictureFamily {
+        if PictureFamily.isNatural(model) { return .natural }
         let file = ((model as NSString).lastPathComponent as NSString).deletingPathExtension
         if let cached = BestSettingsStore.familyFromCache(file) { return cached }
         let n = file.lowercased().replacingOccurrences(of: "_", with: "-")
@@ -48,7 +52,7 @@ enum PictureFamily: String, Codable {
         switch self {
         case .illustriousAnime: return "RealESRGAN_x4plus_anime_6B"
         case .illustriousRealism, .illustrious, .pony: return "RealESRGAN_x4plus"
-        case .sdxlPhoto: return "4x-UltraSharp"
+        case .sdxlPhoto, .natural: return "4x-UltraSharp"
         }
     }
     var hiresDenoise: Double { self == .sdxlPhoto ? 0.35 : 0.4 }
@@ -72,7 +76,7 @@ enum PictureFamily: String, Codable {
         case .illustriousAnime, .illustrious: return ["masterpiece", "best quality", "amazing quality"]
         case .illustriousRealism: return ["masterpiece", "best quality", "amazing quality", "photorealistic", "realistic"]
         case .pony: return ["score_9", "score_8_up", "score_7_up"]
-        case .sdxlPhoto: return []
+        case .sdxlPhoto, .natural: return []
         }
     }
 
@@ -121,4 +125,26 @@ enum PictureFamily: String, Codable {
 extension SDXLPictureConfig {
     func faceEndValue(_ f: PictureFamily) -> Double { faceEnd ?? f.faceEnd }
     func faceTypeValue(_ f: PictureFamily) -> String { faceType ?? f.faceWeightType }
+}
+
+extension PictureFamily {
+    /// Z-Image Turbo, Krea 2 Turbo, Qwen Image (natural-language models).
+    static func isNatural(_ model: String) -> Bool {
+        if model == PCLink.qwenModelID || TurboModel(rawValue: model) != nil { return true }
+        let n = ((model as NSString).lastPathComponent).lowercased()
+        return n.contains("z_image") || n.contains("zimage") || n.contains("z-image") || n.contains("krea") || n.contains("qwen")
+    }
+
+    /// Hires / upscalers are only for SDXL families.
+    var usesHires: Bool { self != .natural }
+}
+
+/// The SDXL weight syntax "(words:1.2)" removed, nothing added (natural-language models).
+enum PromptWeights {
+    static func strip(_ text: String) -> String {
+        text.replacingOccurrences(of: ":\\s*[0-9.]+\\s*\\)", with: ")", options: .regularExpression)
+            .replacingOccurrences(of: "[()\\[\\]{}]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 }

@@ -136,6 +136,9 @@ struct PCTiming {
     var batchLabel: String? = nil
     /// Getting ready: server check, avatar crop, uploads, building, sending.
     var prep: [String] = []
+    /// The full file: its size and how long it took (download speed in Info).
+    var originalBytes: Int? = nil
+    var originalSeconds: Double? = nil
     /// GET /queue before sending: jobs ahead; warm-ups removed / stopped.
     var ahead: Int? = nil
     var queueLines: [String] = []
@@ -167,8 +170,11 @@ struct PCTiming {
         } else {
             out.append(String(format: "Sent → finished on PC: %.1f s", finished.timeIntervalSince(sent)))
         }
-        if let p = previewShown { out.append(String(format: "Finished → preview shown: %.1f s", p.timeIntervalSince(finished))) }
-        if let o = originalDone { out.append(String(format: "Finished → original downloaded: %.1f s", o.timeIntervalSince(finished))) }
+        if let p = previewShown { out.append(String(format: "Preview shown after %.1f s", p.timeIntervalSince(finished))) }
+        if let o = originalDone { out.append(String(format: "Full file after %.1f s", o.timeIntervalSince(finished))) }
+        if let b = originalBytes, let s = originalSeconds, s > 0 {
+            out.append(String(format: "Download speed %.1f MB/s (%.1f MB)", Double(b) / 1_048_576 / s, Double(b) / 1_048_576))
+        }
         out.append("Connection: \(connection)")
         return out
     }
@@ -531,9 +537,10 @@ extension GenerationController {
                 }
             }
         }
-        // Qwen / Z-Image / Krea: no SDXL weights, one natural sentence, no negative.
+        // Qwen / Z-Image / Krea (natural language): exactly your words (weights removed) — no
+        // tags, quality or style words (not the Settings positive prompt either), no negative.
         let natural: Bool = qwenGen || turbo != nil
-        let spec = ComfyJobSpec(model: model, loras: loraList, positive: natural ? ScenePic.naturalSentence(r.positive) : r.positive,
+        let spec = ComfyJobSpec(model: model, loras: loraList, positive: natural ? PromptWeights.strip(r.text) : r.positive,
                                 negative: turbo != nil ? "" : r.negative,
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
                                 scheduler: mapped.scheduler, seed: seed, clipSkip: clipSkip, denoise: denoise,
@@ -779,38 +786,47 @@ extension GenerationController {
                          result: ComfyRunResult, client: ComfyClient, prep: [String] = [],
                          queue: (ahead: Int?, lines: [String]) = (nil, [])) async throws {
         statusText = "Loading full quality…"
+        let downloadStart = Date()
         async let originalData: Data = ComfyClient.original(client, file)
-        var previewShown: Date? = nil
-        if let quick = await PCImages.quickPreview(client, file) {
-            if slot < jobs.count { jobs[slot].preview = quick }
-            previewShown = Date()
-        }
         var timing = PCTiming(sent: result.sent, started: result.started, finished: result.finished,
-                              previewShown: previewShown, connection: PCLink.shared.connectionLabel)
+                              previewShown: nil, connection: PCLink.shared.connectionLabel)
         timing.sampling = result.sampling
         if total > 1 { timing.batchLabel = "batch \(slot + 1) of \(total)" }
         timing.prep = prep
         timing.ahead = queue.ahead
         timing.queueLines = queue.lines
+        // A small preview first (webp 85): shown and saved at once, so the viewer, Save,
+        // Share, Animate and Edit work right away; the full PNG replaces it when it arrives.
+        var previewItem: GalleryItem? = nil
+        if let pdata = try? await client.download(file, preview: "webp;85", timeout: 20), UIImage(data: pdata) != nil {
+            if PCImages.isBlack(pdata) { throw BlackPictureError() }
+            timing.previewShown = Date()
+            previewItem = try await savePCPicture(pdata, r: r, plan: plan, spec: spec, timing: timing, index: slot, isPreview: true)
+            if let p = previewItem { FullFiles.markPending(p.id) }
+        }
         let original: Data
         do {
             original = try await originalData
             // Almost all black (VAE overflow): made again once by the caller.
-            if PCImages.isBlack(original) { throw BlackPictureError() }
+            if PCImages.isBlack(original) {
+                if let p = previewItem { FullFiles.done(p.id); r.gallery.delete(p) }
+                throw BlackPictureError()
+            }
         } catch let b as BlackPictureError {
             throw b
         } catch is CancellationError {
+            if let p = previewItem { FullFiles.done(p.id) }
             throw CancellationError()
         } catch {
             // The original is still needed on the server for the Retry: no delete for this job.
+            if let p = previewItem { FullFiles.done(p.id) }
             pcCleanupBlocked = true
             offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
             return
         }
-        if let saved = try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: slot) {
-            // The picture stays in ComfyUI's temp folder: the next Qwen edit loads it from there.
-            recordServerFile(saved.id, file: file)
-        }
+        timing.originalBytes = original.count
+        timing.originalSeconds = Date().timeIntervalSince(downloadStart)
+        _ = try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: slot, replacing: previewItem)
     }
 
     /// Seconds per step on this server (Quality card estimates).
@@ -824,7 +840,7 @@ extension GenerationController {
     /// The original PNG → (pasted back for edits) → Gallery with the full Info.
     @discardableResult
     func savePCPicture(_ original: Data, r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, timing: PCTiming,
-                       index: Int?) async throws -> GalleryItem? {
+                       index: Int?, isPreview: Bool = false, replacing: GalleryItem? = nil) async throws -> GalleryItem? {
         guard let picture = UIImage(data: original), var cg = picture.cgImage else {
             throw ComfyError(kind: .bad, message: "The picture from the PC couldn't be read.")
         }
@@ -844,11 +860,17 @@ extension GenerationController {
             cg = EditPadding.resample(cg, width: canvas.width, height: canvas.height) ?? cg
         }
         var t = timing
-        t.originalDone = Date()
+        if !isPreview { t.originalDone = Date() }
         let metadata = pcMetadata(r, plan: plan, spec: spec, image: cg, seconds: t.finished.timeIntervalSince(t.sent), timing: t,
                                   colourMatched: colourMatched)
-        let saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
-        pcSavedIDs.append(saved.id)
+        let saved: GalleryItem
+        if let old = replacing {
+            saved = try await r.gallery.replace(old, image: cg, metadata: metadata)
+        } else {
+            saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
+        }
+        // Deleted from the server only after the FULL file is saved.
+        if !isPreview { pcSavedIDs.append(saved.id) }
         if let tag = r.tag, taggedResults[tag] == nil { taggedResults[tag] = saved }
         if let i = index, i < jobs.count {
             jobs[i].preview = UIImage(cgImage: cg)
@@ -1097,6 +1119,7 @@ extension GenerationController {
         lines.append("PC model: \(spec.model)")
         if let w = plan.workflowName { lines.append("Custom workflow: \(w)") }
         if spec.blackRetried { lines.append("Black picture detected, retried (fp16-fix VAE, tiled decode)") }
+        lines.append(contentsOf: addedWordsLines(r, plan: plan, spec: spec))
         lines.append(contentsOf: plan.familyNotes)
         if spec.hires {
             lines.append("Hires method: " + (spec.hiresUpscaler.map { "upscale model (" + PCLink.displayName($0) + ")" } ?? "latent"))
@@ -1571,5 +1594,27 @@ extension GenerationController {
             self.runTask = nil
             self.startNextIfIdle()
         }
+    }
+}
+
+extension GenerationController {
+    /// Info: every word the app added to your prompt, and why.
+    func addedWordsLines(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec) -> [String] {
+        if plan.turbo != nil || plan.qwenGenerate || plan.qwenInstruction != nil {
+            return ["Words added by the app: none (natural-language model)"]
+        }
+        let yours = Set(ScenePic.splitTags(r.text).map { ScenePic.plainTag($0) })
+        let added: [String] = ScenePic.splitTags(spec.positive).filter { (t: String) -> Bool in
+            let p = ScenePic.plainTag(t)
+            return !yours.contains(p) && !r.text.lowercased().contains(p)
+        }
+        guard !added.isEmpty else { return ["Words added by the app: none"] }
+        var why: [String] = []
+        if !r.settings.positivePrompt.trimmingCharacters(in: .whitespaces).isEmpty { why.append("your Positive prompt (Settings)") }
+        if r.chatExtra?.isChat == true { why.append("the character's look, outfit and scene") }
+        if QualityTags.enabled { why.append("auto quality tags") }
+        if !plan.familyNotes.isEmpty { why.append("the model family's words") }
+        return ["Words added by the app: " + added.joined(separator: ", "),
+                "Why: " + (why.isEmpty ? "prompt rules" : why.joined(separator: ", "))]
     }
 }

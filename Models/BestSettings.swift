@@ -50,7 +50,9 @@ struct BestSettings: Codable, Equatable {
         add("sampler", "Sampler", sampler)
         add("scheduler", "Scheduler", scheduler)
         add("clipSkip", "CLIP skip", clipSkip.map { "\($0)" })
-        if let w = width, let h = height { add("size", "Size", "\(w)×\(h)") }
+        if let w = width, let h = height {
+            out.append(("Size", "\(w)×\(h)", (sources["size"] ?? "") + ((sources["size"] ?? "").contains("creator") ? " · from creator (\(w)×\(h)), adjusted to your ratio when applied" : "")))
+        }
         add("hires", "Hires fix", hiresScale.map { s in
             String(format: "×%g", s) + (hiresSteps.map { " · \($0) steps" } ?? "") + (hiresDenoise.map { String(format: " · denoise %g", $0) } ?? "")
                 + (hiresUpscaler.map { " · " + $0 } ?? "")
@@ -69,7 +71,12 @@ struct BestSettings: Codable, Equatable {
         if let v = cfg { s.cfgScale = v }
         if let v = sampler { s.sampler = ComfyNames.appSampler(v, scheduler: scheduler ?? "normal") }
         if let v = clipSkip { s.clipSkip = v }
-        if let w = width, let h = height { s.width = w; s.height = h }
+        if let w = width, let h = height {
+            // The creator's number of pixels in YOUR orientation and ratio (multiples of 16).
+            let adjusted = BestSettings.adjustedSize(width: w, height: h, toWidth: s.width, toHeight: s.height)
+            s.width = adjusted.0
+            s.height = adjusted.1
+        }
         if let sc = hiresScale, sc > 1 {
             s.hiresFix = true
             if let st = hiresSteps { s.hiresSteps = st }
@@ -211,6 +218,22 @@ enum BestSettingsFinder {
     /// Anything not found → the family defaults (hires per family; the face reference is
     /// never turned on here).
     static func fillFamilyDefaults(_ b: inout BestSettings) {
+        // Z-Image / Krea / Qwen: the app's built-in values for missing steps / sampler; no hires.
+        if PictureFamily.isNatural(b.file) {
+            let n = b.file.lowercased()
+            let krea: Bool = n.contains("krea")
+            let zimg: Bool = n.contains("z_image") || n.contains("zimage") || n.contains("z-image")
+            if krea || zimg {
+                let t: TurboModel = krea ? .krea : .zImage
+                if b.steps == nil { b.steps = t.steps; b.sources["steps"] = "built-in" }
+                if b.cfg == nil { b.cfg = 1; b.sources["cfg"] = "built-in" }
+                if b.sampler == nil { b.sampler = t.sampler; b.sources["sampler"] = "built-in" }
+                if b.scheduler == nil { b.scheduler = t.scheduler; b.sources["scheduler"] = "built-in" }
+            }
+            b.hiresScale = nil; b.hiresSteps = nil; b.hiresDenoise = nil; b.hiresUpscaler = nil
+            b.sources["hires"] = nil
+            return
+        }
         let fam: PictureFamily = b.family ?? PictureFamily.of(b.file)
         if b.hiresScale == nil { b.hiresScale = 1.5; b.sources["hires"] = "family default" }
         if b.hiresSteps == nil { b.hiresSteps = PictureFamily.hiresSteps }
@@ -442,5 +465,40 @@ enum BestSettingsStore {
         guard var b = BestSettingsFinder.builtIn((file as NSString).lastPathComponent) else { return nil }
         BestSettingsFinder.fillFamilyDefaults(&b)
         return b
+    }
+}
+
+extension BestSettings {
+    /// Same number of pixels as the creator's size, in the current aspect ratio and
+    /// orientation, rounded to multiples of 16.
+    static func adjustedSize(width w: Int, height h: Int, toWidth cw: Int, toHeight ch: Int) -> (Int, Int) {
+        let area = Double(w * h)
+        let ratio = Double(max(1, cw)) / Double(max(1, ch))
+        let nw = Int((area * ratio).squareRoot() / 16).clamped(to: 16...256) * 16
+        let nh = Int((area / ratio).squareRoot() / 16).clamped(to: 16...256) * 16
+        return (nw, nh)
+    }
+}
+
+private extension Int {
+    func clamped(to r: ClosedRange<Int>) -> Int { Swift.min(r.upperBound, Swift.max(r.lowerBound, self)) }
+}
+
+extension BestSettingsFinder {
+    /// Up to 5 matching model pages (Search again / Pick a different model page).
+    static func matches(file rawFile: String, lora: Bool) async -> [(id: Int, name: String)] {
+        let file = (rawFile as NSString).lastPathComponent
+        let stem = (file as NSString).deletingPathExtension
+        let q = stem.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? stem
+        guard let json = await get("https://civitai.com/api/v1/models?query=\(q)&types=\(lora ? "LORA" : "Checkpoint")&nsfw=true&limit=5") as? [String: Any],
+              let items = json["items"] as? [[String: Any]] else { return [] }
+        var out: [(id: Int, name: String)] = []
+        for item in items.prefix(5) {
+            for v in ((item["modelVersions"] as? [[String: Any]]) ?? []).prefix(2) {
+                guard let id = (v["id"] as? NSNumber)?.intValue else { continue }
+                out.append((id, ((item["name"] as? String) ?? "?") + " · " + ((v["name"] as? String) ?? "")))
+            }
+        }
+        return Array(out.prefix(5))
     }
 }

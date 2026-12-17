@@ -111,6 +111,20 @@ final class RecentPhotosStore: ObservableObject {
 /// Saves images to the photo library using add-only permission.
 enum PhotoSaver {
     static func save(fileURL: URL, completion: @escaping (Bool, String) -> Void) {
+        // Still the quick preview: wait for the full file (at most 2 minutes).
+        if FullFiles.isPending(fileURL.lastPathComponent) {
+            let started = Date()
+            func retry() {
+                if FullFiles.isPending(fileURL.lastPathComponent) && Date().timeIntervalSince(started) < 120 {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { retry() }
+                } else {
+                    FullFiles.done(fileURL.lastPathComponent)
+                    save(fileURL: fileURL, completion: completion)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { retry() }
+            return
+        }
         // A chat picture the person saved is kept when its chat is deleted.
         ChatPictureKeep.mark(fileURL.lastPathComponent)
         PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in

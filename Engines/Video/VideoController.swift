@@ -224,6 +224,7 @@ final class VideoController: ObservableObject {
             part.userPrompt = written.userPrompt
             part.strengthReason = made.reason
             part.triggerWords = written.triggers
+            part.promptSource = written.source
             part.loras = settings.loras(for: engine).map { (l: (name: String, strength: Double)) -> String in
                 PCLink.displayName(l.name) + " " + String(format: "%.2f", l.strength)
             }
@@ -264,6 +265,8 @@ final class VideoController: ObservableObject {
         var useEnhancer: Bool
         var motion: String?
         var triggers: [String] = []
+        /// "written by chat model" / "your text" / "fallback (reason)".
+        var source: String = "your text"
     }
 
     /// Empty prompt → written from the picture; otherwise "Improve my video prompt".
@@ -275,15 +278,26 @@ final class VideoController: ObservableObject {
         if typed.isEmpty && settings.emptyPrompt == .ltxEnhancer { w.useEnhancer = engine == .ltx }
         if wantsWrite {
             stage = "Writing prompt…"
+            let writeStart = Date()
             if let r = await VideoPromptWriter.compose(image: frame, idea: typed, character: job.character,
-                                                       history: job.history, previous: existing?.lastPrompt, engine: engine) {
+                                                       history: job.history, previous: existing?.lastPrompt, engine: engine),
+               !r.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 w.prompt = r.prompt
                 w.motion = r.motion
                 w.automatic = true
-            } else if typed.isEmpty {
-                w.useEnhancer = engine == .ltx
+                w.source = "written by chat model"
+            } else {
+                let why: String = Date().timeIntervalSince(writeStart) > 100 ? "the chat model timed out" : "the chat model didn't answer"
+                w.source = typed.isEmpty ? "fallback (" + why + ")" : "your text (" + why + ")"
             }
         }
+        // Never an empty prompt: your text, else a simple motion prompt from the picture's prompt.
+        if w.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            w.prompt = VideoController.fallbackPrompt(job, engine: engine)
+            if w.source == "your text" { w.source = "fallback (no prompt)" }
+        }
+        // First-frame strength "auto": the motion of the final prompt when the writer gave none.
+        if w.motion == nil { w.motion = VideoController.motion(of: w.prompt) }
         // Trigger words of the LoRAs that are on: NSFW-22 → "nsfwsks"; others from the Best
         // settings finder (cached). Added at the start; Info lists them.
         var triggers: [String] = []
@@ -400,14 +414,28 @@ final class VideoController: ObservableObject {
         mark("Download")
         progress = overall(0.96)
         let downloadStart = Date()
-        let data = try await client.download(file, preview: nil, timeout: 300)
+        // Downloading starts the moment the file is there; the card shows MB and speed.
+        let prefix = partPrefix
+        let base = progress
+        let data = try await client.download(file, timeout: 300) { [weak self] (got: Int64, total: Int64) in
+            Task { @MainActor in
+                guard let self = self else { return }
+                let secs = max(0.1, Date().timeIntervalSince(downloadStart))
+                let mb = Double(got) / 1_048_576
+                let totalText: String = total > 0 ? String(format: " / %.1f", Double(total) / 1_048_576) : ""
+                self.stage = prefix + String(format: "Downloading… %.1f%@ MB · %.1f MB/s", mb, totalText, mb / secs)
+                if total > 0 { self.progress = base + (0.99 - base) * Double(got) / Double(total) }
+            }
+        }
         let downloadTime = Date().timeIntervalSince(downloadStart)
+        let speed: Double = Double(data.count) / 1_048_576 / max(0.1, downloadTime)
         let ext: String = (file.filename as NSString).pathExtension.isEmpty ? "mp4" : (file.filename as NSString).pathExtension
         let clipURL = VideoStore.folder.appendingPathComponent(UUID().uuidString + "." + ext)
         try data.write(to: clipURL)
         let queueTime: Double = result.started.map { $0.timeIntervalSince(result.sent) } ?? 0
         let sampling: Double = result.sampling.map { result.finished.timeIntervalSince($0) } ?? result.finished.timeIntervalSince(result.sent)
-        return (clipURL, String(format: "queue %.1f s · sampling + decoding %.1f s · download %.1f s", queueTime, sampling, downloadTime))
+        return (clipURL, String(format: "queue %.1f s · sampling + decoding %.1f s · download %.1f s (%.1f MB, %.1f MB/s)",
+                                queueTime, sampling, downloadTime, Double(data.count) / 1_048_576, speed))
     }
 
     /// No websocket message for a while: read /queue every 2 s so the step and time stay right.
@@ -698,5 +726,30 @@ extension VideoController {
         case .decoding: return "Decoding"
         case .other: return "Other"
         }
+    }
+}
+
+extension VideoController {
+    /// A simple motion prompt when nothing else is there (built from the picture's prompt).
+    static func fallbackPrompt(_ job: VideoJob, engine: VideoEngine) -> String {
+        var scene = ""
+        if let id = job.sourceImageID,
+           let json = try? Data(contentsOf: AppPaths.generatedFolder.appendingPathComponent((id as NSString).deletingPathExtension + ".json")),
+           let obj = (try? JSONSerialization.jsonObject(with: json)) as? [String: Any],
+           let p = obj["prompt"] as? String {
+            scene = ScenePic.naturalSentence(p)
+        }
+        let motion = "She moves naturally: she breathes softly, shifts her weight, tilts her head and smiles at the camera, her hair moving slightly. The camera slowly pushes in."
+        let sound = engine == .ltx ? " Soft breathing and quiet room sound." : ""
+        return (scene.isEmpty ? "" : scene + " ") + motion + sound
+    }
+
+    /// "big" for turning, changing position, standing up, lying down, undressing; else "small".
+    static func motion(of prompt: String) -> String {
+        let p = prompt.lowercased()
+        let big: [String] = ["turns around", "turn around", "turns her", "stands up", "stand up", "lies down", "lie down",
+                             "lying down", "gets down", "kneels", "undress", "takes off", "strips", "removes her",
+                             "changes position", "rolls over", "walks", "spins", "bends over", "sits down"]
+        return big.contains { p.contains($0) } ? "big" : "small"
     }
 }

@@ -27,8 +27,19 @@ enum VideoPromptWriter {
     @MainActor
     static func write(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
                       previous: String?) async -> String? {
-        // Nothing goes to Ollama while a video is queued or running.
+        // Nothing goes to Ollama while a video is queued or running; then one request at a
+        // time with the chat model fully on the GPU (one retry after freeing ComfyUI).
         await VideoController.shared.waitIfBusy()
+        return await OllamaGate.shared.run { () async -> String? in
+            if let r = await writeRaw(image: image, idea: idea, character: character, history: history, previous: previous) { return r }
+            await OllamaGate.shared.freeComfy()
+            return await writeRaw(image: image, idea: idea, character: character, history: history, previous: previous)
+        }
+    }
+
+    @MainActor
+    private static func writeRaw(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
+                                 previous: String?) async -> String? {
         guard let srv = server() else { return nil }
         var user: String = ""
         if let c = character, !c.isAssistantChat {
@@ -52,7 +63,7 @@ enum VideoPromptWriter {
         var content: [[String: Any]] = [["type": "text", "text": user]]
         if let u = dataURL { content.append(["type": "image_url", "image_url": ["url": u]]) }
         let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 500, "temperature": 0.7,
-                                   "reasoning_effort": "none",
+                                   "reasoning_effort": "none", "options": ["num_gpu": 999],
                                    "messages": [["role": "system", "content": format], ["role": "user", "content": content]]]
         var request = URLRequest(url: srv.root.appendingPathComponent("v1/chat/completions"), timeoutInterval: 120)
         request.httpMethod = "POST"
@@ -116,6 +127,19 @@ extension VideoPromptWriter {
     @MainActor
     static func compose(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
                         previous: String?, engine: VideoEngine = .ltx) async -> (prompt: String, motion: String?)? {
+        // Free ComfyUI → chat model fully on the GPU → write (one retry after freeing again).
+        return await OllamaGate.shared.run { () async -> (prompt: String, motion: String?)? in
+            if let r = await composeRaw(image: image, idea: idea, character: character, history: history,
+                                        previous: previous, engine: engine) { return r }
+            await OllamaGate.shared.freeComfy()
+            return await composeRaw(image: image, idea: idea, character: character, history: history,
+                                    previous: previous, engine: engine)
+        }
+    }
+
+    @MainActor
+    private static func composeRaw(image: CGImage?, idea: String, character: ChatCharacter?, history: [String],
+                                   previous: String?, engine: VideoEngine) async -> (prompt: String, motion: String?)? {
         guard let srv = server() else { return nil }
         var user: String = ""
         if let c = character, !c.isAssistantChat {
@@ -134,7 +158,7 @@ extension VideoPromptWriter {
             content.append(["type": "image_url", "image_url": ["url": "data:image/jpeg;base64," + d.base64EncodedString()]])
         }
         let body: [String: Any] = ["model": srv.model, "stream": false, "max_tokens": 600, "temperature": 0.6,
-                                   "reasoning_effort": "none",
+                                   "reasoning_effort": "none", "options": ["num_gpu": 999],
                                    "messages": [["role": "system", "content": engine == .wan ? wanRules : rewriteRules], ["role": "user", "content": content]]]
         var request = URLRequest(url: srv.root.appendingPathComponent("v1/chat/completions"), timeoutInterval: 120)
         request.httpMethod = "POST"
