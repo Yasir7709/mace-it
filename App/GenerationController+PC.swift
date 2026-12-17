@@ -29,6 +29,10 @@ struct PCRequest {
     var chatExtra: ChatPictureExtra? = nil
     /// "Getting ready" steps measured before the job (e.g. the server check).
     var prepLines: [String] = []
+    /// Imagine Edit / Extend / img2img: built by the selected model's family (nil = not an edit).
+    var editRoute: PCEditRoute? = nil
+    /// "Z-Image Turbo can't edit pictures — using …" (Info).
+    var editNote: String? = nil
 }
 
 /// What the PC will be asked to do (worked out on the iPhone, before sending).
@@ -84,6 +88,14 @@ struct PCPlan {
 
     func graph(_ spec: ComfyJobSpec) throws -> [String: Any] {
         let g: [String: Any]
+        if let t = turbo, let l = qwenLists, let image = spec.imageName {
+            // Z-Image / Krea edit: their own loaders (never CheckpointLoaderSimple).
+            guard let eg = t.editGraph(lists: l, prompt: spec.positive, image: image, mask: spec.maskName,
+                                       width: spec.width, height: spec.height, seed: spec.seed, denoise: spec.denoise) else {
+                throw ComfyError(kind: .bad, message: "\(t.title)'s files aren't all on the server, so it can't edit this picture.")
+            }
+            return cloud ? ComfyWorkflow.toTemp(eg) : eg
+        }
         if let t = turbo, let l = qwenLists,
            let tg = t.graph(lists: l, prompt: spec.positive, width: spec.width, height: spec.height,
                             batch: spec.batch, seed: spec.seed) {
@@ -447,8 +459,10 @@ extension GenerationController {
         // new pictures (and chat "new" pictures with Qwen chosen) = Qwen text-to-image.
         // Chat pictures never use Imagine's Qwen / Z-Image / Krea model (always SDXL unless a Qwen edit).
         var qwenGen = false
+        // Edits follow the route worked out before sending (a fallback may be Qwen edit).
+        let wantsQwenEdit: Bool = r.editRoute.map { (e: PCEditRoute) -> Bool in e == .qwenEdit } ?? pc.usesQwenModel
         if qwen == nil, pc.lists.qwenReady, !isChat {
-            if pc.usesQwenModel, let photo = r.input?.cgImage, r.mask == nil {
+            if wantsQwenEdit, let photo = r.input?.cgImage, r.mask == nil {
                 qwen = r.text
                 imagePNG = PCImages.png(photo)
                 width = photo.width
@@ -478,10 +492,14 @@ extension GenerationController {
         }
         // Z-Image Turbo / Krea 2 Turbo (Imagine new pictures): their own recommended settings.
         var turbo: TurboModel? = nil
-        if !isChat, r.input == nil, qwen == nil, !qwenGen, let t = pc.turboModel {
+        let turboAllowed: Bool = r.input == nil || r.editRoute == .turbo
+        if !isChat, turboAllowed, qwen == nil, !qwenGen, let t = pc.turboModel {
             turbo = t
             // Its own sizes (1:1, 2:3, 3:2), else Imagine's shape at its default area.
-            if let own = ServerSizes.turbo(t).first(where: { $0.width == s.width && $0.height == s.height }) {
+            // (Edits: the picture's own size, set below.)
+            if r.input != nil {
+                // size set from the picture
+            } else if let own = ServerSizes.turbo(t).first(where: { $0.width == s.width && $0.height == s.height }) {
                 (width, height) = (own.width, own.height)
             } else {
                 (width, height) = t.size(width: s.width, height: s.height)
@@ -493,15 +511,20 @@ extension GenerationController {
             hires = false
             speedNote = "\(t.title) recommended settings: " + t.recommended
         }
-        if qwen != nil || qwenGen || chatImg2img || turbo != nil {
+        if qwen != nil || qwenGen || chatImg2img || (turbo != nil && r.input == nil) {
             // (size and upload set above)
         } else if let photo = r.input?.cgImage {
             canvas = photo
-            let work = EditSizing.working(for: CGSize(width: photo.width, height: photo.height), sdxl: xl, lowMemory: false)
-            let cappedWork = PCImages.capped(width: work.0, height: work.1, sdxl: xl)
-            // The PC prepares once per picture size: use the nearest standard size (the
-            // result is scaled back to the exact size and pasted with the soft seam).
-            (width, height) = PCImages.nearestTableSize(width: cappedWork.0, height: cappedWork.1, sdxl: xl)
+            if turbo != nil {
+                // Z-Image / Krea edit: the picture's own size, rounded to steps of 64.
+                (width, height) = PCEditSize.rounded64(width: photo.width, height: photo.height)
+            } else {
+                let work = EditSizing.working(for: CGSize(width: photo.width, height: photo.height), sdxl: xl, lowMemory: false)
+                let cappedWork = PCImages.capped(width: work.0, height: work.1, sdxl: xl)
+                // The PC prepares once per picture size: use the nearest standard size (the
+                // result is scaled back to the exact size and pasted with the soft seam).
+                (width, height) = PCImages.nearestTableSize(width: cappedWork.0, height: cappedWork.1, sdxl: xl)
+            }
             // The WHOLE canvas is sent (scaled, never cropped), so the model sees all of the
             // original as context. Extend: the new area is pre-filled with the stretched edge,
             // strongly blurred, so colours and light continue.
@@ -623,7 +646,8 @@ extension GenerationController {
                       faceShown: faceShown, qwenConfig: qwenConfig, familyNotes: familyNotes)
     }
 
-    func startOnPC(_ r: PCRequest) {
+    func startOnPC(_ request: PCRequest) {
+        var r: PCRequest = request
         let pc = PCLink.shared
         guard let client = pc.client else {
             failOnPC("Add your PC's address in Settings › Engine (e.g. 100.101.102.103:8188).", tag: r.tag)
@@ -632,16 +656,32 @@ extension GenerationController {
         // Chat pictures: always the server's SDXL checkpoint (same model every time, nothing reloads).
         let isChat: Bool = r.chatExtra?.isChat == true
         // Chat pictures and avatars: the character's model (Realistic → Lustify, Anime → WAI).
-        guard let model = r.chatExtra?.serverModel ?? (isChat ? pc.chatSDXLModel : pc.effectiveModel) else {
+        guard let selectedModel = r.chatExtra?.serverModel ?? (isChat ? pc.chatSDXLModel : pc.effectiveModel) else {
             failOnPC("No PC model yet. Open Settings › Engine and tap Test connection to read your PC's models.", tag: r.tag)
             return
         }
+        var model: String = selectedModel
+        // Edit / Extend / img2img from Imagine: built by the selected model's family (its own
+        // loaders); a family that can't edit falls back to Qwen edit or the last SDXL model.
+        if !isChat, r.input != nil, r.chatExtra?.qwenInstruction == nil {
+            let pick: (choice: PCEditChoice?, failure: String?) = PCEditRouter.choose(selected: selectedModel,
+                                                                                      hasMask: r.mask != nil, pc: pc)
+            guard let c = pick.choice else {
+                failOnPC(pick.failure ?? "This model can't edit pictures.", tag: r.tag)
+                return
+            }
+            r.editRoute = c.route
+            r.editNote = c.note
+            model = c.model
+            if let n = c.note { notice = n }
+        }
         // Z-Image / Krea: the nodes must exist on this server's ComfyUI.
-        if !isChat, r.input == nil, let t = pc.turboModel, let missing = t.missingMessage(pc.lists) {
+        if !isChat, r.input == nil || r.editRoute == .turbo, let t = pc.turboModel, let missing = t.missingMessage(pc.lists) {
             failOnPC(missing + ".", tag: r.tag)
             return
         }
-        let plan = planForPC(r, model: model, pc: pc)
+        var plan: PCPlan = planForPC(r, model: model, pc: pc)
+        if let n = r.editNote { plan.familyNotes.insert(n, at: 0) }
         jobs = (0..<plan.count).map { (i: Int) -> GenerationJob in
             GenerationJob(index: i, seed: plan.baseSeed &+ UInt32(i), total: plan.spec.steps)
         }
@@ -653,8 +693,10 @@ extension GenerationController {
         statusText = "Sending to your PC…"
         errorMessage = nil
         isGenerating = true
+        let sendRequest: PCRequest = r
+        let sendPlan: PCPlan = plan
         runTask = Task { [weak self] in
-            await self?.runOnPC(r, client: client, plan: plan)
+            await self?.runOnPC(sendRequest, client: client, plan: sendPlan)
         }
     }
 
@@ -738,6 +780,17 @@ extension GenerationController {
                 statusText = "Building workflow…"
                 let built = Date()
                 let graph: [String: Any] = try plan.graph(spec)
+                // Every model name must be in the server's list for its loader (a clear message
+                // with the name instead of ComfyUI's raw error). Saved lists may be old: read once more.
+                if ComfyModelCheck.firstMissing(graph, lists: PCLink.shared.lists) != nil {
+                    statusText = "Checking the server's models…"
+                    let fresh: ComfyLists? = try? await client.lists()
+                    if let f = fresh, let still = ComfyModelCheck.firstMissing(graph, lists: f) {
+                        PCLink.shared.refreshListsSoon()
+                        throw ComfyError(kind: .comfy, message: PCEditRouter.missingModelMessage(still.name, loader: still.loader,
+                                                                                                  server: plan.serverName))
+                    }
+                }
                 let buildLine = String(format: "Building the workflow: %.2f s", Date().timeIntervalSince(built))
                 // Warm-ups waiting in the queue leave it; one running for another engine stops.
                 statusText = "Checking the server queue…"

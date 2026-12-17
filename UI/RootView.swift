@@ -93,7 +93,10 @@ struct RootView: View {
             .sheet(isPresented: $app.showExtendEditor) { extendEditorSheet }
             .fullScreenCover(isPresented: $app.showMaskEditor) { maskEditorCover }
             .fullScreenCover(isPresented: $app.showCamera) {
-                CameraPicker { (image: UIImage) in app.attach(image) }
+                CameraPicker { (image: UIImage) in
+                    app.attach(image)
+                    app.uploadChoicePending = true
+                }
                     .ignoresSafeArea()
             }
             .modifier(VideoSheetsHost())
@@ -216,6 +219,7 @@ struct RootView: View {
             if let data = try? await newItem.loadTransferable(type: Data.self),
                let image = UIImage(data: data) {
                 app.attach(image, data: data)
+                app.uploadChoicePending = true
             } else {
                 app.showToast("Couldn't load that photo")
             }
@@ -230,6 +234,7 @@ struct RootView: View {
         if accessed { url.stopAccessingSecurityScopedResource() }
         if let data = data, let image = UIImage(data: data) {
             app.attach(image, data: data)
+            app.uploadChoicePending = true
         } else {
             app.showToast("Couldn't open that image")
         }

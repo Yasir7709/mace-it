@@ -415,6 +415,10 @@ struct ComfyClient: Sendable {
                 let cls = (n["class_type"] as? String) ?? "node"
                 for e in errs.prefix(2) {
                     let detail = (e["details"] as? String) ?? (e["message"] as? String) ?? ""
+                    // A missing model: say which one instead of the raw list.
+                    if let clear = ComfyModelCheck.friendly(detail, node: cls) {
+                        return clear
+                    }
                     parts.append("\(cls): \(detail)")
                 }
             }

@@ -92,6 +92,10 @@ struct ComposerView: View {
 // Split into small pieces so older compilers (Xcode 16.4) type-check it quickly.
 private var composerBox: some View {
     VStack(alignment: .leading, spacing: 12) {
+        if app.uploadChoicePending && app.attachedImage != nil {
+            UploadChoiceRow()
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
         if let image = app.attachedImage {
             AttachmentRow(image: image)
                 .transition(.move(edge: .bottom).combined(with: .opacity))
@@ -762,6 +766,7 @@ struct AttachmentRow: View {
         HStack(spacing: 6) {
             pillButton(paintTitle, icon: "paintbrush.pointed") { app.showMaskEditor = true }
             pillButton("Extend", icon: "arrow.up.left.and.arrow.down.right") { app.showExtendEditor = true }
+            AttachmentAnimatePill(image: app.extendOriginal ?? image)
             if app.maskImage != nil {
                 removeAreaButton
             }

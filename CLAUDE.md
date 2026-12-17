@@ -54,6 +54,13 @@ code: it must compile on the first try. Update the app, never rewrite it; README
 - Find best settings: creator's text → creator's pictures → family defaults; auto-apply on model
   switch (default on); Civitai / Brave keys in the Keychain.
 - Never put the user's personal data in requests; API keys only in the Keychain.
+- Imagine edits (Edit / Extend / img2img) go by the selected model's family (`App/PCEditRoute.swift`):
+  SDXL = checkpoint, Qwen = Qwen edit (no mask), Z-Image / Krea = own loaders (`TurboEdit.swift`,
+  picture's own size rounded to 64). Can't edit → "<model> can't edit pictures — using <fallback>"
+  (Qwen edit, else last SDXL). Every graph's model names are checked against the server lists
+  (`ComfyModelCheck`) before sending; ComfyUI "not in [...]" errors are rewritten with the name.
+- Animate works for every picture: viewer bar, long-press menus, chat, and uploads (after picking:
+  Edit / Extend / Animate row, `UI/UploadChoiceViews.swift`; the picture is saved to Caches first).
 
 ## Swift files over ~800 lines (split before growing)
 

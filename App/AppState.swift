@@ -33,6 +33,8 @@ final class AppState: ObservableObject {
     @Published var showQueue: Bool = false
     /// Prompt of the gallery image being edited (used for the automatic prompt).
     @Published var attachedSourcePrompt: String?
+    /// A picture was just picked from Photos / Files / the camera: ask Edit, Extend or Animate.
+    @Published var uploadChoicePending: Bool = false
     /// On-device description of the attached photo (for the automatic prompt).
     @Published var autoPromptDescription: String?
     /// Used to find the saved prompt of gallery images picked from Photos / Files.
@@ -75,6 +77,7 @@ final class AppState: ObservableObject {
             maskStrokes = []
             extendOriginal = nil
             mode = .edit
+            uploadChoicePending = false
             tab = .imagine
         }
         autoPromptDescription = nil
@@ -113,6 +116,7 @@ final class AppState: ObservableObject {
         withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
             attachedImage = nil
             mode = .generate
+            uploadChoicePending = false
             maskImage = nil
             maskStrokes = []
             extendOriginal = nil

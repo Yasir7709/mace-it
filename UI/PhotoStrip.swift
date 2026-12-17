@@ -42,8 +42,8 @@ struct PhotoStrip: View {
                                         // Small files only: read the saved prompt (PNGs made here).
                                         photos.originalData(for: photo.asset) { data in
                                             app.attach(image, data: (data?.count ?? 0) < 40_000_000 ? data : nil)
+                                            app.uploadChoicePending = true
                                         }
-                                        app.showToast("Edit Picture: describe the change")
                                     }
                                 }
                             }
