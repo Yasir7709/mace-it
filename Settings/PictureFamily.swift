@@ -41,7 +41,7 @@ enum PictureFamily: String, Codable {
 
     /// Illustrious: off unless turned on by hand. SDXL photo: on at 0.45.
     var faceRefDefault: Bool { !isIllustrious }
-    var faceWeight: Double { isIllustrious ? 0.35 : 0.45 }
+    var faceWeight: Double { RulesStore.shared.double(isIllustrious ? "num.face.weight.illustrious" : "num.face.weight.other") }
     /// End at this share of the steps (Illustrious 60 %).
     var faceEnd: Double { isIllustrious ? 0.6 : 1.0 }
     var faceWeightType: String { isIllustrious ? "ease in-out" : "standard" }
@@ -55,8 +55,8 @@ enum PictureFamily: String, Codable {
         case .sdxlPhoto, .natural: return "4x-UltraSharp"
         }
     }
-    var hiresDenoise: Double { self == .sdxlPhoto ? 0.35 : 0.4 }
-    static let hiresSteps = 20
+    var hiresDenoise: Double { RulesStore.shared.double(self == .sdxlPhoto ? "num.hires.denoise.sdxlPhoto" : "num.hires.denoise.other") }
+    static var hiresSteps: Int { RulesStore.shared.int("num.hires.steps") }
 
     /// The family's upscaler on the server; missing → RealESRGAN_x4plus (with a note).
     func upscaler(_ l: ComfyLists) -> (file: String?, note: String?) {

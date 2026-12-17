@@ -19,7 +19,7 @@ struct WanSettings: Codable, Hashable {
     var lightningMotion: Double = 0.0
     var negative: String = WanSettings.defaultNegative
 
-    static let defaultNegative = "blurry, low quality, static, still image, distorted, deformed, bad anatomy, extra limbs, watermark, text"
+    static var defaultNegative: String { RulesStore.shared.text("video.wan.negative") }
     static let recommended = WanSettings()
 
     /// Quality presets (shift 8, Lightning on the detail stage always 1.0).
@@ -83,7 +83,7 @@ extension VideoSettings {
             w.negative = wanValues.negative
             wanValues = w
         } else {
-            megapixels = name == "Fast" ? 0.5 : (name == "High" ? 1.2 : 0.9)
+            megapixels = RulesStore.shared.double(name == "Fast" ? "video.ltx.mp.fast" : (name == "High" ? "video.ltx.mp.high" : "video.ltx.mp.default"))
         }
     }
 
@@ -149,15 +149,15 @@ struct WanJob {
 }
 
 enum WanWorkflow {
-    static let highUnet = "wan2.2_i2v_high_noise_14B_fp8_scaled.safetensors"
-    static let lowUnet = "wan2.2_i2v_low_noise_14B_fp8_scaled.safetensors"
-    static let highLightning = "wan2.2_i2v_lightx2v_4steps_lora_v1_high_noise.safetensors"
-    static let lowLightning = "wan2.2_i2v_lightx2v_4steps_lora_v1_low_noise.safetensors"
-    static let textEncoder = "umt5_xxl_fp8_e4m3fn_scaled.safetensors"
-    static let vae = "wan_2.1_vae.safetensors"
+    static var highUnet: String { RulesStore.shared.text("model.wan.highUnet") }
+    static var lowUnet: String { RulesStore.shared.text("model.wan.lowUnet") }
+    static var highLightning: String { RulesStore.shared.text("model.wan.highLightning") }
+    static var lowLightning: String { RulesStore.shared.text("model.wan.lowLightning") }
+    static var textEncoder: String { RulesStore.shared.text("model.wan.textEncoder") }
+    static var vae: String { RulesStore.shared.text("model.wan.vae") }
     static let modelName = "Wan 2.2 i2v 14B (fp8)"
-    static let fps = 16
-    static let frames = 81
+    static var fps: Int { RulesStore.shared.int("video.wan.fps") }
+    static var frames: Int { RulesStore.shared.int("video.wan.frames") }
 
     static let nodes: [String] = ["UNETLoader", "LoraLoaderModelOnly", "ModelSamplingSD3", "CLIPLoader", "VAELoader",
                                   "LoadImage", "CLIPTextEncode", "WanImageToVideo", "KSamplerAdvanced", "VAEDecode",

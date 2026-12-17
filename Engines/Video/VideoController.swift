@@ -352,9 +352,15 @@ final class VideoController: ObservableObject {
         } else if existing == nil, settings.strengthAuto {
             reason = "auto: motion unknown, manual value"
         }
-        let ltx = LTXJob(imageName: name, aspectOption: aspect, prompt: written.prompt, useEnhancer: written.useEnhancer,
+        // app fix › LTX templates and workflow.
+        let ltxPrompt: String = DevPromptTemplates.apply(key: "ltx", positive: written.prompt, negative: "", facts: nil,
+                                                         userText: job.prompt).positive
+        let ltx = LTXJob(imageName: name, aspectOption: aspect, prompt: ltxPrompt, useEnhancer: written.useEnhancer,
                          settings: settings, strength: strength, seed1: seed1, seed2: seed2)
-        let out = try await send(LTXWorkflow.graph(ltx), client: client, part: 0, parts: 1)
+        let ltxGraph: [String: Any] = DevJobs.prepare(LTXWorkflow.graph(ltx), kind: .ltx,
+                                                      values: ["prompt": ltxPrompt, "image": name, "seed": Int(seed1)]).graph
+        SentJobStore.shared.begin(.ltx, graph: ltxGraph)
+        let out = try await send(ltxGraph, client: client, part: 0, parts: 1)
         return (out.clip, (seed1, seed2), strength, reason, out.timing)
     }
 
@@ -378,9 +384,20 @@ final class VideoController: ObservableObject {
             let name = try await client.uploadRetrying(png: png, name: "maceit-wan-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                        temp: true)
             videoCleanup.addUpload(name)
-            let wan = WanJob(imageName: name, width: size.0, height: size.1, prompt: prompt, settings: settings.wanValues,
+            // app fix › Wan templates and workflow.
+            let wanText: (positive: String, negative: String) = DevPromptTemplates.apply(key: "wan", positive: prompt,
+                                                                                         negative: settings.wanValues.negative,
+                                                                                         facts: nil, userText: job.prompt)
+            var wanValues = settings.wanValues
+            wanValues.negative = wanText.negative
+            let wan = WanJob(imageName: name, width: size.0, height: size.1, prompt: wanText.positive, settings: wanValues,
                              seed: seed &+ UInt32(p), loras: loras)
-            let out = try await send(WanWorkflow.graph(wan), client: client, part: p, parts: parts)
+            let wanGraph: [String: Any] = DevJobs.prepare(WanWorkflow.graph(wan), kind: .wan,
+                                                          values: ["prompt": wanText.positive, "negative": wanText.negative, "image": name,
+                                                                   "seed": Int(seed &+ UInt32(p)), "width": size.0, "height": size.1,
+                                                                   "frames": WanWorkflow.frames, "fps": WanWorkflow.fps]).graph
+            SentJobStore.shared.begin(.wan, graph: wanGraph)
+            let out = try await send(wanGraph, client: client, part: p, parts: parts)
             timings.append((parts > 1 ? "part \(p + 1): " : "") + out.timing)
             if let prev = joined {
                 stage = "Joining…"
@@ -484,6 +501,7 @@ final class VideoController: ObservableObject {
             e.seconds = await VideoFrames.duration(joined)
             e.parts.append(part)
             VideoStore.shared.update(e)
+            SentJobStore.shared.attachCurrent(to: "video-" + e.id)
             return e
         }
         let size: CGSize = await VideoController.pixelSize(clip) ?? CGSize(width: frame.width, height: frame.height)
@@ -493,6 +511,7 @@ final class VideoController: ObservableObject {
                              conversationID: job.conversationID, characterName: job.character?.name,
                              sourceImageID: job.sourceImageID, settings: settings)
         VideoStore.shared.add(item)
+        SentJobStore.shared.attachCurrent(to: "video-" + item.id)
         return item
     }
 

@@ -8,7 +8,7 @@ extension ScenePic {
         "penetration", "missionary", "doggystyle", "doggy style", "cowgirl", "reverse cowgirl", "riding", "straddling",
         "penis", "cock", "dick", "touching him", "his penis", "your penis", "sucking", "licking penis", "cum", "cumshot",
         "mating press", "spooning", "grinding"]
-    private static let conflictingFraming: [String] = ["cowboy shot", "front view", "face view", "portrait", "selfie",
+    static let conflictingFramingBuiltIn: [String] = ["cowboy shot", "front view", "face view", "portrait", "selfie",
                                                        "upper body", "face focus", "from front"]
 
     static func involvesUser(_ text: String) -> Bool {
@@ -54,4 +54,9 @@ extension ScenePic {
         }
         return kept.joined(separator: ", ")
     }
+}
+
+extension ScenePic {
+    /// Editable in Settings › Advanced › app fix (list.ScenePic.conflictingFraming).
+    static var conflictingFraming: [String] { RulesStore.shared.list("list.ScenePic.conflictingFraming") }
 }

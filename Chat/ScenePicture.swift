@@ -160,12 +160,12 @@ enum ScenePic {
         return lines.joined(separator: "\n")
     }
 
-    private static let locationWords: [String] = ["bedroom", "bathroom", "kitchen", "living room", "office", "beach", "pool",
+    static let locationWordsBuiltIn: [String] = ["bedroom", "bathroom", "kitchen", "living room", "office", "beach", "pool",
                                                   "park", "street", "car", "gym", "cafe", "restaurant", "bar", "hotel",
                                                   "forest", "garden", "balcony", "studio", "classroom", "outdoors", "indoors",
                                                   "room", "shower", "bed", "sofa", "couch"]
     private static let timeWords: [String] = ["night", "evening", "morning", "sunset", "sunrise", "daytime", "day", "dusk", "dawn"]
-    private static let outfitWords: [String] = ["dress", "shirt", "top", "skirt", "jeans", "shorts", "bikini", "swimsuit",
+    static let outfitWordsBuiltIn: [String] = ["dress", "shirt", "top", "skirt", "jeans", "shorts", "bikini", "swimsuit",
                                                 "lingerie", "bra", "panties", "hoodie", "jacket", "sweater", "uniform",
                                                 "pajamas", "robe", "towel", "nude", "naked", "leggings", "stockings",
                                                 "heels", "suit", "tank top", "crop top", "outfit", "wearing"]
@@ -190,7 +190,7 @@ enum ScenePic {
         return out
     }
 
-    private static let viewWords: [String] = ["from behind", "back view", "from back", "from side", "side view", "profile",
+    static let viewWordsBuiltIn: [String] = ["from behind", "back view", "from back", "from side", "side view", "profile",
                                               "front view", "from front", "from above", "from below", "looking back",
                                               "looking at viewer", "close-up", "closeup", "lower body", "upper body",
                                               "full body", "cowboy shot", "portrait", "ass focus", "breast focus",
@@ -297,7 +297,7 @@ extension ScenePic {
         "another position", "change position", "switch position", "different position", "lying on back", "on back",
         "lying on stomach", "legs up", "legs over head"]
     /// Undressing, nudity or a clothing change in the same pose → "remix".
-    private static let nudityWords: [String] = [
+    static let nudityWordsBuiltIn: [String] = [
         "nude", "naked", "topless", "bottomless", "undress", "undressing", "undressed", "strip", "stripping",
         "take off", "takes off", "taking off", "took off", "remove", "removes", "removing", "lingerie", "underwear",
         "panties", "bra", "nipples", "breasts", "bare", "no clothes", "without clothes", "clothes off", "change into",
@@ -448,7 +448,7 @@ extension ScenePic {
         return kept.joined(separator: ", ")
     }
 
-    private static let qualityWords: [String] = ["masterpiece", "best quality", "high quality", "amazing quality",
+    static let qualityWordsBuiltIn: [String] = ["masterpiece", "best quality", "high quality", "amazing quality",
                                                  "very aesthetic", "absurdres", "highres", "newest", "ultra detailed",
                                                  "score_9", "score_8_up", "score_7_up", "score 9", "score 8 up",
                                                  "score 7 up", "8k", "4k", "hdr"]
@@ -537,4 +537,29 @@ extension ScenePic {
             return (dedupeTags(([pic.text] + kept).joined(separator: ", ")), [], state)
         }
     }
+}
+
+extension ScenePic {
+    /// Editable in Settings › Advanced › app fix (list.ScenePic.locationWords).
+    static var locationWords: [String] { RulesStore.shared.list("list.ScenePic.locationWords") }
+}
+
+extension ScenePic {
+    /// Editable in Settings › Advanced › app fix (list.ScenePic.outfitWords).
+    static var outfitWords: [String] { RulesStore.shared.list("list.ScenePic.outfitWords") }
+}
+
+extension ScenePic {
+    /// Editable in Settings › Advanced › app fix (list.ScenePic.viewWords).
+    static var viewWords: [String] { RulesStore.shared.list("list.ScenePic.viewWords") }
+}
+
+extension ScenePic {
+    /// Editable in Settings › Advanced › app fix (list.ScenePic.nudityWords).
+    static var nudityWords: [String] { RulesStore.shared.list("list.ScenePic.nudityWords") }
+}
+
+extension ScenePic {
+    /// Editable in Settings › Advanced › app fix (list.ScenePic.qualityWords).
+    static var qualityWords: [String] { RulesStore.shared.list("list.ScenePic.qualityWords") }
 }

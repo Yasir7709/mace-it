@@ -59,6 +59,14 @@ code: it must compile on the first try. Update the app, never rewrite it; README
   picture's own size rounded to 64). Can't edit → "<model> can't edit pictures — using <fallback>"
   (Qwen edit, else last SDXL). Every graph's model names are checked against the server lists
   (`ComfyModelCheck`) before sending; ComfyUI "not in [...]" errors are rewritten with the name.
+- "app fix" = developer control panel (code 4488). Everything a job uses lives in `RulesStore`
+  (`RuleDefaults` + `RuleDefaultsDev`), 9 sections, search, edited dot, Reset, Export/Import.
+  Built-in constants/lists became `static var X { RulesStore.shared… }` (lists keep `XBuiltIn`).
+  Final prompt templates per family (`DevPromptTemplates`, originals "{prompt}"/"{negative}" = no
+  change); chat model overrides (`DevChatOverrides`); workflow JSON per job kind (`DevJobs.prepare`,
+  {{placeholders}}, originals saved in DevOriginals); Preview (`DevPreviewBuilder` = real planner,
+  nothing sent); Info › Edit & resend (`SentJobStore` keeps graph + uploads per item, `DevResend`).
+  New defaults must reproduce the old output exactly. Adults-only rules stay hard-coded.
 - Animate works for every picture: viewer bar, long-press menus, chat, and uploads (after picking:
   Edit / Extend / Animate row, `UI/UploadChoiceViews.swift`; the picture is saved to Caches first).
 

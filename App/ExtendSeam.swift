@@ -9,9 +9,9 @@ import CoreImage
 /// second version over it.
 enum ExtendSeam {
     /// Width of the context band on the original side (px at the working size).
-    static let bandPx: Int = 40
+    static var bandPx: Int { RulesStore.shared.int("num.extend.bandPx") }
     /// The band changes this much compared with the new area (≈ denoise 0.4 there).
-    static let bandStrength: Float = 0.4
+    static var bandStrength: Float { Float(RulesStore.shared.double("num.extend.bandStrength")) }
 
     /// true = new area (mask > 0.5), at width × height.
     static func newArea(_ mask: CGImage, width: Int, height: Int) -> [Bool]? {
@@ -264,8 +264,8 @@ enum ExtendQuality: String, CaseIterable {
 /// feathered paste-back (the original stays exactly as it was outside the band).
 enum ExtendBlend {
     /// Overlap into the original and feather width, in canvas pixels.
-    static let overlapPx: Int = 48
-    static let featherPx: Int = 48
+    static var overlapPx: Int { RulesStore.shared.int("num.extend.overlapPx") }
+    static var featherPx: Int { RulesStore.shared.int("num.extend.featherPx") }
 
     /// Mask at width × height: the new area + `overlap` px of the original next to it.
     static func overlapMask(_ mask: CGImage, width: Int, height: Int, overlap: Int) -> CGImage? {

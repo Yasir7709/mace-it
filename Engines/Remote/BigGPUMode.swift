@@ -7,7 +7,7 @@ import Foundation
 @MainActor
 enum BigGPUMode {
     /// 80 GB in GiB as ComfyUI reports it (a 96 GB card shows ~95.6 GiB, a 32 GB one ~31.4).
-    static let thresholdGiB: Double = 74.5
+    static var thresholdGiB: Double { RulesStore.shared.double("num.bigGPU.thresholdGiB") }
 
     /// Remembers a server's total VRAM (bytes) from /system_stats.
     static func remember(_ key: String, bytes: Int64) {

@@ -23,13 +23,14 @@ enum TurboModel: String, CaseIterable {
 
     var title: String { self == .zImage ? "Z-Image Turbo" : "Krea 2 Turbo" }
     var engine: ServerEngine { self == .zImage ? .zImage : .krea }
-    var unetFile: String { self == .zImage ? "z_image_turbo_bf16.safetensors" : "krea2_turbo_fp8_scaled.safetensors" }
-    var clipFile: String { self == .zImage ? "qwen_3_4b_fp8_mixed.safetensors" : "qwen3vl_4b_fp8_scaled.safetensors" }
+    private var ruleKey: String { self == .zImage ? "model.zImage." : "model.krea." }
+    var unetFile: String { RulesStore.shared.text(ruleKey + "unet") }
+    var clipFile: String { RulesStore.shared.text(ruleKey + "clip") }
     var clipType: String { self == .zImage ? "lumina2" : "krea2" }
-    var vaeFile: String { self == .zImage ? "ae.safetensors" : "qwen_image_vae.safetensors" }
-    var steps: Int { self == .zImage ? 9 : 8 }
-    var sampler: String { self == .zImage ? "res_multistep" : "euler" }
-    var scheduler: String { "simple" }
+    var vaeFile: String { RulesStore.shared.text(ruleKey + "vae") }
+    var steps: Int { max(1, RulesStore.shared.int(ruleKey + "steps")) }
+    var sampler: String { RulesStore.shared.text(ruleKey + "sampler") }
+    var scheduler: String { RulesStore.shared.text("model.turbo.scheduler") }
     var defaultSize: (Int, Int) { self == .zImage ? (1088, 1632) : (960, 1440) }
 
     /// The nodes the graph needs (checked against the cached /object_info before sending).

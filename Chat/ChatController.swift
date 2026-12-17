@@ -780,7 +780,7 @@ final class ChatController: ObservableObject {
     }
 
     /// Vision models read the whole chat in one go: keep it to about this many characters.
-    nonisolated static let visionContextCharacters: Int = 6000
+    nonisolated static var visionContextCharacters: Int { RulesStore.shared.int("num.chat.visionContext") }
 
     /// "[she sent a photo: mirror selfie in her bedroom]" (a few words of its prompt).
     nonisolated static func photoNote(_ e: ChatEntry) -> String? {
@@ -2252,4 +2252,11 @@ extension ChatController {
             }
         }
     }
+}
+
+extension ChatController {
+    /// app fix › Preview and Info › Edit & resend: the same stores real jobs use.
+    var previewGenerator: GenerationController? { generator }
+    var previewSettings: GenerationSettings? { settingsStore?.settings }
+    var previewGallery: GalleryStore? { gallery }
 }

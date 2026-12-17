@@ -41,7 +41,7 @@ enum AssistantMode: String, CaseIterable, Identifiable {
     }
 
     /// Thinking is capped; at the cap the model is asked to answer now.
-    static let thinkingCap: Int = 1500
+    static var thinkingCap: Int { RulesStore.shared.int("num.chat.thinkingCap") }
 }
 
 /// Settings › Chat › Assistant: instructions, memory and the mode (Assistant chats only;

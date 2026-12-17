@@ -15,10 +15,10 @@ enum QualityTags {
         set { UserDefaults.standard.set(newValue, forKey: key) }
     }
 
-    static let ponyPositive: [String] = ["score_9", "score_8_up", "score_7_up"]
-    static let ponyNegative: [String] = ["score_4", "score_5", "score_6"]
-    static let animePositive: [String] = ["masterpiece", "best quality", "amazing quality", "very aesthetic", "absurdres"]
-    static let animeNegative: [String] = ["bad quality", "worst quality", "worst detail", "lowres", "sketch", "bad anatomy",
+    static let ponyPositiveBuiltIn: [String] = ["score_9", "score_8_up", "score_7_up"]
+    static let ponyNegativeBuiltIn: [String] = ["score_4", "score_5", "score_6"]
+    static let animePositiveBuiltIn: [String] = ["masterpiece", "best quality", "amazing quality", "very aesthetic", "absurdres"]
+    static let animeNegativeBuiltIn: [String] = ["bad quality", "worst quality", "worst detail", "lowres", "sketch", "bad anatomy",
                                           "bad hands", "extra fingers", "watermark", "signature"]
 
     /// The family from the model's name (and its SDXL style). Realistic models first, so
@@ -63,4 +63,24 @@ enum QualityTags {
             : (base.isEmpty ? "" : base + ", ") + missingNeg.joined(separator: ", ")
         return (newPositive, newNegative)
     }
+}
+
+extension QualityTags {
+    /// Editable in Settings › Advanced › app fix (list.QualityTags.ponyPositive).
+    static var ponyPositive: [String] { RulesStore.shared.list("list.QualityTags.ponyPositive") }
+}
+
+extension QualityTags {
+    /// Editable in Settings › Advanced › app fix (list.QualityTags.ponyNegative).
+    static var ponyNegative: [String] { RulesStore.shared.list("list.QualityTags.ponyNegative") }
+}
+
+extension QualityTags {
+    /// Editable in Settings › Advanced › app fix (list.QualityTags.animePositive).
+    static var animePositive: [String] { RulesStore.shared.list("list.QualityTags.animePositive") }
+}
+
+extension QualityTags {
+    /// Editable in Settings › Advanced › app fix (list.QualityTags.animeNegative).
+    static var animeNegative: [String] { RulesStore.shared.list("list.QualityTags.animeNegative") }
 }

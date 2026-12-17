@@ -148,7 +148,7 @@ final class GenerationController: ObservableObject {
     @Published private(set) var queue: [QueuedGeneration] = []
     /// True while the app is in the background: the next job waits for the app to return.
     @Published private(set) var queuePaused = false
-    static let maxQueue = 10
+    static var maxQueue: Int { RulesStore.shared.int("num.queue.max") }
     weak var queueGallery: GalleryStore?
     /// "Upscale" requests waiting for the current image to finish.
     @Published fileprivate(set) var pendingUpscales: [UpscaleRequest] = []

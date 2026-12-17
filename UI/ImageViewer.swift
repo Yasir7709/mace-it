@@ -569,6 +569,10 @@ struct MetadataSheet: View {
         VStack(spacing: 0) {
             SheetHeader(title: "Info") { dismiss() }
             List {
+                Section {
+                    EditResendEntry(picture: item, video: nil)
+                        .listRowBackground(Color.clear)
+                }
                 upscaleSection
                 promptSection
                 settingsSection

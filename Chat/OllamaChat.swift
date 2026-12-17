@@ -34,6 +34,8 @@ extension PCChat {
                                    "options": ["num_gpu": 999, "num_predict": r.maxTokens,
                                                "temperature": r.temperature, "top_p": r.topP]]
         if let t = think { body["think"] = t }
+        // app fix › Chat: model name, temperature, top_p, context, reply length, keep-alive.
+        DevChatOverrides.apply(&body, native: true, ollama: true)
         return body
     }
 

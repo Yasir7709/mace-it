@@ -35,9 +35,9 @@ enum PromptHelper {
     NEGATIVE: ...
     """
 
-    static let realisticQuality: [String] = ["photorealistic", "realistic", "raw photo", "natural skin texture", "detailed face",
+    static let realisticQualityBuiltIn: [String] = ["photorealistic", "realistic", "raw photo", "natural skin texture", "detailed face",
                                               "sharp focus", "masterpiece", "best quality", "amazing quality", "very aesthetic", "absurdres"]
-    static let animeQuality: [String] = ["anime", "masterpiece", "best quality", "amazing quality", "very aesthetic", "absurdres", "newest"]
+    static let animeQualityBuiltIn: [String] = ["anime", "masterpiece", "best quality", "amazing quality", "very aesthetic", "absurdres", "newest"]
 
     static let realisticNegative: String = "worst quality, bad quality, low quality, lowres, blurry, jpeg artifacts, bad anatomy, bad hands, extra fingers, missing fingers, fused fingers, deformed face, bad eyes, cartoon, anime, 3d render, drawing, watermark, signature, text"
     static let animeNegative: String = "worst quality, bad quality, low quality, lowres, bad anatomy, bad hands, extra fingers, missing fingers, blurry, jpeg artifacts, watermark, signature, text, realistic, photo"
@@ -253,4 +253,14 @@ extension PromptHelper {
         get { HelperStyle(rawValue: UserDefaults.standard.string(forKey: "helper.style") ?? "") ?? .auto }
         set { UserDefaults.standard.set(newValue.rawValue, forKey: "helper.style") }
     }
+}
+
+extension PromptHelper {
+    /// Editable in Settings › Advanced › app fix (list.PromptHelper.realisticQuality).
+    static var realisticQuality: [String] { RulesStore.shared.list("list.PromptHelper.realisticQuality") }
+}
+
+extension PromptHelper {
+    /// Editable in Settings › Advanced › app fix (list.PromptHelper.animeQuality).
+    static var animeQuality: [String] { RulesStore.shared.list("list.PromptHelper.animeQuality") }
 }

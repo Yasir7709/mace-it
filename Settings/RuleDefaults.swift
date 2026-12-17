@@ -2,14 +2,17 @@ import Foundation
 
 /// The built-in defaults of every editable rule (Settings › Advanced › app fix).
 enum RuleDefaults {
-    static var all: [RuleItem] { chat + imagine }
+    static var all: [RuleItem] { cached }
+    private static let cached: [RuleItem] = chat + imagine + RuleDefaultsDev.all
 
     private static func c(_ id: String, _ title: String, _ why: String, _ text: String) -> RuleItem {
-        RuleItem(id: id, section: .chat, title: title, explanation: why, defaultText: text)
+        RuleItem(id: id, section: chatSection(id), title: title, explanation: why, defaultText: text,
+                 kind: listIDs.contains(id) || id.hasPrefix("family.") ? .list : .text)
     }
 
     private static func i(_ id: String, _ title: String, _ why: String, _ text: String) -> RuleItem {
-        RuleItem(id: id, section: .imagine, title: title, explanation: why, defaultText: text)
+        RuleItem(id: id, section: id.hasPrefix("bestsettings") ? .models : .imagine, title: title, explanation: why,
+                 defaultText: text)
     }
 
     // MARK: Chat & chat pictures
@@ -122,5 +125,22 @@ enum RuleDefaults {
         i("bestsettings.rules", "Find best settings rules",
           "verifiedOnly = auto-apply only a hash-verified match (1/0); sameFamilyOnly = hide other model types (1/0).",
           "verifiedOnly=1, sameFamilyOnly=1")
+    ]
+}
+
+extension RuleDefaults {
+    /// Chat (the chat model's own prompts) or Chat pictures (everything else from the chat list).
+    fileprivate static func chatSection(_ id: String) -> RuleItem.Section {
+        let chatOnly: Set<String> = ["chat.systemPrompt", "chat.roleplayRules", "chat.randomizerPrompt", "chat.randomizerRules"]
+        if chatOnly.contains(id) { return .chat }
+        if id == "chat.qwenEditTemplate" { return .edit }
+        if id == "pose.weight" || id == "outfit.rules" { return .numbers }
+        return .chatPictures
+    }
+
+    fileprivate static let listIDs: Set<String> = [
+        "look.outfitWords", "look.accessoryWords", "look.hairstyles", "pose.poseWords", "pose.viewWords",
+        "chat.autoSwitch", "chat.autoSwitchNude", "chat.tagOrder", "chat.expressionWords", "chat.lightingWords",
+        "chat.locationWords", "chat.photoWords", "chat.removedClothesNegative", "chat.nudeTags"
     ]
 }

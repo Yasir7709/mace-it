@@ -146,6 +146,13 @@ final class ServerCleanup {
 extension ComfyClient {
     /// Uploads, retrying once; the error is thrown after the second try (never an old file).
     func uploadRetrying(png: Data, name: String, temp: Bool) async throws -> String {
+        let saved: String = try await uploadRetryingRaw(png: png, name: name, temp: temp)
+        // Kept on the phone for Info › Edit & resend (the server deletes it after the job).
+        SentJobStore.shared.noteUpload(name: saved, data: png)
+        return saved
+    }
+
+    private func uploadRetryingRaw(png: Data, name: String, temp: Bool) async throws -> String {
         do {
             return try await upload(png: png, name: name, temp: temp)
         } catch is CancellationError {

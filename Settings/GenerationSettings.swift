@@ -186,8 +186,8 @@ struct GenerationSettings: Codable, Equatable {
     }
 
     /// Default strength for Edit Picture, and when a painted mask is used.
-    static let editStrengthDefault = 0.65
-    static let maskStrengthDefault = 0.75
+    static var editStrengthDefault: Double { RulesStore.shared.double("num.edit.strengthDefault") }
+    static var maskStrengthDefault: Double { RulesStore.shared.double("num.edit.maskStrengthDefault") }
 
     /// Keeps every value inside its allowed range.
     mutating func clamp() {

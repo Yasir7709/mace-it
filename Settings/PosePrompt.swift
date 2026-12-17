@@ -202,7 +202,7 @@ enum PosePrompt {
 
     /// Messages without any pose / view / body-part mention before it all goes back to a
     /// normal front-facing selfie.
-    static let expiresAfter: Int = 6
+    static var expiresAfter: Int { RulesStore.shared.int("num.pose.expiresAfter") }
 
     /// Replays a chat: the pose now (newest words win, old ones expire), and the pose of the
     /// last picture before it. When the person's last 3 messages say nothing about pose,
@@ -258,7 +258,7 @@ enum PosePrompt {
     ]
 
     /// Pose words in the chat model's scene that would fight the asked pose.
-    static let scenePoseWords: [String] = ["standing", "sitting", "seated", "lying", "laying", "kneeling", "squatting",
+    static let scenePoseWordsBuiltIn: [String] = ["standing", "sitting", "seated", "lying", "laying", "kneeling", "squatting",
                                            "leaning", "posing", "reclining"]
 
     /// The scene's pieces with clashing view / pose words taken out.
@@ -297,7 +297,7 @@ enum PosePrompt {
     }
 
     /// Negative words when she is seen from behind.
-    static let behindNegative: [String] = ["face", "looking at viewer", "portrait", "close-up of face"]
+    static let behindNegativeBuiltIn: [String] = ["face", "looking at viewer", "portrait", "close-up of face"]
 
     /// Told to the hidden scene step.
     static func instruction(_ pose: PoseState) -> String? {
@@ -307,4 +307,14 @@ enum PosePrompt {
         if pose.hidesFace { text += " The face is not the focus." }
         return text
     }
+}
+
+extension PosePrompt {
+    /// Editable in Settings › Advanced › app fix (list.PosePrompt.scenePoseWords).
+    static var scenePoseWords: [String] { RulesStore.shared.list("list.PosePrompt.scenePoseWords") }
+}
+
+extension PosePrompt {
+    /// Editable in Settings › Advanced › app fix (list.PosePrompt.behindNegative).
+    static var behindNegative: [String] { RulesStore.shared.list("list.PosePrompt.behindNegative") }
 }

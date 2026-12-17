@@ -520,7 +520,7 @@ struct ComfyClient: Sendable {
             } else if idle < 5 {
                 nextStuck = 0
             }
-            if idle > 900 {
+            if idle > RulesStore.shared.double("num.job.timeLimit") {
                 throw ComfyError(kind: .timeout, message: "The PC didn't answer for 15 minutes, so the job was stopped.")
             }
         }

@@ -631,6 +631,19 @@ extension GenerationController {
                 spec2.negative = PromptHelper.mergeTags(spec2.negative, extra: PromptHelper.tags(server.realisticNegative))
             }
         }
+        // app fix › final templates per family (the originals "{prompt}" / "{negative}" change nothing).
+        if let q = qwen {
+            qwen = DevPromptTemplates.apply(key: "qwenEdit", positive: q, negative: "", facts: r.chatExtra?.facts,
+                                            userText: r.text).positive
+        } else {
+            let tKey: String = DevPromptTemplates.key(family: family, turbo: turbo, qwenGenerate: qwenGen,
+                                                      avatar: r.chatExtra?.avatarBatch == true)
+            let tpl: (positive: String, negative: String) = DevPromptTemplates.apply(key: tKey, positive: spec2.positive,
+                                                                                     negative: spec2.negative,
+                                                                                     facts: r.chatExtra?.facts, userText: r.text)
+            spec2.positive = tpl.positive
+            spec2.negative = tpl.negative
+        }
         spec2.scaleSourceTo = scaleSource
         spec2.batch = together ? count : 1
         let workflow: CustomWorkflow? = (r.input == nil && !qwenGen && turbo == nil && !isChat) ? pc.activeWorkflow : nil
@@ -779,7 +792,13 @@ extension GenerationController {
                 statusText = "PC is loading the model…"
                 statusText = "Building workflow…"
                 let built = Date()
-                let graph: [String: Any] = try plan.graph(spec)
+                let builtGraph: [String: Any] = try plan.graph(spec)
+                // app fix › Workflows: an edited JSON template replaces the app's graph for this kind.
+                let devKind: DevJobKind = GenerationController.devKind(plan: plan, r: r)
+                var devValues: [String: Any] = DevJobs.values(spec)
+                if let q = plan.qwenInstruction { devValues["instruction"] = q }
+                let prepared: (graph: [String: Any], note: String?) = DevJobs.prepare(builtGraph, kind: devKind, values: devValues)
+                let graph: [String: Any] = prepared.graph
                 // Every model name must be in the server's list for its loader (a clear message
                 // with the name instead of ComfyUI's raw error). Saved lists may be old: read once more.
                 if ComfyModelCheck.firstMissing(graph, lists: PCLink.shared.lists) != nil {
@@ -791,7 +810,8 @@ extension GenerationController {
                                                                                                   server: plan.serverName))
                     }
                 }
-                let buildLine = String(format: "Building the workflow: %.2f s", Date().timeIntervalSince(built))
+                let buildLine: String = String(format: "Building the workflow: %.2f s", Date().timeIntervalSince(built))
+                    + (prepared.note.map { (n: String) -> String in " · " + n } ?? "")
                 // Warm-ups waiting in the queue leave it; one running for another engine stops.
                 statusText = "Checking the server queue…"
                 let queueInfo: (ahead: Int?, lines: [String]) = await PCLink.shared.clearWarmUps(for: plan.engine, client: client)
@@ -799,6 +819,7 @@ extension GenerationController {
                 let index: Int = i
                 pcPromptID = nil
                 pcServerStarted = false
+                SentJobStore.shared.begin(devKind, graph: graph)
                 let result: ComfyRunResult = try await client.runJob(graph, previews: previews) { [weak self] (event: ComfyEvent) in
                     Task { @MainActor in self?.pcEvent(event, index: index) }
                 }
@@ -1005,6 +1026,8 @@ extension GenerationController {
         } else {
             saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
         }
+        // Info › Edit & resend: the exact job that made it.
+        SentJobStore.shared.attachCurrent(to: saved.id)
         // Deleted from the server only after the FULL file is saved.
         if !isPreview { pcSavedIDs.append(saved.id) }
         if let tag = r.tag, taggedResults[tag] == nil { taggedResults[tag] = saved }
@@ -1358,7 +1381,10 @@ extension GenerationController {
                 if cloud { await ServerCleanup.shared.flush(client) }
                 let name = try await client.uploadRetrying(png: pngData, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                            temp: cloud)
-                let graph: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: model, factor: Double(factor), refine: refine)
+                let builtUp: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: model, factor: Double(factor), refine: refine)
+                let graph: [String: Any] = DevJobs.prepare(builtUp, kind: .upscale,
+                                                           values: ["image": name, "model": model, "factor": factor]).graph
+                SentJobStore.shared.begin(.upscale, graph: cloud ? ComfyWorkflow.toTemp(graph) : graph)
                 let ran = try await client.runCollecting(cloud ? ComfyWorkflow.toTemp(graph) : graph) { [weak self] (e: ComfyEvent) in
                     Task { @MainActor in
                         if case .progress(let s, let t) = e { self?.statusText = "Upscaling on \(serverName)… \(s)/\(t)" }
@@ -1383,6 +1409,7 @@ extension GenerationController {
                     + (refine.map { " · refined (SDXL img2img, denoise \(GenerationController.format($0.denoise)), tiled VAE)" } ?? "")
                 m.safeHidden = nil
                 let saved = try await gallery.add(image: big, metadata: m, original: nil)
+                SentJobStore.shared.attachCurrent(to: saved.id)
                 if cloud { await ServerCleanup.shared.finish(upJob, client: client, ids: [saved.id]) }
                 Haptics.light()
                 CloudCostReminder.shared.touch()
@@ -1721,7 +1748,9 @@ extension GenerationController {
                 if cloud { await ServerCleanup.shared.flush(client) }
                 let name = try await client.uploadRetrying(png: png, name: "maceit-av-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                                            temp: cloud)
-                let graph = ComfyWorkflow.serverUpscale(imageName: name, model: upscaler, factor: 1.5, refine: refine)
+                let builtAv: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: upscaler, factor: 1.5, refine: refine)
+                let graph: [String: Any] = DevJobs.prepare(builtAv, kind: .upscale, values: ["image": name, "model": upscaler]).graph
+                SentJobStore.shared.begin(.upscale, graph: cloud ? ComfyWorkflow.toTemp(graph) : graph)
                 let ran = try await client.runCollecting(cloud ? ComfyWorkflow.toTemp(graph) : graph) { (_: ComfyEvent) in }
                 var avJob: CleanupJob = ran.job
                 avJob.addUpload(name)
@@ -1734,6 +1763,7 @@ extension GenerationController {
                     meta.durationSeconds = Date().timeIntervalSince(started)
                     meta.upscaleNote = "Avatar hires fix: \(PCLink.displayName(upscaler)) ×1.5 · denoise \(GenerationController.format(family.hiresDenoise)) · \(family.title)"
                     let saved = try await gallery.add(image: big, metadata: meta, original: nil)
+                    SentJobStore.shared.attachCurrent(to: saved.id)
                     self.taggedResults[tag] = saved
                     if cloud { await ServerCleanup.shared.finish(avJob, client: client, ids: [saved.id]) }
                 }

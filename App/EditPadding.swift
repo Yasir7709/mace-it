@@ -39,12 +39,12 @@ enum EditPadding {
 /// Extend settings shared by the app and the engines.
 enum ExtendTuning {
     /// The new area keeps a little of its edge-continued fill (colours, light).
-    static let strength: Double = 0.93
+    static var strength: Double { RulesStore.shared.double("num.extend.strength") }
 }
 
 extension ExtendTuning {
     /// Without a speed LoRA, Extend needs at least this many steps.
-    static let minimumSteps: Int = 20
+    static var minimumSteps: Int { RulesStore.shared.int("num.extend.minimumSteps") }
 
     /// With a speed LoRA: its own step count; otherwise at least `minimumSteps`.
     static func steps(_ steps: Int, speedLoRA: Bool) -> Int {

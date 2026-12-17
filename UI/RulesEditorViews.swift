@@ -116,23 +116,31 @@ struct RulesEditor: View {
     @State private var preview: [(id: String, title: String, value: String)]? = nil
     @State private var importData: Data? = nil
 
+    /// Open sections (all open while searching).
+    @State private var open: Set<String> = []
+
+    private var query: String { search.trimmingCharacters(in: .whitespaces).lowercased() }
+
     private func items(_ s: RuleItem.Section) -> [RuleItem] {
-        let q = search.trimmingCharacters(in: .whitespaces).lowercased()
+        let q: String = query
         return RulesStore.shared.items.filter { (r: RuleItem) -> Bool in
             r.section == s && (q.isEmpty || r.title.lowercased().contains(q) || r.explanation.lowercased().contains(q)
-                               || RulesStore.shared.editedText(r.id).lowercased().contains(q))
+                               || r.id.lowercased().contains(q) || RulesStore.shared.editedText(r.id).lowercased().contains(q))
         }
+    }
+
+    private func toggle(_ s: RuleItem.Section) {
+        if open.contains(s.rawValue) { open.remove(s.rawValue) } else { open.insert(s.rawValue) }
     }
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                ThemedTextField(placeholder: "Search rules", text: $search)
+            LazyVStack(alignment: .leading, spacing: 12) {
+                DevPreviewCard()
+                ThemedTextField(placeholder: "Search everything (names, values, words)", text: $search)
                 ForEach(RuleItem.Section.allCases, id: \.self) { (s: RuleItem.Section) in
-                    SettingsSectionTitle(text: s.rawValue)
-                    ForEach(items(s)) { (r: RuleItem) in
-                        RuleItemCard(item: r, version: version) { version += 1 }
-                    }
+                    RulesSectionSlot(section: s, items: items(s), expanded: !query.isEmpty || open.contains(s.rawValue),
+                                     version: version, onToggle: { toggle(s) }, onChange: { version += 1 })
                 }
                 if let p = preview {
                     RulesImportPreview(changes: p, onApply: applyImport, onCancel: { preview = nil; importData = nil })

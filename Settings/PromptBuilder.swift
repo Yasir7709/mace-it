@@ -122,7 +122,7 @@ enum PromptBuilder {
 
     // MARK: Phrases the person writes
 
-    static let nudePhrases: [String] = [
+    static let nudePhrasesBuiltIn: [String] = [
         "nude", "nudes", "naked", "nothing on", "no clothes", "without clothes", "without any clothes",
         "without clothing", "no clothing", "undress", "undressed", "strip", "stripping", "birthday suit",
         "take everything off", "take it all off", "take off everything", "take off all your clothes",
@@ -134,12 +134,12 @@ enum PromptBuilder {
         "فصخي", "فسخي", "جسمك كله", "تعري"
     ]
 
-    static let toplessPhrases: [String] = [
+    static let toplessPhrasesBuiltIn: [String] = [
         "topless", "braless", "shirtless", "no shirt", "bare chested", "bare breasts", "bare chest", "bare boobs", "bare tits", "tits out", "boobs out",
         "flash me", "flash your", "exposed breasts"
     ]
 
-    static let bottomlessPhrases: [String] = ["bottomless", "pantiless"]
+    static let bottomlessPhrasesBuiltIn: [String] = ["bottomless", "pantiless"]
 
     /// Body words that mean topless / bottomless only when the person asks to see them
     /// ("show me your tits"), so "you have nice boobs" doesn't change the outfit.
@@ -168,12 +168,12 @@ enum PromptBuilder {
         "put", "wear", "wearing", "wears", "dressed", "change", "changed", "into", "try", "keep", "in", "with", "on"
     ]
 
-    static let arabicRemove: [String] = ["شيلي", "شيل", "اخلعي", "إخلعي", "اخلع", "اقلعي", "انزعي", "نزلي", "فصخي", "فسخي",
+    static let arabicRemoveBuiltIn: [String] = ["شيلي", "شيل", "اخلعي", "إخلعي", "اخلع", "اقلعي", "انزعي", "نزلي", "فصخي", "فسخي",
                                           "بدون", "بلا", "من غير", "طلعي"]
-    static let arabicWear: [String] = ["البسي", "إلبسي", "لبسي", "لابسة", "لابسه"]
+    static let arabicWearBuiltIn: [String] = ["البسي", "إلبسي", "لبسي", "لابسة", "لابسه"]
 
     /// Words in a scene that hide or soften nudity (removed when nudity was asked for).
-    static let coverWords: [String] = [
+    static let coverWordsBuiltIn: [String] = [
         "covered", "covering", "covers", "censored", "censor", "modest", "clothed", "fully dressed", "dressed",
         "hands over", "arm over", "arms over", "hiding her", "implied nudity", "tasteful", "strategically", "sfw",
         "safe for work", "wrapped in"
@@ -814,4 +814,34 @@ struct ChatPromptPreview: Hashable {
     var pose: String
     var sceneNote: String
     var note: String
+}
+
+extension PromptBuilder {
+    /// Editable in Settings › Advanced › app fix (list.PromptBuilder.nudePhrases).
+    static var nudePhrases: [String] { RulesStore.shared.list("list.PromptBuilder.nudePhrases") }
+}
+
+extension PromptBuilder {
+    /// Editable in Settings › Advanced › app fix (list.PromptBuilder.toplessPhrases).
+    static var toplessPhrases: [String] { RulesStore.shared.list("list.PromptBuilder.toplessPhrases") }
+}
+
+extension PromptBuilder {
+    /// Editable in Settings › Advanced › app fix (list.PromptBuilder.bottomlessPhrases).
+    static var bottomlessPhrases: [String] { RulesStore.shared.list("list.PromptBuilder.bottomlessPhrases") }
+}
+
+extension PromptBuilder {
+    /// Editable in Settings › Advanced › app fix (list.PromptBuilder.arabicRemove).
+    static var arabicRemove: [String] { RulesStore.shared.list("list.PromptBuilder.arabicRemove") }
+}
+
+extension PromptBuilder {
+    /// Editable in Settings › Advanced › app fix (list.PromptBuilder.arabicWear).
+    static var arabicWear: [String] { RulesStore.shared.list("list.PromptBuilder.arabicWear") }
+}
+
+extension PromptBuilder {
+    /// Editable in Settings › Advanced › app fix (list.PromptBuilder.coverWords).
+    static var coverWords: [String] { RulesStore.shared.list("list.PromptBuilder.coverWords") }
 }

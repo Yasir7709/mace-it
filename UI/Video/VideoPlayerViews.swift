@@ -262,6 +262,9 @@ struct VideoInfoSheet: View {
     var body: some View {
         ThemedSheet(title: "Video info", onClose: onClose) {
             ScrollView {
+                EditResendEntry(picture: nil, video: item)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
                 Text(item.info + "\nDeleted from server: " + (ServerCleanup.shared.status("v:" + item.id) ?? "not supported"))
                     .font(.system(size: 13))
                     .foregroundStyle(Theme.textPrimary)

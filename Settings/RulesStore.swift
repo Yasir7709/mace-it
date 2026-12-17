@@ -3,14 +3,26 @@ import Foundation
 /// One editable built-in rule (prompt text, word list or value).
 struct RuleItem: Identifiable, Hashable {
     enum Section: String, CaseIterable {
-        case chat = "Chat & chat pictures"
+        case chat = "Chat"
+        case chatPictures = "Chat pictures"
         case imagine = "Imagine"
+        case edit = "Edit / Remix / Extend"
+        case video = "Video"
+        case avatar = "Avatar"
+        case workflows = "Workflows (JSON)"
+        case models = "Models & LoRAs"
+        case numbers = "Advanced numbers"
+    }
+    /// How the value is shown and checked (JSON = monospaced, with Validate).
+    enum Kind: String {
+        case text, list, number, json
     }
     let id: String
     let section: Section
     let title: String
     let explanation: String
     let defaultText: String
+    var kind: Kind = .text
 }
 
 /// Every built-in rule the app reads, with its default; edits are saved on the phone
@@ -34,6 +46,8 @@ final class RulesStore: @unchecked Sendable {
             edits = saved.filter { map[$0.key] != nil }
         }
     }
+
+    static let changed = Notification.Name("RulesStoreChanged")
 
     static var fileURL: URL {
         AppPaths.applicationSupport.appendingPathComponent("rules.json")
@@ -68,6 +82,19 @@ final class RulesStore: @unchecked Sendable {
         let t = text(id).trimmingCharacters(in: .whitespacesAndNewlines)
         if let v = Double(t) { return v }
         return Double(byID[id]?.defaultText ?? "") ?? 0
+    }
+
+    /// A whole number (a broken value falls back to the default).
+    func int(_ id: String) -> Int { Int(double(id).rounded()) }
+
+    /// The edited text, or nil when the rule is not edited (the app keeps its own value).
+    func override(_ id: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        guard let e = edits[id] else { return nil }
+        let t = e.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { return nil }
+        if trackingOn { tracking.insert(id) }
+        return t
     }
 
     /// The built-in text.
@@ -124,6 +151,8 @@ final class RulesStore: @unchecked Sendable {
         if let data = try? JSONEncoder().encode(snapshot) {
             try? data.write(to: RulesStore.fileURL, options: .atomic)
         }
+        // app fix › Preview updates as you edit.
+        DispatchQueue.main.async { NotificationCenter.default.post(name: RulesStore.changed, object: nil) }
     }
 
     // MARK: Info: "Custom rules used"

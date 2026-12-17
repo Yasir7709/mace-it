@@ -561,6 +561,8 @@ final class PCChat: ObservableObject {
         // Ollama (and other OpenAI-compatible servers): Think off adds reasoning_effort "none";
         // Think on leaves it out.
         if !r.thinking { body["reasoning_effort"] = "none" }
+        // app fix › Chat: model name, temperature, top_p, context, reply length, keep-alive.
+        DevChatOverrides.apply(&body, native: false, ollama: r.sendThinkField)
         return body
     }
 

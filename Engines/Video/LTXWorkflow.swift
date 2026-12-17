@@ -59,7 +59,7 @@ struct VideoSettings: Codable, Hashable {
         set { autoStrength = newValue }
     }
 
-    static let defaultNegative = "pc game, console game, video game, cartoon, childish, ugly"
+    static var defaultNegative: String { RulesStore.shared.text("video.ltx.negative") }
     static let defaultSigmas1 = "1.0, 0.99375, 0.9875, 0.98125, 0.975, 0.909375, 0.725, 0.421875, 0.0"
     static let defaultSigmas2 = "0.85, 0.7250, 0.4219, 0.0"
 
@@ -98,12 +98,12 @@ struct LTXJob {
 }
 
 enum LTXWorkflow {
-    static let unet = "ltx25_uncensored_v1.1-fp8.safetensors"
-    static let textEncoder = "gemma4_12b_ltx25_uncensored-int8.safetensors"
-    static let enhancerEncoder = "gemma4_e2b_it_int8_convrot.safetensors"
-    static let videoVAE = "ltx-2.5-video-vae-bf16.safetensors"
-    static let audioVAE = "ltx-2.5-audio-vae-bf16.safetensors"
-    static let upscaler = "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors"
+    static var unet: String { RulesStore.shared.text("model.ltx.unet") }
+    static var textEncoder: String { RulesStore.shared.text("model.ltx.textEncoder") }
+    static var enhancerEncoder: String { RulesStore.shared.text("model.ltx.enhancerEncoder") }
+    static var videoVAE: String { RulesStore.shared.text("model.ltx.videoVAE") }
+    static var audioVAE: String { RulesStore.shared.text("model.ltx.audioVAE") }
+    static var upscaler: String { RulesStore.shared.text("model.ltx.upscaler") }
     static let modelName = "LTX-2.5 (uncensored, fp8)"
 
     /// Every node class the graph uses.
