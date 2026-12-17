@@ -1,70 +1,92 @@
 # Mace it AI Offline — rules for every task
 
-Native iOS app (Swift 5 language mode, SwiftUI, iOS 18). Built ONLY through GitHub Actions
-with **Xcode 16.4** (see `.github/workflows/build-ios.yml`) from `project.yml` (XcodeGen).
-The owner has no Mac: code must compile on the first try.
+Native iOS app (Swift 5 language mode, SwiftUI, iOS 18), generated from `project.yml` (XcodeGen).
+Built ONLY by GitHub Actions with **Xcode 16.4** (`.github/workflows/build-ios.yml`); every build
+replaces the GitHub Release **"latest"** with the new .ipa files. The owner has no Mac and doesn't
+code: it must compile on the first try. Update the app, never rewrite it; README stays one line.
+
+## App structure (app/)
+
+- `App/` — app entry, `GenerationController` (picture queue, phone engines) and
+  `GenerationController+PC` (ComfyUI jobs: plan, run, preview-first download, Info, avatar batch).
+- `Engines/Remote/` — `ComfyClient` (HTTP + /ws), `ComfyWorkflow` (SDXL/Qwen/Z-Image graphs, hires,
+  inpaint), `PCLink` (active server, lists, models), `RemoteServers` (Cloud GPUs), `ServerCleanup`
+  (privacy delete), `ServerEngines` (warm-ups), `BigGPUMode` (≥ 80 GB VRAM).
+- `Engines/Video/` — `VideoController` (queue, stages, timing), `WanWorkflow`, `LTXWorkflow`,
+  `VideoPromptWriter` (chat model writes video prompts), `OllamaGate` (Ollama order / VRAM / retry).
+- `Engines/MLX`, `CoreML`, `Upscaler` — on-phone SD 1.5 / SDXL / upscaler engines.
+- `Chat/` — `ChatController` (chat, scene pictures, avatars, video from chat), `PCChat` (LM Studio
+  SSE; Cloud GPU via `OllamaChat` = native /api/chat), `ScenePicture*` (<pic> lines), `CharacterWriter`,
+  `CharacterStyle`, `ChatPictureConfig`, `PromptRewriter`, `WebIdeas`, `Qwen35/` (on-phone LLM).
+- `Models/` — imports, Civitai, `BestSettings` (Find best settings finder + 7-day cache).
+- `Settings/` — `GenerationSettings`, `PromptBuilder`, `PictureFamily`, `ServerImageSettings`, sizes.
+- `Storage/` — `GalleryStore` (+ `FullFiles` pending set), Keychain, PhotoLibrary, paths.
+- `UI/` — all screens; `ThemedComponents.swift` = the design system; `UI/Chat/` chat screens.
+
+## Cloud GPU setup
+
+- Tailscale host `vast-5090`: ComfyUI on port **18188**, Ollama on **11434** (chat + helpers).
+- Pictures: SDXL families (Illustrious anime/realism, Pony, SDXL photo; Lustify Endgame for
+  Realistic characters, waiIllustriousSDXL_v170 for Anime) and natural-language models (Qwen Image
+  2.1 / edit, Z-Image Turbo, Krea). Hires ×1.5 per family upscaler; fp16-fix VAE; face IP-Adapter.
+- Videos: **Wan 2.2** (default, 5 s parts from the last frame, joined on the phone, LoRAs on
+  high/low branches) and **LTX** (with sound). The chat model writes the prompt first.
+- Privacy: after every job the files, uploads and history are deleted (`/mace/delete` add-on,
+  404 = not installed → history/queue delete only). Server files are never reused.
+- Chat Info (Cloud): load time, prompt tokens, reading / writing tokens/s, GPU/CPU split, total;
+  "Server reads the prompt slowly" under 200 tokens/s.
+
+## Decided rules
+
+- Fix A: Ollama requests go through `OllamaGate` (one at a time, chat model fully on GPU,
+  `num_gpu 999`, ComfyUI /free until 21 GB free). Retry once ONLY on connection or memory errors
+  ("out of memory", "CUDA", "failed to allocate"); never after a timeout.
+- Fix B: the video prompt has a source + fallback (never empty). Fix C: preview (webp 85) first,
+  the full PNG replaces it in place (same Gallery item, also on Retry). Fix D: natural-language
+  models get the user's words only — no tags, quality or style words, weights stripped, no hires.
+  Fix E: Find best settings matches the exact file on Civitai (up to 5 pages to pick).
+- Big GPU mode (vram_total ≥ 80 GB): nothing is unloaded or freed, chat and ComfyUI run at the
+  same time, no waiting on videos. Below 80 GB fix A stays exactly. Shown in Settings › Servers.
+- Avatars: 4 options in ONE job (batch 4, one seed), previews shown together; the picked one
+  gets the hires fix; "More" = a new job.
+- Characters are adults only (18+): keep `ChatPrompts.mentionsMinor` and `safetyNegative`.
+  Style Realistic/Anime picks the server model; age mode number/auto/off.
+- Find best settings: creator's text → creator's pictures → family defaults; auto-apply on model
+  switch (default on); Civitai / Brave keys in the Keychain.
+- Never put the user's personal data in requests; API keys only in the Keychain.
+
+## Swift files over ~800 lines (split before growing)
+
+ChatController (2183), GenerationController+PC (1680), GenerationController (1498),
+Qwen35Model (1283), ComposerView (982), ThemedComponents (942), MLXEngine+SDXL (883),
+PCEngineViews (835), ImageViewer (826), PromptBuilder (799).
 
 ## Design system (must always be followed)
 
-- **Dark theme only.** Near-black background (`Theme.background`, subtle vertical
-  gradients are fine). Surfaces are dark glass: `.ultraThinMaterial` or a dark fill
-  (`Theme.surface`), a 1pt white border at ~8–15 % opacity (`Theme.border`), corner
-  radius 16–24pt, soft shadows.
-- **Accent = the cyan→purple gradient** `Theme.accentGradient` (same as the selected
-  Simple/Advanced pill). Never use default iOS blue: no `.blue`, no default
-  `.accentColor`, no system-blue checkmarks, icons or buttons. `Theme.accent` (violet) is
-  only for small tints (toggles, sliders, progress).
-- **Icons:** SF Symbols in white or light gray; the gradient only for the selected /
-  active state.
-- **Text:** white = primary, gray (`Theme.textSecondary` / `Theme.textTertiary`) =
-  secondary. Red (`Theme.danger`) only for destructive actions.
-- **Never use system UI for user-facing menus or dialogs:** no `.confirmationDialog`,
-  `.actionSheet`, `.alert`, default `Menu`, default `Picker` / segmented pickers or
-  `Form` styling. Use the themed components in `UI/ThemedComponents.swift`:
-  - `ThemedMenu` (glass popover menu: icon + title + optional subtitle, gradient
-    checkmark for the selected row, red destructive rows)
-  - `.themedConfirm(...)` (small glass popup with title, message and two pill buttons),
-    `.themedPrompt(...)` (same with a text field), `.themedNotice(...)` (one OK button)
-  - `ThemedSheet` (bottom sheet: grabber, glass background, title + close button)
-  - `ThemedPillButton`, `ThemedChip`, `ThemedSegmented`, `ThemedToggleRow`,
-    `ThemedTextField`, `ThemedStepper`
-  - System long-press `.contextMenu` is allowed (iOS-native gesture) but must stay
-    monochrome: apply `.tint(Color.primary)` and only plain Buttons (no submenus).
-- **Menus (every menu and chip popup):** build them with `ThemedMenu` (rows) or
-  `ThemedPopover` (custom content, e.g. the Images and LoRA popups), never a raw `.popover`
-  with a fixed size. Rules, all handled by `ThemedPopover`:
-  - Opening a menu first closes the keyboard, then shows the menu; closing it never
-    reopens the keyboard.
-  - Height = its content, never extra empty space. Max height = the space between the top
-    bar and the button (minus 12pt), or below it when there's more room there. Taller
-    content scrolls inside, with the selected row scrolled into view. Never cut off and
-    never under the top bar, tab bar, keyboard or home indicator.
-  - Compact metrics: rows ~44pt, title 16pt semibold, subtitle 13pt grey (one line), icon
-    18pt, section header 12pt uppercase grey (`ThemedMenuHeader`), 12pt inner padding,
-    corner radius 18pt (`Theme.radiusMenu`), width ~280pt (or the button's width if
-    larger, max 340pt). Dark glass, 1pt border, gradient checkmark.
-  - Opens above its button with a small arrow pointing at it, kept fully on screen.
-  - A few small choices (e.g. 1–4) are one row of pills (selected = gradient), not tall
-    rows.
-- **Horizontal card rows:** use `PeekingCardRow`: cards narrow enough that the next
-  one peeks in (~1/3 visible), a soft fade on the side that has more cards, small page
-  dots under the row, and the selected card scrolled into view on open. Selection glow and
-  border follow the card's rounded corners (no square backgrounds).
-- **Buttons:** pill-shaped, dark glass with white text. Primary = white pill with black
-  text, or a gradient pill.
-- **Animations:** spring scale + fade for popovers, popups and sheets. Light haptics
-  (`Haptics.light()`) on important actions.
+- **Dark theme only:** `Theme.background`; dark glass surfaces (`.ultraThinMaterial` or
+  `Theme.surface`), 1pt `Theme.border`, radius 16–24pt, soft shadows.
+- **Accent = `Theme.accentGradient`** (cyan→purple). Never default iOS blue (`.blue`,
+  `.accentColor`, system-blue checkmarks). `Theme.accent` only for small tints.
+- Icons: SF Symbols white/light gray; gradient only for selected/active. Text: white primary,
+  `Theme.textSecondary/Tertiary` secondary; `Theme.danger` only for destructive actions.
+- **No system UI menus/dialogs:** no `.confirmationDialog`, `.actionSheet`, `.alert`, default
+  `Menu`, `Picker`, segmented pickers or `Form`. Use `UI/ThemedComponents.swift`: `ThemedMenu`,
+  `ThemedPopover`, `.themedConfirm`, `.themedPrompt`, `.themedNotice`, `ThemedSheet`,
+  `ThemedPillButton`, `ThemedChip`, `ThemedSegmented`, `ThemedToggleRow`, `ThemedTextField`,
+  `ThemedStepper`. `.contextMenu` only monochrome (`.tint(Color.primary)`, plain Buttons).
+- **Menus:** `ThemedMenu` / `ThemedPopover` only: closes the keyboard first, height = content
+  (scrolls when taller, selected row in view), never under bars/keyboard, rows ~44pt, radius
+  18pt, width ~280pt, opens above its button with an arrow. 1–4 small choices = a row of pills.
+- **Card rows:** `PeekingCardRow` (next card peeks in, fade, page dots, selection follows corners).
+- **Buttons:** pill-shaped dark glass; primary = white pill with black text or gradient pill.
+- **Animations:** spring scale + fade; `Haptics.light()` on important actions.
 
 ## Code rules
 
-- Keep views small: split every card, row, pill and panel into its own `struct` with
-  explicit types (closure parameters typed, e.g. `{ (item: GalleryItem) in … }`).
-  Xcode 16.4's type checker gives up on long view bodies.
-- Swift 5 language mode; `@MainActor` stores; no Swift 6.2-only features.
-- Pinned packages in `project.yml` must stay compatible with Xcode 16.4.
-
-## Before finishing any UI task
-
-Check every new or changed screen, menu, popup and button against the design system
-above (search for `Menu {`, `Picker(`, `.confirmationDialog`, `.alert(`, `.actionSheet`,
-`.blue`, `.accentColor`).
+- Keep views small: every card, row, pill and panel its own `struct`, explicit types (typed
+  closure parameters, e.g. `{ (item: GalleryItem) in … }`) — Xcode 16.4's type checker gives up
+  on long bodies. No `await` inside `?:` / `||` right-hand sides.
+- Swift 5 language mode; `@MainActor` stores; no Swift 6.2-only features; packages in
+  `project.yml` stay compatible with Xcode 16.4.
+- Before finishing UI work, search for `Menu {`, `Picker(`, `.confirmationDialog`, `.alert(`,
+  `.actionSheet`, `.blue`, `.accentColor`.

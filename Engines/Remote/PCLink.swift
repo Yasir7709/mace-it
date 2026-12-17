@@ -100,6 +100,7 @@ final class PCLink: ObservableObject {
 
     func setServerState(_ key: String, status s: Status, lists l: ComfyLists?) {
         statusByKey[key] = s
+        if case .connected(let sys) = s { BigGPUMode.remember(key, bytes: sys.vramBytes) }
         lastCheckByKey[key] = Date()
         if let l = l {
             listsByKey[key] = l
@@ -223,6 +224,7 @@ final class PCLink: ObservableObject {
         do {
             let sys = try await c.systemStats()
             status = .connected(sys)
+            BigGPUMode.remember(activeKey, bytes: sys.vramBytes)
             lastCheck = Date()
             let key = activeKey
             let stale: Bool = listsAt[key].map { Date().timeIntervalSince($0) > 1800 } ?? true

@@ -89,6 +89,9 @@ final class GenerationController: ObservableObject {
     @Published var activeTag: String?
     @Published var taggedResults: [String: GalleryItem] = [:]
     @Published var taggedFailures: [String: String] = [:]
+    /// Avatar options made in ONE job (batch 4): all previews at once, by tag; the job's seconds.
+    @Published var taggedBatches: [String: [GalleryItem]] = [:]
+    var taggedBatchSeconds: [String: Double] = [:]
     var activeCharacterName: String?
     var activePromptNotes: String?
     /// Edit / Extend: "Original W×H → made at X×Y" (Info).
@@ -197,7 +200,7 @@ final class GenerationController: ObservableObject {
     /// Starts the next waiting job (skipping any that can't start, e.g. a deleted model).
     func startNextIfIdle() {
         // A video is queued or running on the Cloud GPU: pictures wait and start after it.
-        if VideoController.shared.isBusy && PCLink.shared.isCloud && (!queue.isEmpty || !pendingUpscales.isEmpty) {
+        if VideoController.shared.isBusy && PCLink.shared.isCloud && !BigGPUMode.active && (!queue.isEmpty || !pendingUpscales.isEmpty) {
             if !videoHold {
                 videoHold = true
                 VideoController.shared.holdPicture()

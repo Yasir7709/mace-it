@@ -199,11 +199,16 @@ final class VideoController: ObservableObject {
             let written = await writePrompt(job, settings: settings, frame: frame, existing: existing, engine: engine)
             // 3) The chat model leaves the GPU (the video models and the chat model don't fit together).
             // Every model Ollama has loaded leaves, and /api/ps is empty before the job is queued.
-            stage = "Unloading chat model…"
-            mark("Freeing the GPU")
-            let freed = await VideoPromptWriter.freeGPU()
+            // Big GPU mode (80 GB+): everything stays loaded, nothing is unloaded.
+            let big: Bool = BigGPUMode.isOn(server.id)
+            if !big {
+                stage = "Unloading chat model…"
+                mark("Freeing the GPU")
+            }
+            var freed: (seconds: Double, models: [String]) = (0, [])
+            if !big { freed = await VideoPromptWriter.freeGPU() }
             let unloadTime: Double = freed.seconds
-            chatUnloaded = true
+            chatUnloaded = !big
             // 4) Make it: LTX in one job; Wan in 5 s parts from the last frame, joined on the phone.
             let made: (clip: URL, seeds: (UInt32, UInt32), strength: Double, reason: String, timing: String)
             if engine == .wan {
@@ -501,7 +506,7 @@ final class VideoController: ObservableObject {
     private func afterLastVideo() async {
         // The video models stay cached. Only when a chat message or a picture is waiting do
         // they leave (never free_memory); the chat model loads with the next message.
-        guard waiting > 0, let server = PCLink.shared.activeServer, let client = ComfyClient(address: server.comfyAddress) else { return }
+        guard waiting > 0, !BigGPUMode.active, let server = PCLink.shared.activeServer, let client = ComfyClient(address: server.comfyAddress) else { return }
         let body = try? JSONSerialization.data(withJSONObject: ["unload_models": true, "free_memory": false])
         _ = try? await client.data("/free", method: "POST", body: body, contentType: "application/json", timeout: 20)
         PCLink.shared.resetWarm(server.id)
@@ -652,7 +657,7 @@ extension VideoController {
     /// Chat replies, the prompt helper, character writing and pictures wait while a video is
     /// queued or running (nothing talks to Ollama or starts a picture meanwhile).
     func waitIfBusy() async {
-        guard isBusy else { return }
+        guard isBusy, !BigGPUMode.active else { return }
         waiting += 1
         while isBusy && !Task.isCancelled {
             try? await Task.sleep(nanoseconds: 1_000_000_000)

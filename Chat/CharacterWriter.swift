@@ -134,9 +134,9 @@ enum CharacterWriter {
     @MainActor
     private static func ask(_ srv: (url: URL, key: String?, model: String), system: String, user: String) async -> [String: Any]? {
         await OllamaGate.shared.run { () async -> [String: Any]? in
-            if let r = await askRaw(srv, system: system, user: user) { return r }
-            await OllamaGate.shared.freeComfy()
-            return await askRaw(srv, system: system, user: user)
+            await OllamaGate.shared.withRetry { () async -> [String: Any]? in
+                await askRaw(srv, system: system, user: user)
+            }
         }
     }
 
@@ -151,7 +151,7 @@ enum CharacterWriter {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let k = srv.key { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = await OllamaGate.shared.fetch(request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let message = (obj["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any],

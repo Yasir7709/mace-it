@@ -62,6 +62,9 @@ final class ChatController: ObservableObject {
     /// Avatar options (Gallery ids) per character and how many are still coming.
     @Published var avatarOptions: [UUID: [String]] = [:]
     @Published var avatarOptionsPending: [UUID: Int] = [:]
+    /// "4 options in one job: 38 s" under the grid; the batch job each character waits for.
+    @Published var avatarOptionsInfo: [UUID: String] = [:]
+    private var avatarBatchTag: [UUID: String] = [:]
     /// <pic> lines waiting for their reply to finish.
     var picLines: [UUID: PicLine] = [:]
     /// This reply holds the Ollama gate (released when it finishes).
@@ -115,6 +118,12 @@ final class ChatController: ObservableObject {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] (results: [String: GalleryItem]) in
                 MainActor.assumeIsolated { self?.applyResults(results) }
+            }
+            .store(in: &bag)
+        generator.$taggedBatches
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] (batches: [String: [GalleryItem]]) in
+                MainActor.assumeIsolated { self?.applyAvatarBatches(batches) }
             }
             .store(in: &bag)
         generator.$taggedFailures
@@ -1187,6 +1196,30 @@ final class ChatController: ObservableObject {
         generator.cancelTags(prefix: prefix, except: nil)
         avatarOptions[character.id] = []
         avatarOptionsPending[character.id] = 4
+        avatarOptionsInfo[character.id] = nil
+        generator.cancelTags(prefix: "avatarbatch:" + character.id.uuidString, except: nil)
+        if onServer {
+            // ONE job: batch_size 4, one prompt, one seed; "More" = a new job with a new seed.
+            let seed: Int = Int(UInt32.random(in: 0...999_999_999))
+            var s = settings
+            s.seed = seed
+            s.batchSize = 4
+            let tag = "avatarbatch:" + character.id.uuidString + ":" + UUID().uuidString
+            clearTag(tag)
+            avatarBatchTag[character.id] = tag
+            var x = ChatPictureExtra()
+            x.fast = false
+            x.size = (side, side)
+            x.serverModel = PCLink.shared.characterModel(character)
+            x.avatarBatch = true
+            generator.chatExtras[tag] = x
+            let ok = generator.enqueue(prompt: built.positive, mode: .generate, inputImage: nil, mask: nil, settings: s,
+                                       model: model,
+                                       loras: ChatController.pictureLoRAs(models: models, character: character),
+                                       gallery: gallery, tag: tag, characterName: "Avatar · \(character.name)", first: true)
+            guard ok else { return ("The picture queue is full.", character.fixedSeed) }
+            return (nil, seed)
+        }
         var firstSeed: Int = character.fixedSeed
         for n in 0..<4 {
             let seed: Int = Int(UInt32.random(in: 0...999_999_999))
@@ -1219,6 +1252,7 @@ final class ChatController: ObservableObject {
         }
         avatarOptions[character.id] = nil
         avatarOptionsPending[character.id] = nil
+        avatarBatchTag[character.id] = nil
         if character.useFixedSeed, var saved = characters.character(character.id) {
             saved.fixedSeed = Int(item.metadata.seed)
             characters.save(saved)
@@ -1252,6 +1286,7 @@ final class ChatController: ObservableObject {
         for (tag, item) in results where !handledTags.contains(tag) {
             handledTags.insert(tag)
             JobBreadcrumb.finish(tag: tag)
+            if tag.hasPrefix("avatarbatch:") { continue }  // all 4 at once via taggedBatches
             if tag.hasPrefix("avatarpick:") {
                 // One of the 4 avatar options (the person picks one).
                 let idText = String(String(tag.dropFirst("avatarpick:".count)).prefix(36))
@@ -1294,11 +1329,28 @@ final class ChatController: ObservableObject {
         }
     }
 
+    /// The 4 avatar options of one job: all shown in the grid at once.
+    private func applyAvatarBatches(_ batches: [String: [GalleryItem]]) {
+        for (id, tag) in avatarBatchTag {
+            guard let items = batches[tag] else { continue }
+            avatarOptions[id] = items.map { (i: GalleryItem) -> String in i.id }
+            avatarOptionsPending[id] = 0
+            if let s = generator?.taggedBatchSeconds[tag] {
+                avatarOptionsInfo[id] = String(format: "%d options in one job: %.0f s", items.count, s)
+            }
+        }
+    }
+
     private func applyFailures(_ failures: [String: String]) {
         for (tag, message) in failures where !handledTags.contains(tag) {
             handledTags.insert(tag)
             if tag.hasPrefix("avatarpick:"), let id = UUID(uuidString: String(String(tag.dropFirst("avatarpick:".count)).prefix(36))) {
                 avatarOptionsPending[id] = max(0, (avatarOptionsPending[id] ?? 1) - 1)
+            }
+            if tag.hasPrefix("avatarbatch:"), let id = UUID(uuidString: String(String(tag.dropFirst("avatarbatch:".count)).prefix(36))),
+               avatarBatchTag[id] == tag {
+                avatarOptionsPending[id] = 0
+                avatarOptionsInfo[id] = "Couldn't make the options: " + message
             }
             JobBreadcrumb.finish(tag: tag)
             guard let found = characters.entry(tag: tag), found.entry.imageStatus == .queued else { continue }
@@ -1749,6 +1801,8 @@ extension ChatController {
                 let gate = OllamaGate.shared
                 if !gate.lastNote.isEmpty { lines.append("Chat model: " + gate.lastNote) }
                 if let w = gate.lastWarning { lines.append("⚠️ " + w) }
+                // Ollama /api/chat: load time, prompt tokens, reading / writing speed, split, total.
+                lines.append(contentsOf: PCChat.shared.stats.nativeLines)
             }
             if photoBefore(replyID) != nil { lines.append("Image sent to model: yes (JPEG, ≤ 1024 px)") }
         } else {

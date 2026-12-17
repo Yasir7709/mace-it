@@ -263,6 +263,8 @@ struct ChatPictureExtra {
     /// A chat <pic> picture: made with the server's SDXL checkpoint (never the Imagine
     /// model when that's Qwen / Z-Image / Krea), except Qwen edits.
     var isChat: Bool = false
+    /// Avatar options: 4 in one server job (batch_size 4, one seed), previews shown together.
+    var avatarBatch: Bool = false
     /// edit / remix / new and why ("model" or the auto switch).
     var picMode: PicLine.Mode? = nil
     var modeReason: String = ""

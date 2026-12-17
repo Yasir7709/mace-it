@@ -22,6 +22,8 @@ final class OllamaGate {
     // MARK: One request at a time
 
     func acquire() async {
+        // Big GPU mode: chat and ComfyUI run at the same time; Ollama queues its own requests.
+        if await isBig() { return }
         if !busy {
             busy = true
             return
@@ -30,6 +32,14 @@ final class OllamaGate {
     }
 
     func release() {
+        if BigGPUMode.active {
+            // Nobody waits in Big GPU mode: let any earlier waiters go too.
+            let all = waiters
+            waiters.removeAll()
+            busy = false
+            for w in all { w.resume() }
+            return
+        }
         if waiters.isEmpty {
             busy = false
         } else {
@@ -48,6 +58,16 @@ final class OllamaGate {
     }
 
     // MARK: Server
+
+    /// Big GPU mode for the server in use; its VRAM is read once when it isn't known yet.
+    func isBig() async -> Bool {
+        guard let s = PCLink.shared.activeServer ?? PCChat.shared.activeCloudServer else { return false }
+        if BigGPUMode.vramGiB(s.id) == 0, let c = ComfyClient(address: s.comfyAddress),
+           let sys = try? await c.systemStats() {
+            BigGPUMode.remember(s.id, bytes: sys.vramBytes)
+        }
+        return BigGPUMode.isOn(s.id)
+    }
 
     private var server: (ollama: URL, key: String?, comfy: ComfyClient?, model: String?)? {
         guard let s = PCLink.shared.activeServer ?? PCChat.shared.activeCloudServer, let root = s.chatRoot else { return nil }
@@ -91,6 +111,7 @@ final class OllamaGate {
 
     /// ComfyUI frees its models (never free_memory), then ≥ 21 GB free VRAM (at most 15 s).
     func freeComfy() async {
+        if BigGPUMode.active { return }
         guard let c = server?.comfy else { return }
         let body = try? JSONSerialization.data(withJSONObject: ["unload_models": true, "free_memory": false])
         _ = try? await c.data("/free", method: "POST", body: body, contentType: "application/json", timeout: 15)
@@ -109,6 +130,10 @@ final class OllamaGate {
         let started = Date()
         lastWarning = nil
         guard let srv = server, let model = srv.model else { lastNote = ""; return }
+        if BigGPUMode.active {
+            lastNote = "Big GPU: everything stays loaded"
+            return
+        }
         let loaded = await ps() ?? []
         if let m = loaded.first(where: { $0.name == model }), m.vram >= m.size, m.size > 0 {
             lastNote = "chat model already fully on the GPU"
@@ -133,6 +158,51 @@ final class OllamaGate {
     /// An out-of-memory answer from Ollama.
     static func isOutOfMemory(_ text: String) -> Bool {
         let t = text.lowercased()
-        return t.contains("out of memory") || t.contains("cuda error") || t.contains("insufficient") || t.contains("oom")
+        return t.contains("out of memory") || t.contains("cuda") || t.contains("failed to allocate")
+    }
+
+    // MARK: Retry rule
+
+    /// The last request failed in a way worth one retry: a connection error, or an error that
+    /// mentions memory. Never after a timeout (the model may still be working).
+    private(set) var lastFailureRetryable = false
+    /// The last request's error, shown when there's no retry.
+    private(set) var lastError: String?
+
+    /// A request to Ollama: the 200 answer, or nil with `lastFailureRetryable` / `lastError` set.
+    func fetch(_ request: URLRequest) async -> (Data, URLResponse)? {
+        lastFailureRetryable = false
+        lastError = nil
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            let code: Int = (response as? HTTPURLResponse)?.statusCode ?? 0
+            if code == 200 { return (data, response) }
+            let text: String = String(data: data.prefix(400), encoding: .utf8) ?? ""
+            lastError = "Chat model error \(code)" + (text.isEmpty ? "" : ": " + text)
+            lastFailureRetryable = OllamaGate.isOutOfMemory(text)
+            return nil
+        } catch {
+            let code: URLError.Code? = (error as? URLError)?.code
+            if code == .timedOut {
+                lastError = "The chat model didn't answer in time (it may still be working)."
+                lastFailureRetryable = false
+            } else {
+                lastError = error.localizedDescription
+                let connection: Set<URLError.Code> = [.cannotConnectToHost, .networkConnectionLost, .cannotFindHost,
+                                                      .dnsLookupFailed, .notConnectedToInternet, .secureConnectionFailed]
+                lastFailureRetryable = code.map { connection.contains($0) } ?? false
+                    || OllamaGate.isOutOfMemory(error.localizedDescription)
+            }
+            return nil
+        }
+    }
+
+    /// Runs `attempt`; a retryable failure frees ComfyUI (not in Big GPU mode) and tries once more.
+    func withRetry<T>(_ attempt: () async -> T?) async -> T? {
+        lastFailureRetryable = false
+        if let r = await attempt() { return r }
+        guard lastFailureRetryable else { return nil }
+        await freeComfy()
+        return await attempt()
     }
 }

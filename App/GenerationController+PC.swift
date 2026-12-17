@@ -546,7 +546,7 @@ extension GenerationController {
                                 scheduler: mapped.scheduler, seed: seed, clipSkip: clipSkip, denoise: denoise,
                                 inpaintConditioning: r.isExtend && r.mask != nil)
         let count: Int = max(1, min(4, s.batchSize))
-        let together: Bool = count > 1 && qwen == nil && r.chatExtra == nil && r.input == nil
+        let together: Bool = count > 1 && qwen == nil && (r.chatExtra == nil || r.chatExtra?.avatarBatch == true) && r.input == nil
         var spec2 = spec
         spec2.hires = (hires || chatHires != nil) && !qwenGen && turbo == nil
         // Imagine on a server: "Full quality" SDXL sizes = base size + hires fix ×1.5 (its own steps / denoise).
@@ -727,7 +727,13 @@ extension GenerationController {
                 guard !result.files.isEmpty else { throw ComfyError(kind: .bad, message: "No picture came back.") }
                 let files: [ComfyFile] = plan.batchTogether ? Array(result.files.prefix(jobs.count)) : [result.files[0]]
                 do {
-                    for (k, file) in files.enumerated() {
+                    // Avatar options (one job, batch 4): the 4 previews first, shown together.
+                    if plan.batchTogether && r.chatExtra?.avatarBatch == true {
+                        var lines: [String] = prep + [buildLine]
+                        if let q = result.queued { lines.append(String(format: "Sending the job: %.1f s", q.timeIntervalSince(result.sent))) }
+                        await downloadAvatarBatch(files, r: r, plan: plan, spec: spec, result: result, client: client, prep: lines)
+                    }
+                    for (k, file) in files.enumerated() where !(plan.batchTogether && r.chatExtra?.avatarBatch == true) {
                         let slot: Int = plan.batchTogether ? k : index
                         var lines: [String] = prep + [buildLine]
                         if let q = result.queued { lines.append(String(format: "Sending the job: %.1f s", q.timeIntervalSince(result.sent))) }
@@ -821,12 +827,59 @@ extension GenerationController {
             // The original is still needed on the server for the Retry: no delete for this job.
             if let p = previewItem { FullFiles.done(p.id) }
             pcCleanupBlocked = true
-            offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
+            offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing, preview: previewItem)
             return
         }
         timing.originalBytes = original.count
         timing.originalSeconds = Date().timeIntervalSince(downloadStart)
         _ = try await savePCPicture(original, r: r, plan: plan, spec: spec, timing: timing, index: slot, replacing: previewItem)
+    }
+
+    /// Avatar options from ONE job: every small webp preview first (all shown in the 2×2 grid at
+    /// once), then each original PNG replaces its preview in place.
+    func downloadAvatarBatch(_ files: [ComfyFile], r: PCRequest, plan: PCPlan, spec: ComfyJobSpec,
+                             result: ComfyRunResult, client: ComfyClient, prep: [String]) async {
+        statusText = "Loading the \(files.count) options…"
+        var timing = PCTiming(sent: result.sent, started: result.started, finished: result.finished,
+                              previewShown: nil, connection: PCLink.shared.connectionLabel)
+        timing.sampling = result.sampling
+        timing.prep = prep + [String(format: "%d options in one job: %.0f s", files.count, result.finished.timeIntervalSince(result.sent))]
+        var previews: [GalleryItem?] = []
+        for (k, file) in files.enumerated() {
+            var t = timing
+            t.batchLabel = "option \(k + 1) of \(files.count)"
+            var item: GalleryItem? = nil
+            if let data = try? await client.download(file, preview: "webp;85", timeout: 20), UIImage(data: data) != nil {
+                t.previewShown = Date()
+                item = try? await savePCPicture(data, r: r, plan: plan, spec: spec, timing: t, index: k, isPreview: true)
+                if let p = item { FullFiles.markPending(p.id) }
+            }
+            previews.append(item)
+        }
+        if let tag = r.tag {
+            taggedBatchSeconds[tag] = result.finished.timeIntervalSince(result.sent)
+            taggedBatches[tag] = previews.compactMap { $0 }
+        }
+        statusText = "Loading full quality…"
+        for (k, file) in files.enumerated() {
+            if Task.isCancelled { break }
+            var t = timing
+            t.batchLabel = "option \(k + 1) of \(files.count)"
+            let started = Date()
+            do {
+                let data = try await ComfyClient.original(client, file)
+                t.originalBytes = data.count
+                t.originalSeconds = Date().timeIntervalSince(started)
+                let current: GalleryItem? = previews[k].flatMap { (p: GalleryItem) -> GalleryItem? in r.gallery.items.first { $0.id == p.id } }
+                let saved: GalleryItem? = try await savePCPicture(data, r: r, plan: plan, spec: spec, timing: t, index: k, replacing: current)
+                // No preview came: the full picture joins the grid now.
+                if previews[k] == nil, let s = saved, let tag = r.tag { taggedBatches[tag, default: []].append(s) }
+            } catch {
+                // The preview stays; the server copy is kept (no delete for this job).
+                if let p = previews[k] { FullFiles.done(p.id) }
+                pcCleanupBlocked = true
+            }
+        }
     }
 
     /// Seconds per step on this server (Quality card estimates).
@@ -879,25 +932,32 @@ extension GenerationController {
         return saved
     }
 
-    /// The original couldn't be downloaded (3 retries): never keep the preview; one tap Retry.
+    /// The original couldn't be downloaded (3 retries): one tap Retry replaces the preview IN PLACE
+    /// (same Gallery item, never a second picture); Cancel removes the preview.
     func offerFullQualityRetry(_ r: PCRequest, plan: PCPlan, spec: ComfyJobSpec, file: ComfyFile,
-                               client: ComfyClient, timing: PCTiming) {
+                               client: ComfyClient, timing: PCTiming, preview: GalleryItem? = nil) {
         PCLink.shared.logPC("Full quality not downloaded: \(file.filename)")
         PopupCenter.shared.choice("Full quality not downloaded",
-                                  message: "The picture was made on your PC, but the full-quality file didn't arrive. The preview isn't kept.",
+                                  message: "The picture was made on your PC, but the full-quality file didn't arrive. Retry replaces the preview; Cancel removes it.",
                                   confirmTitle: "Retry", cancelTitle: "Cancel",
                                   onConfirm: { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
                 do {
+                    if let p = preview { FullFiles.markPending(p.id) }
                     let data = try await ComfyClient.original(client, file)
-                    try await self.savePCPicture(data, r: r, plan: plan, spec: spec, timing: timing, index: nil)
+                    let current: GalleryItem? = preview.flatMap { (p: GalleryItem) -> GalleryItem? in r.gallery.items.first { $0.id == p.id } }
+                    try await self.savePCPicture(data, r: r, plan: plan, spec: spec, timing: timing, index: nil, replacing: current)
+                    if let p = preview { FullFiles.done(p.id) }
                     Haptics.light()
                 } catch {
-                    self.offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
+                    if let p = preview { FullFiles.done(p.id) }
+                    self.offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing, preview: preview)
                 }
             }
-        }, onCancel: {})
+        }, onCancel: {
+            if let p = preview, let item = r.gallery.items.first(where: { (g: GalleryItem) -> Bool in g.id == p.id }) { r.gallery.delete(item) }
+        })
     }
 
     /// Live progress from the PC: "PC is loading the model…" until the first step, then

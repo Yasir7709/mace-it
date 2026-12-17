@@ -106,7 +106,7 @@ extension ChatController {
     /// While a video records, the chat model is out of the GPU: messages wait.
     func waitForVideo(name: String) async {
         let videos = VideoController.shared
-        if videos.isBusy {
+        if videos.isBusy && !BigGPUMode.active {
             status = "Waiting for the video to finish…"
             await videos.waitIfBusy()
         }

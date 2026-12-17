@@ -152,6 +152,7 @@ struct CloudServerEditor: View {
                 ServerField(placeholder: "Chat (Ollama), empty = same address :11434", text: binding({ $0.chatBase }, { $0.chatBase = $1 }))
                 ServerKeyRow(keyName: s.keyName, keyText: $keyText, keySaved: $keySaved)
                 CloudServerActions(serverID: s.id)
+                GPUModeLabel(serverID: s.id)
                 if let result = store.results[s.id] {
                     Text(result)
                         .font(.system(size: 11))
@@ -273,6 +274,32 @@ struct CostReminderRows: View {
                         CloudCostReminder.minutes = v
                     }
                 }
+            }
+        }
+    }
+}
+
+/// "Big GPU (96 GB): everything stays loaded" or "32 GB GPU: models swap" (from vram_total,
+/// read when the server connects).
+struct GPUModeLabel: View {
+    let serverID: String
+    @ObservedObject private var pc: PCLink = PCLink.shared
+
+    /// Reading the status makes the label refresh after Test.
+    private var modeLine: String? {
+        _ = pc.status(for: serverID)
+        return BigGPUMode.line(serverID)
+    }
+
+    var body: some View {
+        if let line = modeLine {
+            HStack(spacing: 6) {
+                Image(systemName: BigGPUMode.isOn(serverID) ? "memorychip.fill" : "arrow.left.arrow.right")
+                    .font(.system(size: 12))
+                    .foregroundStyle(BigGPUMode.isOn(serverID) ? AnyShapeStyle(Theme.accentGradient) : AnyShapeStyle(Theme.textSecondary))
+                Text(line)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Theme.textSecondary)
             }
         }
     }

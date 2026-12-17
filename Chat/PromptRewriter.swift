@@ -74,9 +74,9 @@ enum PromptRewriter {
         // Nothing goes to the chat model while a video is queued or running; one request at a time.
         await VideoController.shared.waitIfBusy()
         return await OllamaGate.shared.run { () async -> String? in
-            if let r = await rewriteRaw(text, family: f, character: character) { return r }
-            await OllamaGate.shared.freeComfy()
-            return await rewriteRaw(text, family: f, character: character)
+            await OllamaGate.shared.withRetry { () async -> String? in
+                await rewriteRaw(text, family: f, character: character)
+            }
         }
     }
 
@@ -93,7 +93,7 @@ enum PromptRewriter {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let k = srv.key { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = await OllamaGate.shared.fetch(request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let message = (obj["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any],

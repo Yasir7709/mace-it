@@ -164,6 +164,9 @@ struct AvatarOptionsGrid: View {
                         .overlay(ProgressView().tint(Theme.accent))
                 }
             }
+            if let info = chat.avatarOptionsInfo[character.id] {
+                Text(info).font(Theme.caption).foregroundStyle(Theme.textTertiary)
+            }
             ThemedPillButton(title: "More", systemImage: "arrow.clockwise", style: .glass, height: 36, action: onMore)
                 .fixedSize()
         }

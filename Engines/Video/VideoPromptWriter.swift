@@ -31,9 +31,9 @@ enum VideoPromptWriter {
         // time with the chat model fully on the GPU (one retry after freeing ComfyUI).
         await VideoController.shared.waitIfBusy()
         return await OllamaGate.shared.run { () async -> String? in
-            if let r = await writeRaw(image: image, idea: idea, character: character, history: history, previous: previous) { return r }
-            await OllamaGate.shared.freeComfy()
-            return await writeRaw(image: image, idea: idea, character: character, history: history, previous: previous)
+            await OllamaGate.shared.withRetry { () async -> String? in
+                await writeRaw(image: image, idea: idea, character: character, history: history, previous: previous)
+            }
         }
     }
 
@@ -70,7 +70,7 @@ enum VideoPromptWriter {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let k = srv.key { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = await OllamaGate.shared.fetch(request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let choices = obj["choices"] as? [[String: Any]],
@@ -129,11 +129,10 @@ extension VideoPromptWriter {
                         previous: String?, engine: VideoEngine = .ltx) async -> (prompt: String, motion: String?)? {
         // Free ComfyUI → chat model fully on the GPU → write (one retry after freeing again).
         return await OllamaGate.shared.run { () async -> (prompt: String, motion: String?)? in
-            if let r = await composeRaw(image: image, idea: idea, character: character, history: history,
-                                        previous: previous, engine: engine) { return r }
-            await OllamaGate.shared.freeComfy()
-            return await composeRaw(image: image, idea: idea, character: character, history: history,
-                                    previous: previous, engine: engine)
+            await OllamaGate.shared.withRetry { () async -> (prompt: String, motion: String?)? in
+                await composeRaw(image: image, idea: idea, character: character, history: history,
+                                 previous: previous, engine: engine)
+            }
         }
     }
 
@@ -165,7 +164,7 @@ extension VideoPromptWriter {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if let k = srv.key { request.setValue("Bearer " + k, forHTTPHeaderField: "Authorization") }
         request.httpBody = try? JSONSerialization.data(withJSONObject: body)
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
+        guard let (data, response) = await OllamaGate.shared.fetch(request),
               (response as? HTTPURLResponse)?.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let message = (obj["choices"] as? [[String: Any]])?.first?["message"] as? [String: Any],

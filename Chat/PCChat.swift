@@ -29,7 +29,7 @@ final class PCChatStats: @unchecked Sendable {
 
     func reset() {
         lock.lock(); defer { lock.unlock() }
-        firstToken = nil; tokens = 0; seconds = 0; thinking = nil; outOfSpace = false
+        firstToken = nil; tokens = 0; seconds = 0; thinking = nil; outOfSpace = false; native = nil
     }
 
     func record(firstToken f: Double?, tokens t: Int, seconds s: Double, thinking th: Double?, ranOut: Bool = false) {
@@ -60,6 +60,34 @@ final class PCChatStats: @unchecked Sendable {
         return outOfSpace
     }
 
+    // MARK: Ollama /api/chat timings (Cloud GPU)
+
+    private var native: OllamaTimings?
+
+    func recordNative(_ t: OllamaTimings) {
+        lock.lock(); defer { lock.unlock() }
+        native = t
+    }
+
+    /// Info lines from Ollama's final message: load time, prompt tokens, reading / writing speed,
+    /// GPU/CPU split, total time, and a warning when the prompt is read slowly.
+    var nativeLines: [String] {
+        lock.lock(); defer { lock.unlock() }
+        guard let t = native else { return [] }
+        var out: [String] = []
+        out.append(String(format: "Load time: %.1f s", t.load))
+        out.append("Prompt tokens: \(t.promptTokens)")
+        let reading: Double? = t.promptSeconds > 0 ? Double(t.promptTokens) / t.promptSeconds : nil
+        let writing: Double? = t.evalSeconds > 0 ? Double(t.evalTokens) / t.evalSeconds : nil
+        if let r = reading { out.append(String(format: "Reading %.0f tokens/s", r)) }
+        if let w = writing { out.append(String(format: "Writing %.1f tokens/s (%d tokens)", w, t.evalTokens)) }
+        if let s = t.split { out.append("GPU/CPU split: " + s) }
+        out.append(String(format: "Total time: %.1f s", t.total))
+        // A few cached tokens give no real speed: only judged from 50 prompt tokens up.
+        if let r = reading, r < 200, t.promptTokens >= 50 { out.append("⚠️ Server reads the prompt slowly") }
+        return out
+    }
+
     /// "48.2 tok/s · first token 0.8 s · thinking 3.1 s"
     var text: String? {
         lock.lock(); defer { lock.unlock() }
@@ -72,6 +100,17 @@ final class PCChatStats: @unchecked Sendable {
         if let t = thinking { parts.append(String(format: "thinking %.1f s", t)) }
         return parts.joined(separator: " · ")
     }
+}
+
+/// The timings Ollama's native /api/chat sends in its last message (seconds).
+struct OllamaTimings: Sendable {
+    var load: Double
+    var promptTokens: Int
+    var promptSeconds: Double
+    var evalTokens: Int
+    var evalSeconds: Double
+    var total: Double
+    var split: String?
 }
 
 /// Which chat model setting a PC model is picked for.
@@ -92,6 +131,8 @@ struct PCChatRequest: Sendable {
     let firstTokenTimeout: TimeInterval
     /// Cloud servers: also send "think" (servers ignore what they don't support).
     var sendThinkField: Bool = false
+    /// Cloud GPU (Ollama): native POST /api/chat (NDJSON stream with timings).
+    var native: Bool = false
     /// "Cloud GPU · http://100.x.x.x:11434" (error messages).
     var serverLabel: String = ""
 }
@@ -459,7 +500,7 @@ final class PCChat: ObservableObject {
                                     maxTokens: thinking ? max(4096, maxTokens) : maxTokens,
                                     temperature: temperature, topP: topP, thinking: thinking,
                                     firstTokenTimeout: warm ? 60 : 120, sendThinkField: activeCloudServer != nil,
-                                    serverLabel: serverLabel)
+                                    native: activeCloudServer != nil, serverLabel: serverLabel)
         stats.server = activeKey
         CloudCostReminder.shared.touch()
         chatRanSinceImage = true
@@ -543,6 +584,10 @@ final class PCChat: ObservableObject {
     /// SSE: "data: {choices:[{delta:{reasoning_content, content}}]}". The reasoning is sent
     /// wrapped in <think>…</think>, so the app shows it in the "Thought" row, never in the reply.
     nonisolated static func run(_ r: PCChatRequest, stats: PCChatStats, yield: (String) -> Void) async throws {
+        if r.native {
+            try await runNative(r, stats: stats, yield: yield)
+            return
+        }
         var request = URLRequest(url: r.base.appendingPathComponent("v1/chat/completions"), timeoutInterval: r.firstTokenTimeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
