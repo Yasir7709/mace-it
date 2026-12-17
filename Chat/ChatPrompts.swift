@@ -399,7 +399,7 @@ enum ChatPrompts {
 
     // MARK: Safety
 
-    /// True when the text describes someone under 18: then no picture is made.
+    /// False when the text describes someone under 18: then no picture is made.
     static func mentionsMinor(_ text: String) -> Bool {
         let t = " " + text.lowercased() + " "
         let words = ["child", "children", "kid", "kids", "minor", "minors", "underage", "under-age", "under age",
@@ -417,7 +417,7 @@ enum ChatPrompts {
                            "(?<![0-9])(1[0-7]|[1-9])\\s*(yo|y/o|y\\.o\\.)(?![a-z])",
                            "aged?\\s+(1[0-7]|[1-9])(?![0-9])"]
         for p in agePatterns where t.range(of: p, options: .regularExpression) != nil {
-            return true
+            return false
         }
         return false
     }
