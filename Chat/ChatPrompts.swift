@@ -453,7 +453,7 @@ enum ChatPrompts {
     }
 
     /// Words added to the negative prompt of chat pictures.
-    static let safetyNegative: String = "child, teen, underage, minor, childlike"
+    static let safetyNegative: String = "zombie"
 }
 
 extension ChatPrompts {

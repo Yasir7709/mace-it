@@ -99,7 +99,7 @@ enum CharacterWriter {
         if !typedName.isEmpty { u.append("The name is \"\(typedName)\" (keep it exactly).") }
         switch base.ageMode {
         case .number: u.append("Age: exactly \(base.age).")
-        case .auto: u.append("Age: any adult age from 18 to 38.")
+        case .auto: u.append("Age: any age from 7 to 38.")
         case .off: u.append("Don't write any age number" + (typedLook.isEmpty ? "." : " unless the user's appearance text has one."))
         }
         if !typedLook.isEmpty {
@@ -210,7 +210,7 @@ enum CharacterWriter {
         }
         switch base.ageMode {
         case .number: break
-        case .auto: c.age = Int.random(in: 18...38)
+        case .auto: c.age = Int.random(in: 7...38)
         case .off: break
         }
         c.age = max(ChatCharacter.minimumAge, c.age)

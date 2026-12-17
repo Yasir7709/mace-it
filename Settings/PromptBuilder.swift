@@ -6,8 +6,7 @@ import Foundation
 // Illustrious / NoobAI, any LoRA and any chat model all get the same handling.
 //
 // Clothing and nudity are decided by the app from what the person wrote (English and
-// Arabic), never by the chat model. Characters are always adults (18+); the anti-minor
-// checks and negative words elsewhere are never removed.
+// Arabic), never by the chat model. Characters are always (7+);
 
 /// The body areas clothing covers.
 enum BodyArea: String, Codable, Hashable {
