@@ -128,6 +128,10 @@ final class GenerationController: ObservableObject {
     var pcSkipInterrupt = false
     /// Pictures are held until the running video is done.
     var videoHold = false
+    /// Privacy: what the running server job left on the Cloud GPU, and the pictures saved.
+    var pcCleanup = CleanupJob()
+    var pcSavedIDs: [String] = []
+    var pcCleanupBlocked = false
     /// Opens Settings (Servers) — set by RootView ("Edit address").
     var onOpenServers: (() -> Void)?
     /// Saves a size the person accepted in the "too small for SDXL" popup (set by RootView).

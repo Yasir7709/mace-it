@@ -64,6 +64,8 @@ final class VideoController: ObservableObject {
     private var phase: Phase = .other
     private var lastEventAt = Date()
     private var serverStarted = false
+    /// Privacy: what the running video job left on the Cloud GPU.
+    private var videoCleanup = CleanupJob()
     /// Chat messages / pictures waiting for the video (they run after; /free only then).
     @Published private(set) var waiting: Int = 0
     /// The chat model was unloaded for a video ("Loading chat…" on the next message).
@@ -184,6 +186,8 @@ final class VideoController: ObservableObject {
                     settings.fixedSeed = e.settings.fixedSeed
                 }
             }
+            videoCleanup = CleanupJob()
+            await ServerCleanup.shared.flush(client)
             let engine: VideoEngine = settings.engine
             activeEngine = engine
             // 1) The first frame: the picture, or the video's exact last frame.
@@ -225,6 +229,8 @@ final class VideoController: ObservableObject {
             }
             if engine == .wan { settings.fps = WanWorkflow.fps; settings.sound = false }
             let item: VideoItem = try await save(clip: made.clip, part: part, job: job, existing: existing, settings: settings, frame: frame)
+            // Saved on the phone: every file and prompt of the whole job leaves the Cloud GPU.
+            await ServerCleanup.shared.finish(videoCleanup, client: client, ids: ["v:" + item.id])
             if let e = job.entryID { attach(item.id, to: e) }
             justFinished = item
             CloudCostReminder.shared.touch()
@@ -313,8 +319,9 @@ final class VideoController: ObservableObject {
                                                                    loras: settings.loras(for: .ltx).map { $0.name })
         guard let png = UIImage(cgImage: frame).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
         mark("Upload")
-        let name = try await client.upload(png: png, name: "maceit-frame-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
-                                           temp: true)
+        let name = try await client.uploadRetrying(png: png, name: "maceit-frame-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                   temp: true)
+        videoCleanup.addUpload(name)
         let seed1: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : UInt32(max(1, settings.fixedSeed))
         let seed2: UInt32 = settings.randomSeed ? UInt32.random(in: 1...UInt32.max) : seed1 &+ 1
         // First-frame strength: Auto from the motion (small 0.7, big 0.45), or the manual value.
@@ -349,8 +356,9 @@ final class VideoController: ObservableObject {
             if p > 0, let last = joined, let f = await VideoFrames.lastFrame(last) { current = f }
             guard let png = UIImage(cgImage: current).pngData() else { throw VideoError.failed("The first frame couldn't be prepared.") }
             mark("Upload")
-            let name = try await client.upload(png: png, name: "maceit-wan-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
-                                               temp: true)
+            let name = try await client.uploadRetrying(png: png, name: "maceit-wan-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                       temp: true)
+            videoCleanup.addUpload(name)
             let wan = WanJob(imageName: name, width: size.0, height: size.1, prompt: prompt, settings: settings.wanValues,
                              seed: seed &+ UInt32(p), loras: loras)
             let out = try await send(WanWorkflow.graph(wan), client: client, part: p, parts: parts)
@@ -385,6 +393,8 @@ final class VideoController: ObservableObject {
         let result: ComfyRunResult = try await client.runJob(graph, previews: false) { [weak self] (e: ComfyEvent) in
             Task { @MainActor in self?.handle(e) }
         }
+        videoCleanup.addPrompt(result.promptID)
+        for f in result.files { videoCleanup.add(f) }
         guard let file = result.files.first else { throw VideoError.failed("No video came back.") }
         stage = partPrefix + "Downloading…"
         mark("Download")
@@ -392,7 +402,6 @@ final class VideoController: ObservableObject {
         let downloadStart = Date()
         let data = try await client.download(file, preview: nil, timeout: 300)
         let downloadTime = Date().timeIntervalSince(downloadStart)
-        await client.deleteHistory(result.promptID)
         let ext: String = (file.filename as NSString).pathExtension.isEmpty ? "mp4" : (file.filename as NSString).pathExtension
         let clipURL = VideoStore.folder.appendingPathComponent(UUID().uuidString + "." + ext)
         try data.write(to: clipURL)

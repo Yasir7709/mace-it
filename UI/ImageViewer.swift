@@ -608,6 +608,7 @@ struct MetadataSheet: View {
             }
             // The Gallery only keeps the full-quality original (never the preview).
             LabeledContent("Shown", value: "original \(m.width)×\(m.height)")
+            if let del = ServerCleanup.shared.status(item.id) { LabeledContent("Deleted from server", value: del) }
         }
         if let original = m.originalPrompt {
             Section("Prompt helper") {

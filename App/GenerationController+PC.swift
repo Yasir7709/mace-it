@@ -648,7 +648,12 @@ extension GenerationController {
         pcClient = client
         pcAfterStop = nil
         pcStuck = nil
+        pcCleanup = CleanupJob()
+        pcSavedIDs = []
+        pcCleanupBlocked = false
         do {
+            // Deletes that failed before are retried first.
+            if plan.cloud { await ServerCleanup.shared.flush(client) }
             // 8 GB GPU: the PC chat model (LM Studio) goes out before the image model loads.
             if PCChat.shared.chatRanSinceImage && !PCLink.shared.isCloud && PCChat.shared.activeCloudServer == nil {
                 statusText = "Switching to image model…"
@@ -669,10 +674,12 @@ extension GenerationController {
                 statusText = "Uploading picture…"
                 let started = Date()
                 let stem = "maceit-" + String(UUID().uuidString.prefix(8)).lowercased()
-                spec.imageName = try await client.upload(png: image, name: stem + ".png", temp: plan.cloud)
+                spec.imageName = try await client.uploadRetrying(png: image, name: stem + ".png", temp: plan.cloud)
+                if let n = spec.imageName { pcCleanup.addUpload(n) }
                 prep.append(String(format: "Upload of the picture: %.1f s", Date().timeIntervalSince(started)))
                 if let mask = plan.maskPNG {
-                    spec.maskName = try await client.upload(png: mask, name: stem + "-mask.png", temp: plan.cloud)
+                    spec.maskName = try await client.uploadRetrying(png: mask, name: stem + "-mask.png", temp: plan.cloud)
+                    if let n = spec.maskName { pcCleanup.addUpload(n) }
                 }
             }
             let previews: Bool = PCLink.shared.previewsEnabled
@@ -705,6 +712,8 @@ extension GenerationController {
                 let result: ComfyRunResult = try await client.runJob(graph, previews: previews) { [weak self] (event: ComfyEvent) in
                     Task { @MainActor in self?.pcEvent(event, index: index) }
                 }
+                pcCleanup.addPrompt(result.promptID)
+                for file in result.files { pcCleanup.add(file) }
                 pcStuck = nil
                 PCChat.shared.imageRanSinceChat = true
                 recordServerSpeed(result, steps: plan.qwenGenerate || plan.qwenInstruction != nil ? 8 : spec.steps)
@@ -735,6 +744,10 @@ extension GenerationController {
                 break
                 }
                 CloudCostReminder.shared.touch()
+            }
+            // Everything is saved on the phone: delete the whole job from the Cloud GPU.
+            if plan.cloud && !pcCleanupBlocked && !pcSavedIDs.isEmpty {
+                await ServerCleanup.shared.finish(pcCleanup, client: client, ids: pcSavedIDs)
             }
         } catch let e as ComfyError {
             if Task.isCancelled || pcAfterStop != nil {
@@ -789,6 +802,8 @@ extension GenerationController {
         } catch is CancellationError {
             throw CancellationError()
         } catch {
+            // The original is still needed on the server for the Retry: no delete for this job.
+            pcCleanupBlocked = true
             offerFullQualityRetry(r, plan: plan, spec: spec, file: file, client: client, timing: timing)
             return
         }
@@ -833,6 +848,7 @@ extension GenerationController {
         let metadata = pcMetadata(r, plan: plan, spec: spec, image: cg, seconds: t.finished.timeIntervalSince(t.sent), timing: t,
                                   colourMatched: colourMatched)
         let saved = try await r.gallery.add(image: cg, metadata: metadata, original: nil)
+        pcSavedIDs.append(saved.id)
         if let tag = r.tag, taggedResults[tag] == nil { taggedResults[tag] = saved }
         if let i = index, i < jobs.count {
             jobs[i].preview = UIImage(cgImage: cg)
@@ -1165,15 +1181,18 @@ extension GenerationController {
             do {
                 let cloud: Bool = PCLink.shared.isCloud
                 let pngData: Data = item.imageURL.pathExtension.lowercased() == "png" ? png : (PCImages.png(source) ?? png)
-                let name = try await client.upload(png: pngData, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
-                                                   temp: cloud)
+                if cloud { await ServerCleanup.shared.flush(client) }
+                let name = try await client.uploadRetrying(png: pngData, name: "maceit-up-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                           temp: cloud)
                 let graph: [String: Any] = ComfyWorkflow.serverUpscale(imageName: name, model: model, factor: Double(factor), refine: refine)
-                let datas = try await client.run(cloud ? ComfyWorkflow.toTemp(graph) : graph, deleteAfter: cloud) { [weak self] (e: ComfyEvent) in
+                let ran = try await client.runCollecting(cloud ? ComfyWorkflow.toTemp(graph) : graph) { [weak self] (e: ComfyEvent) in
                     Task { @MainActor in
                         if case .progress(let s, let t) = e { self?.statusText = "Upscaling on \(serverName)… \(s)/\(t)" }
                     }
                 }
-                guard let d = datas.first, let ui = UIImage(data: d), let big = ui.cgImage else {
+                var upJob: CleanupJob = ran.job
+                upJob.addUpload(name)
+                guard let d = ran.datas.first, let ui = UIImage(data: d), let big = ui.cgImage else {
                     throw ComfyError(kind: .bad, message: "The upscaled picture couldn't be read.")
                 }
                 let seconds: Double = Date().timeIntervalSince(started)
@@ -1190,6 +1209,7 @@ extension GenerationController {
                     + (refine.map { " · refined (SDXL img2img, denoise \(GenerationController.format($0.denoise)), tiled VAE)" } ?? "")
                 m.safeHidden = nil
                 let saved = try await gallery.add(image: big, metadata: m, original: nil)
+                if cloud { await ServerCleanup.shared.finish(upJob, client: client, ids: [saved.id]) }
                 Haptics.light()
                 CloudCostReminder.shared.touch()
                 self.lastUpscaled = UpscaleDone(id: UUID(), item: saved, factor: factor, capped: false)
@@ -1303,8 +1323,9 @@ extension GenerationController {
     /// The LoadImage name of a gallery picture still on this server (made there with
     /// PreviewImage), or nil.
     func serverFile(for url: URL, key: String) -> String? {
-        guard let f = PCFileCache.shared.files[url.lastPathComponent], f.key == key else { return nil }
-        return f.name
+        // Privacy: files are deleted from the server after each job, so a file from an
+        // earlier job is never reused: every step uploads from the phone again.
+        nil
     }
 
     func recordServerFile(_ galleryID: String, file: ComfyFile) {
@@ -1319,9 +1340,7 @@ extension GenerationController {
         let date: Double = ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let avatarKey = url.path + "#\(Int(date))#" + (plan.faceHeadCrop ? "head" : "full")
         let sessionKey = PCLink.shared.activeKey + "|" + avatarKey
-        if let name = PCLink.shared.serverSession[sessionKey] {
-            return PCUpload(name: name, lines: ["Avatar: already on the server (reused)"])
-        }
+        _ = sessionKey
         var lines: [String] = []
         let data: Data
         if let cached = PCFileCache.shared.crops[avatarKey] {
@@ -1340,10 +1359,10 @@ extension GenerationController {
             lines.append(String(format: "Avatar crop: %.1f s", Date().timeIntervalSince(started)))
         }
         let up = Date()
-        let name = try await client.upload(png: data, name: "maceit-face-" + String(UUID().uuidString.prefix(8)).lowercased() + ".jpg",
+        let name = try await client.uploadRetrying(png: data, name: "maceit-face-" + String(UUID().uuidString.prefix(8)).lowercased() + ".jpg",
                                            temp: plan.cloud)
         lines.append(String(format: "Upload of the avatar: %.1f s", Date().timeIntervalSince(up)))
-        PCLink.shared.serverSession[sessionKey] = name
+        pcCleanup.addUpload(name)
         return PCUpload(name: name, lines: lines)
     }
 
@@ -1366,8 +1385,9 @@ extension GenerationController {
             return PCImages.png(img)
         }.value
         guard let d = data else { return nil }
-        let name = try await client.upload(png: d, name: "maceit-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+        let name = try await client.uploadRetrying(png: d, name: "maceit-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
                                            temp: plan.cloud)
+        pcCleanup.addUpload(name)
         return PCUpload(name: name, lines: [String(format: "Upload of the previous picture: %.1f s", Date().timeIntervalSince(started))])
     }
 }
@@ -1524,11 +1544,14 @@ extension GenerationController {
             let started = Date()
             do {
                 let cloud: Bool = pc.isCloud
-                let name = try await client.upload(png: png, name: "maceit-av-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
-                                                   temp: cloud)
+                if cloud { await ServerCleanup.shared.flush(client) }
+                let name = try await client.uploadRetrying(png: png, name: "maceit-av-" + String(UUID().uuidString.prefix(8)).lowercased() + ".png",
+                                                           temp: cloud)
                 let graph = ComfyWorkflow.serverUpscale(imageName: name, model: upscaler, factor: 1.5, refine: refine)
-                let datas = try await client.run(cloud ? ComfyWorkflow.toTemp(graph) : graph, deleteAfter: cloud) { (_: ComfyEvent) in }
-                if let d = datas.first, let big = UIImage(data: d)?.cgImage {
+                let ran = try await client.runCollecting(cloud ? ComfyWorkflow.toTemp(graph) : graph) { (_: ComfyEvent) in }
+                var avJob: CleanupJob = ran.job
+                avJob.addUpload(name)
+                if let d = ran.datas.first, let big = UIImage(data: d)?.cgImage {
                     var meta = m
                     meta.upscaledFrom = "\(m.width)×\(m.height)"
                     meta.width = big.width
@@ -1538,6 +1561,7 @@ extension GenerationController {
                     meta.upscaleNote = "Avatar hires fix: \(PCLink.displayName(upscaler)) ×1.5 · denoise \(GenerationController.format(family.hiresDenoise)) · \(family.title)"
                     let saved = try await gallery.add(image: big, metadata: meta, original: nil)
                     self.taggedResults[tag] = saved
+                    if cloud { await ServerCleanup.shared.finish(avJob, client: client, ids: [saved.id]) }
                 }
             } catch {
                 PCLink.shared.logPC("Avatar hires failed: " + error.localizedDescription)
