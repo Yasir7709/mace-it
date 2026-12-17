@@ -15,6 +15,15 @@ enum RuleDefaults {
     // MARK: Chat & chat pictures
 
     static let chat: [RuleItem] = [
+        c("chat.systemPrompt", "Chat system prompt",
+          "The whole character system prompt. {personality} {look} {name} {mode_rule} {photos} {memory} are filled in per chat.",
+          PromptTemplates.systemPrompt),
+        c("chat.picPrompt", "Picture tag (<pic>) prompt",
+          "The whole instruction that makes the chat model write <pic> lines. {last_view} {when} {edit_lines} are filled in per message. If no <pic> comes back, the original is used for that message.",
+          PromptTemplates.picPrompt),
+        c("chat.randomizerPrompt", "Character randomizer prompt",
+          "The whole prompt for Randomize / Write with AI. {who} {male_note} {style} are filled in. It must still ask for the same JSON keys.",
+          PromptTemplates.randomizerPrompt),
         c("chat.roleplayRules", "Roleplay instructions",
           "Extra rules added to every character chat's system prompt (empty = none).", ""),
         c("chat.picInstructionExtra", "Picture tag instructions",

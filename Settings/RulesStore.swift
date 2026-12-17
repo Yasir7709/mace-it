@@ -70,6 +70,9 @@ final class RulesStore: @unchecked Sendable {
         return Double(byID[id]?.defaultText ?? "") ?? 0
     }
 
+    /// The built-in text.
+    func defaultText(_ id: String) -> String { byID[id]?.defaultText ?? "" }
+
     // MARK: Editing
 
     func isEdited(_ id: String) -> Bool {

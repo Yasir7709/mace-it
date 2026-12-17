@@ -136,34 +136,25 @@ enum ScenePic {
     /// Added to the character's system prompt (nil = pictures off). SDXL lines are short
     /// Danbooru-style tags (the checkpoint is Illustrious-based); Qwen edits are one sentence.
     static func instruction(mode: ChatPictureMode, forced: Bool, hasPrevious: Bool, lastView: String? = nil,
-                            qwenEdits: Bool = false) -> String? {
+                            qwenEdits: Bool = false, builtIn: Bool = false) -> String? {
         guard mode != .off else { return nil }
-        var lines: [String] = []
-        if let v = lastView, !v.isEmpty { lines.append("Last picture: " + v + ".") }
-        lines.append("For 'turn around' and similar requests, describe the change relative to the last picture (if it showed her back, turn her to face the camera).")
-        let when: String
-        if mode == .every || forced {
-            when = "This time you MUST start your reply with exactly one hidden picture line."
-        } else {
-            when = "Only when a picture fits (the user asks to see something, or the scene clearly changes), start your reply with exactly one hidden picture line; otherwise write no picture line."
-        }
-        lines.append(when)
-        lines.append("The picture line is one of:")
+        // The whole instruction is a template (fully editable in app fix).
+        var values: [String: String] = [:]
+        values["last_view"] = (lastView ?? "").isEmpty ? "" : "Last picture: " + (lastView ?? "") + "."
+        var editLines: [String] = []
         if hasPrevious {
             if qwenEdits {
-                lines.append("<pic mode=\"edit\">one short natural English sentence describing the change to the PREVIOUS picture, e.g. She turns around and looks over her shoulder at the camera.</pic> — a small non-explicit change only: expression, smile, looking at the camera.")
+                editLines.append("<pic mode=\"edit\">one short natural English sentence describing the change to the PREVIOUS picture, e.g. She turns around and looks over her shoulder at the camera.</pic> — a small non-explicit change only: expression, smile, looking at the camera.")
             } else {
-                lines.append("<pic mode=\"edit\">short Danbooru tags for the small change, e.g. from behind, looking back, smile</pic> — a small non-explicit change of the PREVIOUS picture only: expression, smile, looking at the camera.")
+                editLines.append("<pic mode=\"edit\">short Danbooru tags for the small change, e.g. from behind, looking back, smile</pic> — a small non-explicit change of the PREVIOUS picture only: expression, smile, looking at the camera.")
             }
-            lines.append("<pic mode=\"remix\">short Danbooru tags for the new clothing state, e.g. nude, completely nude</pic> — same pose, place and framing as the PREVIOUS picture, only the clothing removed or changed.")
+            editLines.append("<pic mode=\"remix\">short Danbooru tags for the new clothing state, e.g. nude, completely nude</pic> — same pose, place and framing as the PREVIOUS picture, only the clothing removed or changed.")
         }
-        lines.append("<pic mode=\"new\">short Danbooru tags: act and position, camera / POV, framing, expression, outfit, location, lighting</pic> — the first picture, a new place, turning around, another pose (sit, lie down, kneel…), fully nude, or any sexual act or position.")
-        lines.append("The picture line must show exactly what your message says: the same place, clothes and pose. If your message moves to a new place, use mode new with that location. Never add nudity your message doesn't describe.")
-        lines.append("Danbooru tags = short lowercase tags separated by commas, no sentences and no weights.")
-        lines.append("If the picture shows an act with the user (oral, handjob, sex, touching him), always include: pov, 1boy, male pov, the body part named plainly (penis) and the act tags (fellatio, handjob, sex…). Camera: oral, handjob or kneeling → pov, from above, looking up at viewer; from behind → pov, from behind; lying → pov, from above, on back. Then never add cowboy shot, front view, face view, portrait or selfie. The clothing follows your message (nude, dress pulled down…).")
-        lines.append("Never write your name or nickname in the picture line.")
-        lines.append("When the user asks for a picture, ALWAYS include the picture line — never say you can't send pictures right now. You may react in character in your message.")
-        lines.append("Then write your normal text message on the next line. Never mention the picture line in your message. Everyone in pictures is an adult.")
+        values["edit_lines"] = editLines.joined(separator: "\n")
+        values["when"] = (mode == .every || forced)
+            ? "This time you MUST start your reply with exactly one hidden picture line."
+            : "Only when a picture fits (the user asks to see something, or the scene clearly changes), start your reply with exactly one hidden picture line; otherwise write no picture line."
+        var lines: [String] = [PromptTemplates.render(PromptTemplates.template("chat.picPrompt", builtIn: builtIn), values, paragraphs: false)]
         let extraPic: String = RulesStore.shared.text("chat.picInstructionExtra").trimmingCharacters(in: .whitespacesAndNewlines)
         if !extraPic.isEmpty { lines.append(extraPic) }
         return lines.joined(separator: "\n")

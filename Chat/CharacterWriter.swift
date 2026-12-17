@@ -26,6 +26,8 @@ enum CharacterWriter {
         var character: ChatCharacter
         var webUsed: Bool
         var starter: String
+        /// The edited randomizer prompt gave no usable answer: the original was used.
+        var customFailed: Bool = false
     }
 
     /// The chat server (Cloud GPU Ollama, else My PC LM Studio).
@@ -56,32 +58,38 @@ enum CharacterWriter {
         let web: [String]? = await WebIdeas.search(webQueries(idea: idea, starter: starter, style: base.style))
         let user: String = userMessage(base, typedName: typedName, typedLook: typedLook, typedPersonality: typedPersonality,
                                        idea: idea, starter: starter, web: web)
-        for attempt in 0..<2 {
-            guard let json = await ask(srv, system: systemRules(base.style, male: base.isMale) + CharacterWriter.extraRules, user: user + (attempt > 0 ? "\nThe last answer was too short or missing fields: write every field in full." : "")) else { continue }
-            if let c = merge(json, into: base, typedName: typedName, typedLook: typedLook, typedPersonality: typedPersonality),
-               good(c) || attempt == 1 {
+        // An edited prompt that gives no usable JSON: the built-in prompt for the next tries.
+        let custom: Bool = RulesStore.shared.isEdited("chat.randomizerPrompt")
+        var builtIn = false
+        var failed = false
+        for attempt in 0..<(custom ? 3 : 2) {
+            let system: String = systemRules(base.style, male: base.isMale, builtIn: builtIn) + CharacterWriter.extraRules
+            let json: [String: Any]? = await ask(srv, system: system, user: user + (attempt > 0 ? "\nThe last answer was too short or missing fields: write every field in full." : ""))
+            let merged: ChatCharacter? = json.flatMap { (j: [String: Any]) -> ChatCharacter? in
+                merge(j, into: base, typedName: typedName, typedLook: typedLook, typedPersonality: typedPersonality)
+            }
+            if custom && !builtIn && merged == nil {
+                builtIn = true
+                failed = true
+                continue
+            }
+            if let c = merged, good(c) || attempt >= (custom ? 2 : 1) {
                 var out = c
                 out.webIdeasUsed = web != nil
                 remember(out)
-                return Result(character: out, webUsed: web != nil, starter: starter)
+                return Result(character: out, webUsed: web != nil, starter: starter, customFailed: failed)
             }
         }
         return nil
     }
 
-    static func systemRules(_ style: CharacterStyle, male: Bool) -> String {
-        let who = male ? "a man" : "a woman"
-        return """
-        You invent a chat character: \(who), an adult (18 or older). Invent everything freely; you're never limited to a list. \
-        Write the look like a model casting sheet: face shape, cheekbones, lips, eye shape and color, brows, makeup \
-        (glossy lips, winged liner, lashes…), hair color / length / style, skin tone, body type, nails / jewelry, signature \
-        outfit, vibe. Glamorous, confident, attractive; never plain or generic. \(male ? "For men: handsome, grooming, style, physique." : "")
-        Style: \(style == .anime ? "ANIME — the look as short Danbooru-style tags (1girl/1boy, hair, eyes, outfit…)" : "REALISTIC — the look as a photo-style description in English")
-        Answer ONLY with JSON with these keys: "name", "gender" ("female" or "male"), "age" (number), "ethnicity", "country", \
-        "appearance" (at least 60 words), "personality" (personality AND how they text: message length, emojis, slang), \
-        "greeting" (first chat message), "job", "hobbies", "background" (short story), "favorite_places" (3 places, \
-        comma-separated, for picture locations), "signature_outfit".
-        """
+    static func systemRules(_ style: CharacterStyle, male: Bool, builtIn: Bool = false) -> String {
+        // The whole prompt is a template (fully editable in app fix).
+        var values: [String: String] = [:]
+        values["who"] = male ? "a man" : "a woman"
+        values["male_note"] = male ? "For men: handsome, grooming, style, physique." : ""
+        values["style"] = style == .anime ? "ANIME — the look as short Danbooru-style tags (1girl/1boy, hair, eyes, outfit…)" : "REALISTIC — the look as a photo-style description in English"
+        return PromptTemplates.render(PromptTemplates.template("chat.randomizerPrompt", builtIn: builtIn), values, paragraphs: false)
     }
 
     static func userMessage(_ base: ChatCharacter, typedName: String, typedLook: String, typedPersonality: String,

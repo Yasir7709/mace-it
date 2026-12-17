@@ -194,7 +194,7 @@ struct CharacterEditor: View {
                 draft = fresh
                 pendingAvatar = nil
             }
-            note = result == nil ? "Written on the phone (no chat model reachable)." : ("Written by the chat model" + (result?.webUsed == true ? " · web ideas used" : ""))
+            note = result == nil ? "Written on the phone (no chat model reachable)." : ("Written by the chat model" + (result?.webUsed == true ? " · web ideas used" : "") + (result?.customFailed == true ? " · Custom prompt failed — used original" : ""))
             writing = false
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 withAnimation(.easeOut(duration: 0.3)) { shimmer = false }

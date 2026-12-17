@@ -716,12 +716,13 @@ struct ThemedTextField: View {
     let placeholder: String
     @Binding var text: String
     var multiline: Bool = false
+    var maxLines: Int = 8
 
     var body: some View {
         Group {
             if multiline {
                 TextField(placeholder, text: $text, axis: .vertical)
-                    .lineLimit(3...8)
+                    .lineLimit(3...max(3, maxLines))
             } else {
                 TextField(placeholder, text: $text)
             }

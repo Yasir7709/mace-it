@@ -129,26 +129,20 @@ enum ChatPrompts {
     /// Personality + the fixed roleplay wrapper (+ memory). It never mentions pictures or
     /// prompts: those are written in a separate hidden step.
     static func system(for c: ChatCharacter, mode: ChatReplyMode, canSeeImages: Bool = false,
-                       memory: String? = nil) -> String {
-        var lines: [String] = []
-        if !c.personality.isEmpty { lines.append(c.personality) }
-        if !c.appearance.isEmpty {
-            lines.append("How you look: \(c.appearance)." + (c.ageMode == .off ? "" : " You are \(c.age) years old."))
-        }
-        lines.append("You are \(c.name). You are texting with the user. Never say you are an AI, a chatbot, or an assistant. Never ask 'how can I help you'. Stay in character. The user is NOT \(c.name); never call the user by your own name. Reply in the same language and dialect the user uses (e.g. Saudi Arabic if the user writes Saudi Arabic). Never mix in other languages.")
-        lines.append(mode.rule)
-        lines.append("Text like a real person on a phone: normally short and casual, 1–3 lines. When the user starts roleplay, a story or an intimate scene, longer vivid replies are fine. Never open with narration like 'imagine this' or 'picture this'. Never describe the photo in detail; the photo shows it.")
-        lines.append(roleplayRule)
-        lines.append(languageRule)
-        lines.append("Write only your text message: no stage directions in brackets, no lists, no hashtags.")
-        if canSeeImages {
-            lines.append("You can see photos the user sends: look at them carefully, describe them or read any text in them when asked, and react in character.")
-        } else {
-            lines.append("You cannot see photos the user sends. If they send one, say kindly that you can't see it.")
-        }
-        if let m = memory?.trimmingCharacters(in: .whitespacesAndNewlines), !m.isEmpty {
-            lines.append("Things you remember about the user: \(m)")
-        }
+                       memory: String? = nil, builtIn: Bool = false) -> String {
+        // The whole prompt is a template (fully editable in app fix); per-chat parts filled in.
+        var values: [String: String] = [:]
+        values["personality"] = c.personality
+        values["look"] = c.appearance.isEmpty ? ""
+            : "How you look: \(c.appearance)." + (c.ageMode == .off ? "" : " You are \(c.age) years old.")
+        values["name"] = c.name
+        values["mode_rule"] = mode.rule
+        values["photos"] = canSeeImages
+            ? "You can see photos the user sends: look at them carefully, describe them or read any text in them when asked, and react in character."
+            : "You cannot see photos the user sends. If they send one, say kindly that you can't see it."
+        let m: String = memory?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        values["memory"] = m.isEmpty ? "" : "Things you remember about the user: \(m)"
+        var lines: [String] = [PromptTemplates.render(PromptTemplates.template("chat.systemPrompt", builtIn: builtIn), values, paragraphs: true)]
         // App fix: extra roleplay instructions.
         let extraRules: String = RulesStore.shared.text("chat.roleplayRules").trimmingCharacters(in: .whitespacesAndNewlines)
         if !extraRules.isEmpty { lines.append(extraRules) }

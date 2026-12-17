@@ -201,7 +201,8 @@ struct RuleItemCard: View {
             }
             Text(item.explanation).font(Theme.caption).foregroundStyle(Theme.textTertiary)
                 .fixedSize(horizontal: false, vertical: true)
-            ThemedTextField(placeholder: item.defaultText.isEmpty ? "(empty)" : "Original value", text: $text, multiline: true)
+            ThemedTextField(placeholder: item.defaultText.isEmpty ? "(empty)" : "Original value", text: $text, multiline: true,
+                            maxLines: item.defaultText.count > 400 ? 24 : 8)
                 .onChange(of: text) { (_: String, v: String) in
                     guard loaded else { return }
                     RulesStore.shared.set(item.id, v)

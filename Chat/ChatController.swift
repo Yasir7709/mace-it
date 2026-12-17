@@ -57,6 +57,9 @@ final class ChatController: ObservableObject {
     /// (iPhone chat + iPhone pictures), and when each message was sent.
     var picEnabled: Set<UUID> = []
     var picForced: Set<UUID> = []
+    /// Replies made with the built-in prompts (an edited prompt broke them), and the last raw reply.
+    var builtInPrompts: Set<UUID> = []
+    var lastRawReply: String = ""
     var picHandled: Set<UUID> = []
     var pendingPics: [UUID: () -> Void] = [:]
     /// Avatar options (Gallery ids) per character and how many are still coming.
@@ -447,7 +450,29 @@ final class ChatController: ObservableObject {
             // Picture replies aren't streamed live: a refusal must be replaced before it's shown.
             var text: String = try await replyText(turns: base, maxTokens: think ? maxTokens + 1500 : maxTokens,
                                                    liveID: wantsPicture ? nil : replyID, thinking: think)
-            let info: String? = chatInfo(onPC: onPC, local: local, replyID: replyID, thinking: think)
+            // An edited prompt (app fix) that broke the reply (no <pic> line when one was needed, or an
+            // empty / out-of-character reply): this message is made again with the built-in prompts.
+            var customFailed = false
+            if !builtInPrompts.contains(replyID) && !Task.isCancelled {
+                let customSys: Bool = RulesStore.shared.isEdited("chat.systemPrompt")
+                let customPic: Bool = RulesStore.shared.isEdited("chat.picPrompt") && picEnabled.contains(replyID)
+                let noPic: Bool = customPic && picForced.contains(replyID) && ScenePic.parse(lastRawReply) == nil
+                let broken: Bool = customSys && ChatController.needsRetry(text, name: character.name)
+                if noPic || broken {
+                    customFailed = true
+                    builtInPrompts.insert(replyID)
+                    picHandled.remove(replyID)
+                    picLines[replyID] = nil
+                    var again: [ChatTurn] = history(for: character, before: replyID)
+                    if long { again = ChatController.appending("\n\n" + ChatPrompts.longReplyHint, toLastUserIn: again) }
+                    again = ChatController.appending("\n\n" + replyLanguage(before: replyID).reminder, toLastUserIn: again)
+                    base = again
+                    text = try await replyText(turns: base, maxTokens: think ? maxTokens + 1500 : maxTokens,
+                                               liveID: wantsPicture ? nil : replyID, thinking: think)
+                }
+            }
+            let infoBase: String? = chatInfo(onPC: onPC, local: local, replyID: replyID, thinking: think)
+            let info: String? = customFailed ? (infoBase.map { $0 + "\n" } ?? "") + "Custom prompt failed — used original" : infoBase
             markRanOut(replyID, onPC: onPC)
             if let info = info {
                 characters.update(replyID) { (e: inout ChatEntry) in e.replyInfo = info }
@@ -636,6 +661,7 @@ final class ChatController: ObservableObject {
         }
         // Stopped by the token limit (not by the model): the end may be a half sentence.
         lastHitLimit = pieces >= maxTokens - 1
+        lastRawReply = raw
         return raw
     }
 
@@ -663,6 +689,7 @@ final class ChatController: ObservableObject {
         }
         picEnabled.remove(replyID)
         picForced.remove(replyID)
+        builtInPrompts.remove(replyID)
         let tag: String = replyID.uuidString
         let pictureStarted: Bool = generator.map { (g: GenerationController) -> Bool in
             g.activeTag == tag || g.isQueued(tag: tag) || g.taggedResults[tag] != nil || g.taggedFailures[tag] != nil
@@ -696,7 +723,8 @@ final class ChatController: ObservableObject {
         let memory: String? = conversation(containing: replyID)?.memory
         var turns: [ChatTurn] = [ChatTurn(role: .system, content: ChatPrompts.system(for: character, mode: mode,
                                                                                      canSeeImages: canSeeImages,
-                                                                                     memory: memory) + picInstruction(replyID)
+                                                                                     memory: memory,
+                                                                                     builtIn: builtInPrompts.contains(replyID)) + picInstruction(replyID)
                                                                                      + videoInstruction(replyID))]
         let all = conversationEntries(containing: replyID)
         let upTo: ArraySlice<ChatEntry>
@@ -1996,7 +2024,8 @@ extension ChatController {
         let qwenEdits: Bool = s.engine(conv) == .sdxlQwen && PCLink.shared.isActive && PCLink.shared.lists(for: PCLink.shared.activeKey).qwenReady
         guard let rule = ScenePic.instruction(mode: s.mode(conv), forced: picForced.contains(replyID),
                                               hasPrevious: s.state(conv).lastPictureID != nil,
-                                              lastView: s.state(conv).lastView, qwenEdits: qwenEdits) else { return "" }
+                                              lastView: s.state(conv).lastView, qwenEdits: qwenEdits,
+                                              builtIn: builtInPrompts.contains(replyID)) else { return "" }
         return "\n\n" + rule
     }
 
