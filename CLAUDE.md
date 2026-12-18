@@ -67,6 +67,21 @@ code: it must compile on the first try. Update the app, never rewrite it; README
   {{placeholders}}, originals saved in DevOriginals); Preview (`DevPreviewBuilder` = real planner,
   nothing sent); Info › Edit & resend (`SentJobStore` keeps graph + uploads per item, `DevResend`).
   New defaults must reproduce the old output exactly. Adults-only rules stay hard-coded.
+- Removed from the server (Dec 2026): Krea 2 (TurboModel is Z-Image only; old Krea picks migrate once,
+  `App/RemovedModels.swift`), DMD2 / Hyper speed LoRAs (menu shows only files on the server), server
+  Fooocus inpaint (server masked edits = InpaintModelConditioning; the iPhone Inpaint Pro stays), LTX
+  Oral Suite (video LoRAs not on the server are dropped at job start). Default Cloud chat model:
+  `PCChat.defaultCloudModel` (Huihui Qwen3.8 27B UD-Q8_K_XL).
+- Keyboard: ONE themed "Done" pill above the keyboard for the whole app (`KeyboardDoneOverlay`, own
+  passthrough window); `keyboardDoneBar()` no longer adds system toolbar items.
+- Cloud GPU card: one Address (Tailscale name, full MagicDNS name or IP) + Pictures/Chat ports
+  (18188/11434); chat URL built automatically. `HostResolver.smart` tries the name, then
+  name.<tailnet> (tailnet learned from a full name or a reverse lookup), then a DNS query to
+  100.100.100.100; the IP is stored as `resolvedIP` and used to connect (re-resolved at start/Test).
+- Models page: collapsible groups (closed by default) with compact rows and info sheets; "+ Add
+  model" sheet. Character menu = `CharacterPickerSheet`; picture mode/engine segmented controls live in
+  the chat settings sheet (sliders button in the chat header). LoRA "!" = `LoRAInfoStore` (Civitai
+  search, else file name; cached).
 - Animate works for every picture: viewer bar, long-press menus, chat, and uploads (after picking:
   Edit / Extend / Animate row, `UI/UploadChoiceViews.swift`; the picture is saved to Caches first).
 

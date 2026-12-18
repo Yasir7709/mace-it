@@ -375,7 +375,7 @@ extension AspectChipLabel {
     static func chipText(width: Int, height: Int, xl: Bool, xlLabel: String?, ratio: String?) -> String {
         if let fast = SizeTable.fast.first(where: { $0.width == width && $0.height == height }) { return fast.ratio.rawValue + " ⚡" }
         if let s = ServerSizes.sdxlFull.first(where: { $0.width == width && $0.height == height }) { return s.label }
-        if let s = (ServerSizes.qwen + ServerSizes.zImage + ServerSizes.krea).first(where: { $0.width == width && $0.height == height }) {
+        if let s = (ServerSizes.qwen + ServerSizes.zImage).first(where: { $0.width == width && $0.height == height }) {
             return s.label
         }
         return (xl ? xlLabel?.replacingOccurrences(of: " Fast", with: " ⚡") : ratio) ?? "\(width)×\(height)"

@@ -38,23 +38,31 @@ struct UpscalersSection: View {
         BuiltInUpscaler.all.filter { (b: BuiltInUpscaler) -> Bool in !models.isInstalled(b) }
     }
 
+    /// Rows only (inside a Models group).
+    var asRows: Bool = false
+
     var body: some View {
-        Section {
-            ForEach(models.upscalers) { (up: ImportedUpscaler) in
-                row(up)
+        if asRows {
+            rows
+        } else {
+            Section { rows } header: { Text("Upscalers") } footer: {
+                Text("ESRGAN / Real-ESRGAN models. Download once, then they work offline. Or use Import File for your own .pth / .safetensors. Long-press an image and choose Upscale.")
             }
-            ForEach(notInstalled) { (b: BuiltInUpscaler) in
-                BuiltInUpscalerCard(item: b, progress: downloads.progress[UpscalerDownloader.jobID(b)],
-                                    onDownload: { downloader.start(b, models: models) },
-                                    onPause: { downloader.pause(b) },
-                                    onResume: { downloader.resume(b) },
-                                    onCancel: { downloader.cancel(b) })
-                    .modifier(CardListRow())
-            }
-        } header: {
-            Text("Upscalers")
-        } footer: {
-            Text("ESRGAN / Real-ESRGAN models. Download once, then they work offline. Or use Import File for your own .pth / .safetensors. Long-press an image and choose Upscale.")
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        ForEach(models.upscalers) { (up: ImportedUpscaler) in
+            row(up)
+        }
+        ForEach(notInstalled) { (b: BuiltInUpscaler) in
+            BuiltInUpscalerCard(item: b, progress: downloads.progress[UpscalerDownloader.jobID(b)],
+                                onDownload: { downloader.start(b, models: models) },
+                                onPause: { downloader.pause(b) },
+                                onResume: { downloader.resume(b) },
+                                onCancel: { downloader.cancel(b) })
+                .modifier(CardListRow())
         }
     }
 

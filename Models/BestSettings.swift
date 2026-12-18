@@ -255,10 +255,9 @@ enum BestSettingsFinder {
         // Z-Image / Krea / Qwen: the app's built-in values for missing steps / sampler; no hires.
         if PictureFamily.isNatural(b.file) {
             let n = b.file.lowercased()
-            let krea: Bool = n.contains("krea")
             let zimg: Bool = n.contains("z_image") || n.contains("zimage") || n.contains("z-image")
-            if krea || zimg {
-                let t: TurboModel = krea ? .krea : .zImage
+            if zimg {
+                let t: TurboModel = .zImage
                 if b.steps == nil { b.steps = t.steps; b.sources["steps"] = "built-in" }
                 if b.cfg == nil { b.cfg = 1; b.sources["cfg"] = "built-in" }
                 if b.sampler == nil { b.sampler = t.sampler; b.sources["sampler"] = "built-in" }

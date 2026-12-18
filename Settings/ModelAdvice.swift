@@ -64,10 +64,6 @@ enum ModelAdviceTable {
             return ModelAdvice(modelName: "Z-Image Turbo", steps: 9, cfg: 1, sampler: "res_multistep", scheduler: "simple",
                                width: 1088, height: 1632, negative: "", source: "Built-in")
         }
-        if rawName == TurboModel.krea.rawValue || n.contains("krea") {
-            return ModelAdvice(modelName: "Krea 2 Turbo", steps: 8, cfg: 1, sampler: "euler", scheduler: "simple",
-                               width: 960, height: 1440, negative: "", source: "Built-in")
-        }
         if n.contains("wai") && n.contains("realis") {
             return ModelAdvice(modelName: "WAI Realism", steps: 30, cfg: 5, sampler: "euler_ancestral", scheduler: "normal",
                                clipSkip: 2, width: 832, height: 1216, qualityTags: illustriousQuality,

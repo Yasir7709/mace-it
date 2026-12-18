@@ -366,7 +366,7 @@ struct DevModelMenu: View {
         var list: [ThemedMenuItem] = models.map { (m: String) -> ThemedMenuItem in
             ThemedMenuItem(title: PCLink.displayName(m), selected: m == selected, action: { onPick(m) })
         }
-        list.append(ThemedMenuItem(title: "Z-Image, Krea and Qwen: pick them as the Imagine model to preview them.", isNote: true))
+        list.append(ThemedMenuItem(title: "Z-Image and Qwen: pick them as the Imagine model to preview them.", isNote: true))
         return list
     }
 

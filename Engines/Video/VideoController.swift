@@ -173,6 +173,12 @@ final class VideoController: ObservableObject {
                 throw VideoError.failed("Pick the Cloud GPU in Settings › Servers.")
             }
             var settings = job.settings
+            // LoRAs removed from the server (e.g. the LTX Oral Suite) are left out, never sent.
+            let onServer: [String] = VideoLoRAList.shared.files.isEmpty ? PCLink.shared.lists(for: server.id).loras
+                : VideoLoRAList.shared.files
+            if !onServer.isEmpty {
+                settings.videoLoRAs = settings.videoLoRAs.filter { (e: (key: String, value: Double)) -> Bool in onServer.contains(e.key) }
+            }
             var existing: VideoItem? = nil
             if case .extend(let vid) = job.kind {
                 existing = VideoStore.shared.item(vid)

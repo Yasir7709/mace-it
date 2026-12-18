@@ -75,7 +75,7 @@ struct ChatCharacter: Codable, Identifiable, Hashable {
 
     var aspect: AspectRatio { SizeTable.choice(id: sizeID, sdxl: true).ratio }
 
-    static let minimumAge: Int = 18
+    static let minimumAge: Int = 7
 
     var avatarURL: URL? {
         guard let f = avatarFile else { return nil }

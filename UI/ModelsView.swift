@@ -9,11 +9,17 @@ struct ModelsView: View {
     @EnvironmentObject private var models: ModelStore
     @EnvironmentObject private var settingsStore: SettingsStore
     @EnvironmentObject private var app: AppState
+    @EnvironmentObject private var generator: GenerationController
     @Environment(\.dismiss) private var dismiss
 
     @State private var showImporter = false
     @State private var recommendedFor: ImportedModel?
     @State private var showIncompatible = false
+    /// Open groups (all closed by default).
+    @State private var openGroups: Set<String> = []
+    @State private var infoModel: ImportedModel?
+    @State private var infoLoRA: ImportedLoRA?
+    @State private var showAddModel = false
 
     /// .safetensors, .zip, .mlmodelc / .mlpackage (folders) and plain files.
     private var importTypes: [UTType] {
@@ -46,6 +52,18 @@ struct ModelsView: View {
                 .appSheetStyle(detents: [.medium, .large])
         }
         .overlay { importOverlay }
+        .sheet(isPresented: $showAddModel) {
+            AddModelSheet(chat: app.modelsShowChat,
+                          onImportFile: {
+                              showAddModel = false
+                              DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { showImporter = true }
+                          },
+                          onClose: { showAddModel = false })
+                .environmentObject(app)
+                .environmentObject(models)
+                .environmentObject(ChatModelStore.shared)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: importTypes,
                       allowsMultipleSelection: true) { (result: Result<[URL], Error>) in
             filesPicked(result)
@@ -58,16 +76,72 @@ struct ModelsView: View {
         }
     }
 
+    /// Image tab: four groups, one row each, closed by default (tap to open).
     private var modelList: some View {
         List {
-            LinkImportSection()
-            modelsSection
-            lorasSection
-            EditingSection()
-            UpscalersSection()
+            Section {
+                ModelsGroupHeader(title: "Picture models", icon: "cube", count: models.models.count + 1,
+                                  selected: models.selectedModel?.displayName ?? "Preview (no model)",
+                                  open: openGroups.contains("models"), onTap: { toggleGroup("models") })
+                    .modifier(CardListRow())
+                if openGroups.contains("models") {
+                    SDXLImportSizeRow().modifier(CardListRow())
+                    PictureModelRows(onInfo: { (m: ImportedModel) in infoModel = m })
+                }
+            }
+            Section {
+                ModelsGroupHeader(title: "LoRAs", icon: "slider.horizontal.below.square.filled.and.square",
+                                  count: models.loras.count, selected: loraSummary,
+                                  open: openGroups.contains("loras"), onTap: { toggleGroup("loras") })
+                    .modifier(CardListRow())
+                if openGroups.contains("loras") {
+                    LoRACompactRows(onInfo: { (l: ImportedLoRA) in infoLoRA = l })
+                }
+            }
+            Section {
+                ModelsGroupHeader(title: "Editing", icon: "wand.and.rays", count: EditingModels.shared.installed ? 1 : 0,
+                                  selected: EditingModels.shared.installed ? "Inpaint Pro (on this iPhone)" : nil,
+                                  open: openGroups.contains("editing"), onTap: { toggleGroup("editing") })
+                    .modifier(CardListRow())
+                if openGroups.contains("editing") { EditingSection(asRows: true) }
+            }
+            Section {
+                ModelsGroupHeader(title: "Upscalers", icon: "arrow.up.left.and.arrow.down.right", count: models.upscalers.count,
+                                  selected: models.activeUpscaler?.displayName,
+                                  open: openGroups.contains("upscalers"), onTap: { toggleGroup("upscalers") })
+                    .modifier(CardListRow())
+                if openGroups.contains("upscalers") { UpscalersSection(asRows: true) }
+            }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
+        .sheet(item: $infoModel) { (m: ImportedModel) in
+            ModelInfoSheet(model: m, onClose: { infoModel = nil })
+                .environmentObject(models)
+                .environmentObject(generator)
+                .environmentObject(settingsStore)
+                .environmentObject(app)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
+        .sheet(item: $infoLoRA) { (l: ImportedLoRA) in
+            LoRAInfoSheet(lora: l, onClose: { infoLoRA = nil })
+                .environmentObject(models)
+                .environmentObject(generator)
+                .environmentObject(settingsStore)
+                .environmentObject(app)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
+    }
+
+    /// "2 on · detail-tweaker"
+    private var loraSummary: String? {
+        let on: [ImportedLoRA] = models.loras.filter { $0.enabled }
+        guard !on.isEmpty else { return models.loras.isEmpty ? nil : "none on" }
+        return "\(on.count) on · " + on.map { $0.displayName }.joined(separator: ", ")
+    }
+
+    private func toggleGroup(_ id: String) {
+        if openGroups.contains(id) { openGroups.remove(id) } else { openGroups.insert(id) }
     }
 
     private var modelsSection: some View {
@@ -228,20 +302,8 @@ struct ModelsView: View {
                 .font(.title2.weight(.bold))
                 .foregroundStyle(.white)
             Spacer()
-            if !app.modelsShowChat {
-                Button {
-                    showImporter = true
-                } label: {
-                    Label("Import File", systemImage: "square.and.arrow.down")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundStyle(.black)
-                        .padding(.horizontal, 14)
-                        .padding(.vertical, 9)
-                        .background(Capsule().fill(Color.white))
-                }
-                .buttonStyle(PressableStyle())
+            AddModelPill { showAddModel = true }
                 .disabled(models.isImporting)
-            }
             if isSheet {
                 CircleIconButton(systemName: "xmark", size: 36) { dismiss() }
             }

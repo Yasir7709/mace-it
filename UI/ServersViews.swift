@@ -145,11 +145,12 @@ struct CloudServerEditor: View {
                         .foregroundStyle(Theme.textPrimary)
                     Toggle("", isOn: enabledBinding).labelsHidden().tint(Theme.accent)
                 }
-                ServerField(placeholder: "Address, e.g. 100.101.102.103", text: binding({ $0.address }, { $0.address = $1 }))
-                ServerField(placeholder: "ComfyUI port (8188)",
-                            text: binding({ String($0.comfyPort) }, { $0.comfyPort = Int($1.filter { $0.isNumber }) ?? 8188 }),
-                            numbers: true)
-                ServerField(placeholder: "Chat (Ollama), empty = same address :11434", text: binding({ $0.chatBase }, { $0.chatBase = $1 }))
+                ServerField(placeholder: "Address: vast-5090, vast-5090.tailXXXX.ts.net or 100.x.x.x",
+                            text: binding({ $0.address }, { $0.address = $1 }))
+                ServerAddressStatus(serverID: s.id)
+                ServerPortsRow(pictures: binding({ String($0.comfyPort) }, { $0.comfyPort = Int($1.filter { $0.isNumber }) ?? 18188 }),
+                               chat: binding({ String($0.chatPortValue) }, { $0.chatPort = Int($1.filter { $0.isNumber }) ?? 11434 }),
+                               chatURL: s.chatURLText)
                 ServerKeyRow(keyName: s.keyName, keyText: $keyText, keySaved: $keySaved)
                 CloudServerActions(serverID: s.id)
                 GPUModeLabel(serverID: s.id)
@@ -302,5 +303,86 @@ struct GPUModeLabel: View {
                     .foregroundStyle(Theme.textSecondary)
             }
         }
+    }
+}
+
+/// Under the address: a status dot (green = the pictures port answers) and the IP it resolved
+/// to, with the name that worked; or the "Name not found" help.
+struct ServerAddressStatus: View {
+    let serverID: String
+    @ObservedObject private var store: RemoteServers = RemoteServers.shared
+
+    private var state: RemoteServers.AddressState? { store.addressStates[serverID] }
+
+    private var dotColor: Color {
+        if state == .notFound { return Theme.danger }
+        if store.reachable[serverID] == true { return Color.green }
+        return Theme.textTertiary
+    }
+
+    private var text: String {
+        switch state {
+        case .checking?: return "Looking up…"
+        case .found(let ip, let via)?:
+            let reach: String = store.reachable[serverID] == true ? "reachable" : "not answering yet"
+            return (via == ip ? ip : ip + " · via " + via) + " · " + reach
+        case .notFound?: return HostResolver.notFoundMessage
+        case nil:
+            if let s = store.server(serverID), let ip = s.resolvedIP { return ip + " (last time)" }
+            return "Type the server's Tailscale name or IP."
+        }
+    }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 6) {
+            Circle().fill(dotColor).frame(width: 8, height: 8).padding(.top, 4)
+            Text(text)
+                .font(.system(size: 11))
+                .foregroundStyle(state == .notFound ? Theme.danger : Theme.textSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 4)
+    }
+}
+
+/// Small port fields (pictures 18188, chat 11434) and the chat URL built from them.
+struct ServerPortsRow: View {
+    @Binding var pictures: String
+    @Binding var chat: String
+    let chatURL: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 8) {
+                ServerPortField(title: "Pictures", text: $pictures)
+                ServerPortField(title: "Chat", text: $chat)
+            }
+            if !chatURL.isEmpty {
+                Text("Chat URL: " + chatURL).font(.system(size: 11)).foregroundStyle(Theme.textTertiary)
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+}
+
+struct ServerPortField: View {
+    let title: String
+    @Binding var text: String
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Text(title).font(.system(size: 12, weight: .medium)).foregroundStyle(Theme.textSecondary)
+            TextField("", text: $text)
+                .keyboardType(.numberPad)
+                .font(.system(size: 14).monospacedDigit())
+                .foregroundStyle(Theme.textPrimary)
+                .tint(Theme.accent)
+                .frame(width: 64)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 38)
+        .background(Capsule().fill(Color.white.opacity(0.07)))
+        .overlay(Capsule().stroke(Theme.border, lineWidth: 1))
     }
 }

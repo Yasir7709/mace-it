@@ -3,7 +3,7 @@ import Foundation
 extension GenerationController {
     /// Which workflow template (app fix › Workflows) a picture job uses.
     static func devKind(plan: PCPlan, r: PCRequest) -> DevJobKind {
-        if let t = plan.turbo { return t == .zImage ? .zImage : .krea }
+        if plan.turbo != nil { return .zImage }
         if plan.qwenGenerate { return .qwenGenerate }
         if plan.qwenInstruction != nil { return .qwenEdit }
         if r.chatExtra?.avatarBatch == true { return .avatar }

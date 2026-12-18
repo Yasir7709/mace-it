@@ -272,6 +272,9 @@ struct RootView: View {
         UpscalerDownloader.shared.connect(models)
         LinkImportStore.shared.connect(models)
         CloudCostReminder.shared.start()
+        RemovedModels.migrate()
+        KeyboardDoneOverlay.shared.start()
+        RemoteServers.shared.resolveAll()
         generator.onOpenServers = { [weak app] in
             app?.showSettings = true
         }

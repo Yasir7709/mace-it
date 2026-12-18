@@ -5,32 +5,39 @@ import SwiftUI
 struct EditingSection: View {
     @ObservedObject private var editing: EditingModels = EditingModels.shared
     @ObservedObject private var downloads: DownloadManager = DownloadManager.shared
+    /// Rows only (inside a Models group).
+    var asRows: Bool = false
 
     var body: some View {
-        Section {
-            InpaintProCard(installed: editing.installed, progress: downloads.progress[EditingModels.jobID],
-                           onDownload: { editing.download() }, onPause: { editing.pause() },
-                           onResume: { editing.resume() }, onCancel: { editing.cancel() })
-                .modifier(CardListRow())
-                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                    if editing.installed {
-                        Button(role: .destructive) {
-                            withAnimation { editing.delete() }
-                        } label: {
-                            Label("Delete", systemImage: "trash")
-                        }
+        if asRows {
+            rows
+        } else {
+            Section { rows } header: { Text("Editing") } footer: {
+                Text("Inpaint Pro (Fooocus) is added on top of your selected SDXL model for Repaint (Paint area) and Extend on this iPhone, so results keep that model's style. Experimental: Info shows how it went.")
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var rows: some View {
+        InpaintProCard(installed: editing.installed, progress: downloads.progress[EditingModels.jobID],
+                       onDownload: { editing.download() }, onPause: { editing.pause() },
+                       onResume: { editing.resume() }, onCancel: { editing.cancel() })
+            .modifier(CardListRow())
+            .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                if editing.installed {
+                    Button(role: .destructive) {
+                        withAnimation { editing.delete() }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
                     }
                 }
-            if editing.installed {
-                InpaintPrepRow()
-                    .modifier(CardListRow())
             }
-            ServerEditingRows()
-        } header: {
-            Text("Editing")
-        } footer: {
-            Text("Inpaint Pro (Fooocus) is added on top of your selected SDXL model for Repaint (Paint area) and Extend, so results keep that model's style. Experimental: Info shows how it went.")
+        if editing.installed {
+            InpaintPrepRow()
+                .modifier(CardListRow())
         }
+        ServerEditingRows()
     }
 }
 
@@ -278,8 +285,8 @@ struct ServerEditingRows: View {
 
     var body: some View {
         if pc.isActive {
-            ServerEditingRow(icon: pc.icon, title: "Inpaint patch",
-                             text: (pc.lists.inpaintPatch ?? false) ? "installed on \(pc.serverName)" : "not installed on \(pc.serverName)")
+            ServerEditingRow(icon: pc.icon, title: "Inpaint",
+                             text: "standard ComfyUI inpaint on \(pc.serverName)")
                 .modifier(CardListRow())
             ServerEditingRow(icon: pc.icon, title: "Qwen 2.1 edit",
                              text: pc.lists.qwenReady ? "installed on \(pc.serverName)" : "not installed on \(pc.serverName)")

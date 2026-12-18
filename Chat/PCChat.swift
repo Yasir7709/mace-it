@@ -265,8 +265,12 @@ final class PCChat: ObservableObject {
         return URL(string: t)
     }
 
+    /// The default chat model on the Cloud GPU (the Q4 one was removed from the server).
+    static let defaultCloudModel: String = "hf.co/huihui-ai/Huihui-Qwen3.8-27B-abliterated-GGUF:UD-Q8_K_XL"
+
     var effectiveModel: String? {
         if let m = model, models.isEmpty || models.contains(m) { return m }
+        if models.contains(PCChat.defaultCloudModel) { return PCChat.defaultCloudModel }
         return models.first
     }
 

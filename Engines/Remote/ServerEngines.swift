@@ -3,35 +3,36 @@ import Foundation
 /// The model family a server job loads. Switching between them makes ComfyUI reload
 /// (~20 s on a 32 GB GPU next to the chat model).
 enum ServerEngine: String {
-    case sdxl, qwen, zImage, krea
+    case sdxl, qwen, zImage
 
     var title: String {
         switch self {
         case .sdxl: return "SDXL"
         case .qwen: return "Qwen Image 2.1"
         case .zImage: return "Z-Image Turbo"
-        case .krea: return "Krea 2 Turbo"
         }
     }
 }
 
-/// Z-Image Turbo and Krea 2 Turbo: Cloud GPU text-to-image models (Imagine only, never in
-/// chat). Shown in the model menu only when their files are on the server.
+/// Z-Image Turbo: Cloud GPU text-to-image model (Imagine only, never in chat). Shown in the
+/// model menu only when its files are on the server. (Krea 2 was removed from the server.)
 enum TurboModel: String, CaseIterable {
     case zImage = "zimage:turbo"
-    case krea = "krea2:turbo"
 
-    var title: String { self == .zImage ? "Z-Image Turbo" : "Krea 2 Turbo" }
-    var engine: ServerEngine { self == .zImage ? .zImage : .krea }
-    private var ruleKey: String { self == .zImage ? "model.zImage." : "model.krea." }
+    /// The removed Krea 2 Turbo id (old settings switch to Z-Image Turbo).
+    static let removedKreaID = "krea2:turbo"
+
+    var title: String { "Z-Image Turbo" }
+    var engine: ServerEngine { .zImage }
+    private var ruleKey: String { "model.zImage." }
     var unetFile: String { RulesStore.shared.text(ruleKey + "unet") }
     var clipFile: String { RulesStore.shared.text(ruleKey + "clip") }
-    var clipType: String { self == .zImage ? "lumina2" : "krea2" }
+    var clipType: String { "lumina2" }
     var vaeFile: String { RulesStore.shared.text(ruleKey + "vae") }
     var steps: Int { max(1, RulesStore.shared.int(ruleKey + "steps")) }
     var sampler: String { RulesStore.shared.text(ruleKey + "sampler") }
     var scheduler: String { RulesStore.shared.text("model.turbo.scheduler") }
-    var defaultSize: (Int, Int) { self == .zImage ? (1088, 1632) : (960, 1440) }
+    var defaultSize: (Int, Int) { (1088, 1632) }
 
     /// The nodes the graph needs (checked against the cached /object_info before sending).
     var nodes: [String] {
@@ -215,7 +216,7 @@ extension PCLink {
         case .qwen:
             return ComfyWorkflow.qwenGenerate(lists: l, prompt: "warm up", width: 256, height: 256, batch: 1, seed: 1,
                                               sigmas: "1.0, 0")
-        case .zImage, .krea:
+        case .zImage:
             return nil
         }
     }

@@ -106,9 +106,6 @@ enum ServerSizes {
     static let zImage: [ServerSizeChoice] = [
         ServerSizeChoice(label: "1:1", width: 1280, height: 1280), ServerSizeChoice(label: "2:3", width: 1088, height: 1632),
         ServerSizeChoice(label: "3:2", width: 1632, height: 1088)]
-    static let krea: [ServerSizeChoice] = [
-        ServerSizeChoice(label: "1:1", width: 1280, height: 1280), ServerSizeChoice(label: "2:3", width: 960, height: 1440),
-        ServerSizeChoice(label: "3:2", width: 1440, height: 960)]
 
-    static func turbo(_ t: TurboModel) -> [ServerSizeChoice] { t == .zImage ? zImage : krea }
+    static func turbo(_ t: TurboModel) -> [ServerSizeChoice] { zImage }
 }

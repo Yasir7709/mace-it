@@ -26,6 +26,8 @@ struct ModelsTabSwitcher: View {
 struct ChatModelsList: View {
     @EnvironmentObject private var store: ChatModelStore
     @ObservedObject private var downloads: DownloadManager = DownloadManager.shared
+    @State private var openGroups: Set<String> = []
+    @State private var infoChat: InstalledChatModel?
 
     /// Downloads of other repos (from "Add from link") that aren't finished.
     private var otherDownloads: [String] {
@@ -40,48 +42,78 @@ struct ChatModelsList: View {
     var body: some View {
         List {
             Section {
-                AddFromLinkCard()
+                ModelsGroupHeader(title: "On Cloud GPU", icon: PCChat.shared.icon, count: PCChat.shared.models.count,
+                                  selected: PCChat.shared.effectiveModel, open: openGroups.contains("cloud"),
+                                  onTap: { toggleGroup("cloud") })
                     .modifier(CardListRow())
-            }
-            PCChatModelsSection()
-            Section {
-                ForEach(store.installed) { (m: InstalledChatModel) in
-                    InstalledChatModelCard(model: m, selected: store.activeModel?.repo == m.repo)
-                        .modifier(CardListRow())
-                        .onTapGesture { withAnimation(appSpring) { store.selectedRepo = m.repo } }
-                        .swipeActions(edge: .trailing, allowsFullSwipe: true) {
-                            Button(role: .destructive) {
-                                withAnimation { store.delete(m) }
-                            } label: {
-                                Label("Delete", systemImage: "trash")
-                            }
-                        }
-                }
-                ForEach(BuiltInChatModel.all.filter { (b: BuiltInChatModel) -> Bool in !store.isInstalled(b.repo) }) { (b: BuiltInChatModel) in
-                    ChatDownloadCard(title: b.title, repo: b.repo, detail: b.detail, note: b.note,
-                                     large: b.approxGB * 1e9 > Double(chatModelWarningBytes))
-                        .modifier(CardListRow())
-                }
-                ForEach(otherDownloads, id: \.self) { (repo: String) in
-                    ChatDownloadCard(title: repo.split(separator: "/").last.map(String.init) ?? repo,
-                                     repo: repo, detail: "from Hugging Face")
-                        .modifier(CardListRow())
-                }
-            } header: {
-                Text("Chat models")
-            } footer: {
-                Text("Runs fully on this iPhone with MLX. The chat model and an image model are never loaded at the same time. Swipe left to delete.")
+                if openGroups.contains("cloud") { PCChatModelsSection(asRows: true) }
             }
             Section {
-                FilesImportCard()
+                ModelsGroupHeader(title: "On this iPhone", icon: "iphone", count: store.installed.count,
+                                  selected: store.activeModel?.name, open: openGroups.contains("phone"),
+                                  onTap: { toggleGroup("phone") })
                     .modifier(CardListRow())
-            } header: {
-                Text("Import")
+                if openGroups.contains("phone") { phoneRows }
             }
         }
         .listStyle(.insetGrouped)
         .scrollContentBackground(.hidden)
         .onAppear { store.refresh() }
+        .sheet(item: $infoChat) { (m: InstalledChatModel) in
+            ChatModelInfoSheet(model: m, onClose: { infoChat = nil })
+                .environmentObject(store)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
+    }
+
+    private func toggleGroup(_ id: String) {
+        if openGroups.contains(id) { openGroups.remove(id) } else { openGroups.insert(id) }
+    }
+
+    @ViewBuilder
+    private var phoneRows: some View {
+        ForEach(store.installed) { (m: InstalledChatModel) in
+            CompactItemRow(title: m.name,
+                           tags: Array(InstalledChatModelCard.badges(for: m).map { $0.text }.prefix(3)),
+                           selected: store.activeModel?.repo == m.repo, onInfo: { infoChat = m })
+                .modifier(CardListRow())
+                .onTapGesture { withAnimation(appSpring) { store.selectedRepo = m.repo } }
+                .swipeActions(edge: .trailing, allowsFullSwipe: true) {
+                    Button(role: .destructive) {
+                        withAnimation { store.delete(m) }
+                    } label: {
+                        Label("Delete", systemImage: "trash")
+                    }
+                }
+        }
+        ForEach(BuiltInChatModel.all.filter { (b: BuiltInChatModel) -> Bool in !store.isInstalled(b.repo) }) { (b: BuiltInChatModel) in
+            ChatDownloadCard(title: b.title, repo: b.repo, detail: b.detail, note: b.note,
+                             large: b.approxGB * 1e9 > Double(chatModelWarningBytes))
+                .modifier(CardListRow())
+        }
+        ForEach(otherDownloads, id: \.self) { (repo: String) in
+            ChatDownloadCard(title: repo.split(separator: "/").last.map(String.init) ?? repo,
+                             repo: repo, detail: "from Hugging Face")
+                .modifier(CardListRow())
+        }
+        GroupNote(text: "Runs fully on this iPhone with MLX. The chat model and an image model are never loaded at the same time. Swipe left to delete.")
+    }
+}
+
+/// Details of an installed chat model (the full card).
+struct ChatModelInfoSheet: View {
+    let model: InstalledChatModel
+    let onClose: () -> Void
+    @EnvironmentObject private var store: ChatModelStore
+
+    var body: some View {
+        ThemedSheet(title: model.name, onClose: onClose) {
+            ScrollView {
+                InstalledChatModelCard(model: model, selected: store.activeModel?.repo == model.repo)
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 24)
+            }
+        }
     }
 }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// Every kind of ComfyUI job the app sends (app fix › Workflows).
 enum DevJobKind: String, CaseIterable, Codable {
-    case textToImage, edit, extend, avatar, chatPicture, chatEdit, qwenGenerate, qwenEdit, zImage, krea, upscale, wan, ltx
+    case textToImage, edit, extend, avatar, chatPicture, chatEdit, qwenGenerate, qwenEdit, zImage, upscale, wan, ltx
 
     var title: String {
         switch self {
@@ -15,7 +15,6 @@ enum DevJobKind: String, CaseIterable, Codable {
         case .qwenGenerate: return "Qwen Image text-to-image"
         case .qwenEdit: return "Qwen edit"
         case .zImage: return "Z-Image Turbo (new and edit)"
-        case .krea: return "Krea 2 Turbo (new and edit)"
         case .upscale: return "Upscale"
         case .wan: return "Wan video"
         case .ltx: return "LTX video"

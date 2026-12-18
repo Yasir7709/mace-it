@@ -6,7 +6,7 @@ enum DevPromptTemplates {
     /// The template key for a picture job.
     static func key(family: PictureFamily, turbo: TurboModel?, qwenGenerate: Bool, avatar: Bool) -> String {
         if avatar { return "avatar" }
-        if let t = turbo { return t == .zImage ? "zImage" : "krea" }
+        if turbo != nil { return "zImage" }
         if qwenGenerate { return "qwen" }
         return family == .natural ? "qwen" : family.rawValue
     }

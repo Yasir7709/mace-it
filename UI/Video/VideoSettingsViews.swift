@@ -338,6 +338,8 @@ struct VideoLoRARow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Spacer(minLength: 6)
+                LoRAInfoButton(file: pair.files.first ?? pair.title, worksWith: s.engine == .wan ? "Wan 2.2 video" : "LTX video",
+                               strength: defaultStrength)
                 VideoLoRAUseMenu(files: pair.files)
                 Toggle("", isOn: on).labelsHidden().tint(Theme.accent)
             }

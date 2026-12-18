@@ -921,15 +921,11 @@ enum KeyboardHider {
     }
 }
 
-/// A keyboard-down button above the keyboard (keyboard toolbar), on every text field.
+/// Kept for the text fields that call it: the keyboard's "Done" is now ONE themed pill for the
+/// whole app (KeyboardDoneOverlay), never a system "Done" per field.
 struct KeyboardDoneBar: ViewModifier {
     func body(content: Content) -> some View {
-        content.toolbar {
-            ToolbarItemGroup(placement: .keyboard) {
-                Spacer()
-                Button("Done") { KeyboardHider.hide() }
-            }
-        }
+        content.onAppear { KeyboardDoneOverlay.shared.start() }
     }
 }
 

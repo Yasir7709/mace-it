@@ -143,6 +143,8 @@ struct IncompatibleHeaderRow: View {
 /// and a compact "Fast settings" pill. Test / Rename / layer info live in the "..." menu.
 struct LoRACard: View {
     let lora: ImportedLoRA
+    /// The "!" info button (off inside the info sheet itself).
+    var showInfo: Bool = true
     @EnvironmentObject private var models: ModelStore
     @EnvironmentObject private var app: AppState
     @EnvironmentObject private var generator: GenerationController
@@ -154,8 +156,14 @@ struct LoRACard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
-            LoRATitleRow(title: lora.displayName, enabled: enabledBinding, usable: compat.isUsable,
-                         menu: menuButton, onDisabledTap: explainDisabled)
+            HStack(spacing: 4) {
+                if showInfo {
+                    LoRAInfoButton(file: lora.relativePath, worksWith: lora.familyValue.displayName,
+                                   trigger: (lora.triggerWords ?? []).first, strength: lora.weight)
+                }
+                LoRATitleRow(title: lora.displayName, enabled: enabledBinding, usable: compat.isUsable,
+                             menu: menuButton, onDisabledTap: explainDisabled)
+            }
             LoRAPillRow(compat: compat, speed: lora.speed?.kind,
                         familyText: "\(lora.familyValue.displayName) LoRA",
                         sizeText: AppPaths.formatBytes(lora.sizeBytes), speedSteps: lora.speed?.steps)

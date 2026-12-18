@@ -21,7 +21,6 @@ enum RuleDefaultsDev {
         ("pony", "Pony", .imagine),
         ("sdxlPhoto", "SDXL photo", .imagine),
         ("zImage", "Z-Image Turbo", .imagine),
-        ("krea", "Krea 2 Turbo", .imagine),
         ("qwen", "Qwen Image", .imagine),
         ("qwenEdit", "Qwen edit", .edit),
         ("avatar", "Avatar options", .avatar),
@@ -101,12 +100,7 @@ enum RuleDefaultsDev {
         item("model.zImage.vae", .models, "Z-Image VAE file", "", "ae.safetensors"),
         item("model.zImage.steps", .imagine, "Z-Image steps", "", "9", .number),
         item("model.zImage.sampler", .imagine, "Z-Image sampler", "", "res_multistep"),
-        item("model.krea.unet", .models, "Krea diffusion model file", "", "krea2_turbo_fp8_scaled.safetensors"),
-        item("model.krea.clip", .models, "Krea text encoder file", "", "qwen3vl_4b_fp8_scaled.safetensors"),
-        item("model.krea.vae", .models, "Krea VAE file", "", "qwen_image_vae.safetensors"),
-        item("model.krea.steps", .imagine, "Krea steps", "", "8", .number),
-        item("model.krea.sampler", .imagine, "Krea sampler", "", "euler"),
-        item("model.turbo.scheduler", .imagine, "Z-Image / Krea scheduler", "", "simple")
+        item("model.turbo.scheduler", .imagine, "Z-Image scheduler", "", "simple")
     ]
 
     // MARK: Constants (generated from the app's built-in values)

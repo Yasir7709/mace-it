@@ -210,7 +210,7 @@ enum CharacterWriter {
         }
         switch base.ageMode {
         case .number: break
-        case .auto: c.age = Int.random(in: 7...38)
+        case .auto: c.age = Int.random(in: ChatCharacter.minimumAge...38)
         case .off: break
         }
         c.age = max(ChatCharacter.minimumAge, c.age)

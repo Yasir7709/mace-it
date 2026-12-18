@@ -23,18 +23,29 @@ struct RemoteServer: Codable, Identifiable, Equatable {
         return t
     }
 
-    var comfyAddress: String { host.isEmpty ? "" : "\(host):\(comfyPort)" }
+    /// Chat (Ollama) port, 11434 by default. The chat URL is built from the address.
+    var chatPort: Int? = nil
+    /// The IP the address resolved to last time (a Tailscale name is looked up again on every
+    /// start, Test and address change), and the name that worked ("vast-5090.tailXXXX.ts.net").
+    var resolvedIP: String? = nil
+    var resolvedVia: String? = nil
 
-    /// The chat base without a trailing "/v1" (PCChat adds the paths).
+    var chatPortValue: Int { chatPort ?? 11434 }
+
+    /// What the app connects to: the resolved IP for a name, else the address itself.
+    var connectHost: String { resolvedIP ?? host }
+
+    var comfyAddress: String { host.isEmpty ? "" : "\(connectHost):\(comfyPort)" }
+
+    /// http://<address>:11434 (PCChat adds /v1 and the paths). Built automatically.
     var chatRoot: URL? {
-        var t = chatBase.trimmingCharacters(in: .whitespacesAndNewlines)
-        if t.isEmpty, !host.isEmpty { t = "http://\(host):11434" }
-        guard !t.isEmpty else { return nil }
-        if !t.lowercased().hasPrefix("http") { t = "http://" + t }
-        while t.hasSuffix("/") { t.removeLast() }
-        if t.hasSuffix("/v1") { t = String(t.dropLast(3)) }
-        return URL(string: t)
+        guard !host.isEmpty else { return nil }
+        let h: String = connectHost.contains(":") ? "[" + connectHost + "]" : connectHost
+        return URL(string: "http://\(h):\(chatPortValue)")
     }
+
+    /// "http://100.x.x.x:11434/v1" (shown under the ports).
+    var chatURLText: String { chatRoot.map { $0.absoluteString + "/v1" } ?? "" }
 
     var apiKey: String? {
         guard let k = Keychain.get(keyName)?.trimmingCharacters(in: .whitespacesAndNewlines), !k.isEmpty else { return nil }
@@ -42,7 +53,8 @@ struct RemoteServer: Codable, Identifiable, Equatable {
     }
 
     static func newCloud() -> RemoteServer {
-        RemoteServer(id: UUID().uuidString, name: "Cloud GPU", address: "", comfyPort: 8188, chatBase: "", enabled: true)
+        RemoteServer(id: UUID().uuidString, name: "Cloud GPU", address: "", comfyPort: 18188, chatBase: "", enabled: true,
+                     chatPort: 11434)
     }
 }
 
@@ -87,8 +99,72 @@ final class RemoteServers: ObservableObject {
 
     func update(_ s: RemoteServer) {
         guard let i = servers.firstIndex(where: { $0.id == s.id }) else { return }
-        servers[i] = s
+        var new = s
+        let addressChanged: Bool = servers[i].host != s.host
+        let portChanged: Bool = servers[i].comfyPort != s.comfyPort || servers[i].chatPort != s.chatPort
+        if addressChanged {
+            new.resolvedIP = nil
+            new.resolvedVia = nil
+        }
+        servers[i] = new
         save()
+        if addressChanged || portChanged { resolveSoon(s.id) }
+    }
+
+    // MARK: Address by name (Tailscale)
+
+    /// Per server: looking up, found (IP, name that worked), or not found.
+    enum AddressState: Equatable {
+        case checking
+        case found(ip: String, via: String)
+        case notFound
+    }
+
+    @Published private(set) var addressStates: [String: AddressState] = [:]
+    /// Pictures port answered (green dot).
+    @Published private(set) var reachable: [String: Bool] = [:]
+    private var resolveTasks: [String: Task<Void, Never>] = [:]
+
+    /// After typing stops (0.8 s): look the address up and check the pictures port.
+    func resolveSoon(_ id: String) {
+        resolveTasks[id]?.cancel()
+        resolveTasks[id] = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 800_000_000)
+            if Task.isCancelled { return }
+            await self?.resolveNow(id)
+        }
+    }
+
+    /// Every server once at start (a new GPU behind the same name gets its new IP).
+    func resolveAll() {
+        for s in servers where !s.host.isEmpty { resolveSoon(s.id) }
+    }
+
+    func resolveNow(_ id: String) async {
+        guard let s = server(id), !s.host.isEmpty else { return }
+        addressStates[id] = .checking
+        let pcHost: String = PCLink.shared.address.components(separatedBy: ":").first ?? ""
+        let known: [String] = [s.resolvedIP, HostResolver.isNumeric(pcHost) ? pcHost : nil].compactMap { $0 }
+        let found: (ip: String, via: String)? = await HostResolver.smart(s.host, knownIPs: known)
+        guard var now = server(id), now.host == s.host else { return }
+        if let f = found {
+            now.resolvedIP = HostResolver.isNumeric(s.host) ? nil : f.ip
+            now.resolvedVia = f.via
+            addressStates[id] = .found(ip: f.ip, via: f.via)
+        } else {
+            addressStates[id] = .notFound
+        }
+        if let i = servers.firstIndex(where: { $0.id == id }) { servers[i] = now }
+        save()
+        reachable[id] = await RemoteServers.ping(now)
+    }
+
+    /// GET /system_stats on the pictures port (4 s).
+    private static func ping(_ s: RemoteServer) async -> Bool {
+        guard let url = URL(string: "http://" + s.comfyAddress + "/system_stats") else { return false }
+        let request = URLRequest(url: url, timeoutInterval: 4)
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return false }
+        return (response as? HTTPURLResponse)?.statusCode == 200
     }
 
     func remove(_ id: String) {
@@ -101,13 +177,16 @@ final class RemoteServers: ObservableObject {
 
     /// ComfyUI (/system_stats + model lists) and chat (/v1/models).
     func test(_ id: String) async {
-        guard let s = server(id) else { return }
         testing.insert(id)
         defer { testing.remove(id) }
+        // The name is looked up first (short name, then the full MagicDNS name).
+        await resolveNow(id)
+        guard let s = server(id) else { return }
         var parts: [String] = []
-        if let line = await HostResolver.line(s.host) { parts.append("Address: " + line) }
-        if let chatHost = s.chatRoot?.host, chatHost != s.host, let line = await HostResolver.line(chatHost) {
-            parts.append("Chat address: " + line)
+        switch addressStates[id] {
+        case .found(let ip, let via)?: if via != ip { parts.append("Address: " + via + " → " + ip) }
+        case .notFound?: parts.append("Address: " + HostResolver.notFoundMessage)
+        default: break
         }
         if let c = ComfyClient(address: s.comfyAddress) {
             do {

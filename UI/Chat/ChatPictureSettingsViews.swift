@@ -242,11 +242,25 @@ struct SDXLSizeRow: View {
 struct SDXLSpeedLoRARow: View {
     @Binding var c: SDXLPictureConfig
 
+    /// Only speed LoRAs whose file is on the server (DMD2 and Hyper-SD were removed from it).
+    private var available: [ChatSpeedLoRA] {
+        let loras: [String] = PCLink.shared.lists.loras
+        return ChatSpeedLoRA.allCases.filter { (k: ChatSpeedLoRA) -> Bool in
+            if k == .none { return true }
+            let want: SpeedLoRAKind = k == .dmd2 ? .dmd2 : .hyper
+            return loras.contains { (f: String) -> Bool in SpeedLoRAInfo.detect((f as NSString).lastPathComponent)?.kind == want }
+        }
+    }
+
     private var items: [ThemedMenuItem] {
-        ChatSpeedLoRA.allCases.map { (k: ChatSpeedLoRA) -> ThemedMenuItem in
+        var list: [ThemedMenuItem] = available.map { (k: ChatSpeedLoRA) -> ThemedMenuItem in
             ThemedMenuItem(title: k.title, subtitle: k == .none ? "Recommended" : k.usual, selected: c.speedLoRA == k,
                            action: { c.speedLoRA = k })
         }
+        if available.count == 1 {
+            list.append(ThemedMenuItem(title: "No speed LoRA is on the server (DMD2 and Hyper-SD were removed).", isNote: true))
+        }
+        return list
     }
 
     var body: some View {
@@ -254,11 +268,11 @@ struct SDXLSpeedLoRARow: View {
             PictureRowTitle(title: "Speed LoRA", recommended: "None")
             Spacer(minLength: 6)
             ThemedMenu(items: items, title: "Speed LoRA", width: 280) {
-                ThemedMenuLabel(text: c.speedLoRA.title)
+                ThemedMenuLabel(text: available.contains(c.speedLoRA) ? c.speedLoRA.title : "None")
             }
         }
         .frame(minHeight: 44)
-        if c.speedLoRA != .none {
+        if c.speedLoRA != .none && available.contains(c.speedLoRA) {
             PictureDoubleRow(title: "LoRA strength", value: $c.speedLoRAStrength, range: 0...2, step: 0.05, recommended: 1.0)
         }
     }
@@ -405,6 +419,7 @@ struct ChatPictureSettingsSheet: View {
         ThemedSheet(title: "Chat picture settings", onClose: { save(); onClose() }) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
+                    ChatPictureModeRows(conversationID: conversationID)
                     ThemedToggleRow(title: "This chat's own settings",
                                     subtitle: own ? "Used instead of \(character?.name ?? "the character")'s settings"
                                                   : "Off: \(character?.name ?? "the character")'s settings (Edit character) are used",

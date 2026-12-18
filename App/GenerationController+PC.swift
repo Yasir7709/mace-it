@@ -567,7 +567,7 @@ extension GenerationController {
                                 negative: turbo != nil ? "" : r.negative,
                                 width: width, height: height, steps: steps, cfg: cfg, sampler: mapped.name,
                                 scheduler: mapped.scheduler, seed: seed, clipSkip: clipSkip, denoise: denoise,
-                                inpaintConditioning: r.isExtend && r.mask != nil)
+                                inpaintConditioning: r.mask != nil)  // standard ComfyUI inpaint (InpaintModelConditioning), never Fooocus on the server
         let count: Int = max(1, min(4, s.batchSize))
         let together: Bool = count > 1 && qwen == nil && (r.chatExtra == nil || r.chatExtra?.avatarBatch == true) && r.input == nil
         var spec2 = spec

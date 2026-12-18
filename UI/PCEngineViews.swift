@@ -348,6 +348,7 @@ struct PCLoRARow: View {
                     if let sp = preset { LoRATinyBadge(text: sp.badge, highlighted: true) }
                 }
                 Spacer(minLength: 6)
+                LoRAInfoButton(file: name, worksWith: "SDXL (your server picture models)", strength: pc.loras[name])
                 Toggle("", isOn: onBinding)
                     .labelsHidden()
                     .tint(Theme.accent)
@@ -548,20 +549,31 @@ struct PCChatModelsSection: View {
     @ObservedObject private var chat: PCChat = PCChat.shared
     @ObservedObject private var pc: PCLink = PCLink.shared
 
+    /// Rows only (inside the "On Cloud GPU" group).
+    var asRows: Bool = false
+
+    @ViewBuilder
+    private var rows: some View {
+        if chat.models.isEmpty {
+            EmptyRow(icon: chat.icon, text: "No chat models on \(chat.serverName) yet. Settings › Engine / Servers › Test.")
+        }
+        ForEach(chat.models, id: \.self) { (name: String) in
+            CompactItemRow(title: name, tags: [chat.activeCloudServer == nil ? "LM Studio" : "Ollama", chat.serverName],
+                           selected: chat.effectiveModel == name, onInfo: nil)
+                .modifier(CardListRow())
+                .onTapGesture {
+                    Haptics.light()
+                    withAnimation(appSpring) { chat.model = name }
+                }
+        }
+    }
+
     var body: some View {
-        if pc.mode != .phone || chat.activeCloudServer != nil {
+        if asRows {
+            rows
+        } else if pc.mode != .phone || chat.activeCloudServer != nil {
             Section {
-                if chat.models.isEmpty {
-                    EmptyRow(icon: chat.icon, text: "No chat models on \(chat.serverName) yet. Settings › Engine / Servers › Test.")
-                }
-                ForEach(chat.models, id: \.self) { (name: String) in
-                    PCChatModelRow(name: name, selected: chat.effectiveModel == name)
-                        .modifier(CardListRow())
-                        .onTapGesture {
-                            Haptics.light()
-                            withAnimation(appSpring) { chat.model = name }
-                        }
-                }
+                rows
             } header: {
                 Text("On \(chat.serverName) · " + (chat.activeCloudServer == nil ? "LM Studio" : "Ollama"))
             } footer: {

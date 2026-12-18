@@ -70,6 +70,7 @@ struct ChatHeader: View {
     @ObservedObject private var picSettings: ChatPictureSettings = ChatPictureSettings.shared
     @State private var showPictureSettings = false
     @State private var showCharacters = false
+    @State private var showPicker = false
 
     /// Every character the same way (avatar + name, the selected one checked), then actions.
     private var items: [ThemedMenuItem] {
@@ -124,11 +125,24 @@ struct ChatHeader: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            ThemedMenu(items: items, title: "Characters", width: 260) {
+            Button(action: { Haptics.light(); KeyboardHider.hide(); showPicker = true }) {
                 ChatCharacterLabel(character: characters.currentCharacter, vibe: characters.currentPersona?.vibe)
             }
+            .buttonStyle(PressableStyle())
             Spacer(minLength: 6)
             ChatModelChip(assistant: characters.currentCharacter?.isAssistantChat == true)
+            if let c = characters.currentCharacter, !c.isAssistantChat, characters.currentConversationID != nil {
+                Button(action: { Haptics.light(); showPictureSettings = true }) {
+                    Image(systemName: "slider.horizontal.3")
+                        .font(.system(size: 15, weight: .medium))
+                        .foregroundStyle(Theme.textPrimary)
+                        .frame(width: 40, height: 40)
+                        .background(Circle().fill(.ultraThinMaterial))
+                        .overlay(Circle().stroke(Theme.border, lineWidth: 1))
+                }
+                .buttonStyle(PressableStyle())
+                .accessibilityLabel("Chat settings")
+            }
             Button(action: onNewChat) {
                 Image(systemName: "square.and.pencil")
                     .font(.system(size: 16, weight: .medium))
@@ -142,6 +156,13 @@ struct ChatHeader: View {
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
+        .sheet(isPresented: $showPicker) {
+            CharacterPickerSheet(onCreate: onCreate, onManage: { showCharacters = true }, onEdit: onEdit,
+                                 onClose: { showPicker = false })
+                .environmentObject(characters)
+                .environmentObject(chat)
+                .themedSheetStyle(detents: [.medium, .large])
+        }
         .sheet(isPresented: $showCharacters) {
             CharactersManageSheet(onClose: { showCharacters = false }, onEdit: onEdit)
                 .themedSheetStyle(detents: [.medium, .large])
