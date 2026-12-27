@@ -20,6 +20,9 @@
 	<string>$(MARKETING_VERSION)</string>
 	<key>CFBundleVersion</key>
 	<string>$(CURRENT_PROJECT_VERSION)</string>
+	<!-- Only standard HTTPS / Apple encryption: TestFlight builds skip the export-compliance question. -->
+	<key>ITSAppUsesNonExemptEncryption</key>
+	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>UILaunchScreen</key>
@@ -72,7 +75,7 @@
 	<array>
 		<dict>
 			<key>UTTypeIdentifier</key>
-			<string>com.example.lumina.safetensors</string>
+			<string>com.yalblowi.maceit.safetensors</string>
 			<key>UTTypeDescription</key>
 			<string>Safetensors Model</string>
 			<key>UTTypeConformsTo</key>

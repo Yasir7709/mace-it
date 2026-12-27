@@ -1,0 +1,232 @@
+name: TestFlight
+
+# Signed App Store build, uploaded to TestFlight. Run it from the Actions tab ("Run workflow"),
+# or push a tag that starts with "v" (e.g. v0.6.1). The unsigned .ipa build (build-ios.yml)
+# is separate and keeps working as before.
+#
+# GitHub secrets needed (Settings › Secrets and variables › Actions):
+#   ASC_KEY_ID     App Store Connect API key ID (10 characters)
+#   ASC_ISSUER_ID  Issuer ID (App Store Connect › Users and Access › Integrations)
+#   ASC_KEY_P8     the full text of the AuthKey_XXXXXXXXXX.p8 file
+#   APPLE_TEAM_ID  your 10-character Team ID (developer.apple.com › Membership)
+# The API key needs the "Admin" role: automatic signing creates the distribution certificate
+# and the App Store profile itself. No certificates are stored in the repo.
+on:
+  workflow_dispatch:
+    inputs:
+      memory_entitlement:
+        description: "Include the increased-memory entitlement (turn off if signing says the capability isn't allowed)"
+        type: boolean
+        default: true
+  push:
+    tags: [ "v*" ]
+
+jobs:
+  testflight:
+    runs-on: macos-15
+    timeout-minutes: 90
+
+    env:
+      # Same Xcode as the unsigned build (see build-ios.yml for how to change it).
+      XCODE_VERSION: "16.4"
+      APP_NAME: MaceItAI
+      SCHEME: MaceItAI
+      BUNDLE_ID: com.yalblowi.maceit
+
+    steps:
+      - name: Check out the code
+        uses: actions/checkout@v4
+
+      - name: Check the secrets are set (values are never printed)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          missing=""
+          [ -n "$ASC_KEY_ID" ] || missing="$missing ASC_KEY_ID"
+          [ -n "$ASC_ISSUER_ID" ] || missing="$missing ASC_ISSUER_ID"
+          [ -n "$ASC_KEY_P8" ] || missing="$missing ASC_KEY_P8"
+          [ -n "$APPLE_TEAM_ID" ] || missing="$missing APPLE_TEAM_ID"
+          if [ -n "$missing" ]; then
+            echo "::error::Missing GitHub secrets:$missing (Settings › Secrets and variables › Actions)."
+            exit 1
+          fi
+          echo "All four secrets are set."
+
+      - name: Select Xcode ${{ env.XCODE_VERSION }}
+        run: |
+          if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
+            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+          else
+            echo "::warning::Xcode ${XCODE_VERSION} is not installed on this runner; using the default Xcode."
+          fi
+          xcodebuild -version
+
+      - name: Metal toolchain (needed by MLX on Xcode 26 and newer)
+        run: xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already included"
+
+      - name: Bundle the CLIP tokenizer (vocab.json + merges.txt)
+        run: |
+          mkdir -p App/Resources/Tokenizer
+          cd App/Resources/Tokenizer
+          for f in vocab.json merges.txt; do
+            if [ ! -s "$f" ]; then
+              curl -fL --retry 3 -o "$f" "https://huggingface.co/openai/clip-vit-large-patch14/resolve/main/$f" \
+                || { rm -f "$f"; echo "::warning::Could not download $f."; }
+            fi
+          done
+
+      - name: Without the increased-memory entitlement (only when turned off)
+        if: ${{ github.event.inputs.memory_entitlement == 'false' }}
+        run: |
+          cat > App/MaceItAI.entitlements <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict/>
+          </plist>
+          PLIST
+          echo "::notice::Built without com.apple.developer.kernel.increased-memory-limit."
+
+      - name: Install XcodeGen and generate the project
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Cache Swift packages
+        uses: actions/cache@v4
+        with:
+          path: SourcePackages
+          key: spm-testflight-${{ hashFiles('project.yml') }}
+          restore-keys: |
+            spm-main
+            spm-
+
+      - name: Write the App Store Connect API key (temporary file)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_KEY_P8: ${{ secrets.ASC_KEY_P8 }}
+        run: |
+          # altool looks for the key in ~/.appstoreconnect/private_keys/AuthKey_<ID>.p8;
+          # xcodebuild gets the same file by path. Deleted again in the last step.
+          mkdir -p "$HOME/.appstoreconnect/private_keys"
+          KEY_PATH="$HOME/.appstoreconnect/private_keys/AuthKey_${ASC_KEY_ID}.p8"
+          printf '%s\n' "$ASC_KEY_P8" > "$KEY_PATH"
+          chmod 600 "$KEY_PATH"
+          echo "ASC_KEY_PATH=$KEY_PATH" >> "$GITHUB_ENV"
+
+      - name: Resolve Swift packages
+        run: |
+          xcodebuild -resolvePackageDependencies \
+            -project "${APP_NAME}.xcodeproj" -scheme "${SCHEME}" \
+            -skipPackagePluginValidation -skipMacroValidation \
+            -clonedSourcePackagesDirPath SourcePackages
+
+      - name: Archive (Release, signed automatically)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          # Build number = this workflow's run number (every upload is unique);
+          # the marketing version stays as set in project.yml.
+          if ! xcodebuild archive \
+            -project "${APP_NAME}.xcodeproj" \
+            -scheme "${SCHEME}" \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            -archivePath "build/${APP_NAME}.xcarchive" \
+            -derivedDataPath DerivedData \
+            -clonedSourcePackagesDirPath SourcePackages \
+            -skipPackagePluginValidation -skipMacroValidation \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            DEVELOPMENT_TEAM="$APPLE_TEAM_ID" \
+            CODE_SIGN_STYLE=Automatic \
+            PRODUCT_BUNDLE_IDENTIFIER="$BUNDLE_ID" \
+            CURRENT_PROJECT_VERSION="$GITHUB_RUN_NUMBER" \
+            | tee archive.log; then
+            echo "## Archive errors" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "(error|fatal error):" archive.log | sort -u | head -20 > errors.txt || true
+            [ -s errors.txt ] || grep -iE "error|failed" archive.log | tail -20 > errors.txt || true
+            while IFS= read -r line; do
+              echo "::error::${line#*/MaceItAI/}"
+              echo "- ${line#*/MaceItAI/}" >> "$GITHUB_STEP_SUMMARY"
+            done < errors.txt
+            exit 65
+          fi
+
+      - name: Check the archived app (bundle ID, build number, encryption key, ATS)
+        run: |
+          PLIST="build/${APP_NAME}.xcarchive/Products/Applications/${APP_NAME}.app/Info.plist"
+          echo "::notice::Bundle ID: $(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$PLIST")"
+          echo "::notice::Version $(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$PLIST") build $(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$PLIST")"
+          /usr/libexec/PlistBuddy -c 'Print :ITSAppUsesNonExemptEncryption' "$PLIST" \
+            || echo "::warning::ITSAppUsesNonExemptEncryption is missing (TestFlight will ask about export compliance)"
+          plutil -p "$PLIST" | grep -A3 NSAppTransportSecurity || true
+
+      - name: Export the .ipa (app-store-connect)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -o pipefail
+          cat > ExportOptions.plist <<PLIST
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>method</key><string>app-store-connect</string>
+            <key>destination</key><string>export</string>
+            <key>signingStyle</key><string>automatic</string>
+            <key>teamID</key><string>${APPLE_TEAM_ID}</string>
+            <key>uploadSymbols</key><true/>
+            <key>manageAppVersionAndBuildNumber</key><false/>
+          </dict>
+          </plist>
+          PLIST
+          xcodebuild -exportArchive \
+            -archivePath "build/${APP_NAME}.xcarchive" \
+            -exportPath build/export \
+            -exportOptionsPlist ExportOptions.plist \
+            -allowProvisioningUpdates \
+            -authenticationKeyPath "$ASC_KEY_PATH" \
+            -authenticationKeyID "$ASC_KEY_ID" \
+            -authenticationKeyIssuerID "$ASC_ISSUER_ID" \
+            | tee export.log
+          rm -f ExportOptions.plist
+          ls -lh build/export
+
+      - name: Upload to App Store Connect (TestFlight)
+        env:
+          ASC_KEY_ID: ${{ secrets.ASC_KEY_ID }}
+          ASC_ISSUER_ID: ${{ secrets.ASC_ISSUER_ID }}
+        run: |
+          IPA="$(ls build/export/*.ipa | head -1)"
+          [ -f "$IPA" ] || { echo "::error::No .ipa was exported"; exit 1; }
+          xcrun altool --upload-app --type ios --file "$IPA" \
+            --apiKey "$ASC_KEY_ID" --apiIssuer "$ASC_ISSUER_ID" --output-format normal
+          {
+            echo "## Uploaded to TestFlight"
+            echo "- Bundle ID: \`${BUNDLE_ID}\`"
+            echo "- Build number: ${GITHUB_RUN_NUMBER}"
+            echo "- It shows in App Store Connect › TestFlight after Apple finishes processing (usually 5–30 minutes)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Delete the API key and signing files
+        if: always()
+        run: |
+          rm -rf "$HOME/.appstoreconnect/private_keys" ExportOptions.plist build/export
+          echo "Key file removed."
+
+      - name: Show the end of the logs (on failure)
+        if: failure()
+        run: |
+          tail -n 150 archive.log 2>/dev/null || true
+          tail -n 80 export.log 2>/dev/null || true

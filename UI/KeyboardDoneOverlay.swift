@@ -1,15 +1,22 @@
 import SwiftUI
 import UIKit
 
-/// ONE themed "Done" pill above the keyboard, on every screen and sheet (instead of a system
-/// "Done" per text field). It lives in its own see-through window, so it also shows above
-/// sheets and needs no NavigationStack; taps anywhere else go through to the app.
+/// ONE themed "Done" pill for the whole app, in its own thin row directly above the keyboard
+/// (the text field's input accessory view). iOS counts that row as part of the keyboard, so
+/// screens and sheets move up by its height and nothing is hidden behind it.
+/// The chat message bar never gets it (it has its own buttons; swipe down or tap the messages).
 @MainActor
 final class KeyboardDoneOverlay {
     static let shared = KeyboardDoneOverlay()
-    private var window: KeyboardPassthroughWindow?
-    private let model = KeyboardDoneModel()
+    /// True while the chat message field is focused (set by the chat composer).
+    var chatFieldFocused: Bool = false {
+        didSet { if chatFieldFocused != oldValue { refreshCurrent() } }
+    }
     private var started = false
+    private weak var current: UIResponder?
+    private lazy var row: UIView = KeyboardDoneOverlay.makeRow()
+
+    static let rowHeight: CGFloat = 48
 
     private init() {}
 
@@ -17,80 +24,81 @@ final class KeyboardDoneOverlay {
         guard !started else { return }
         started = true
         let center = NotificationCenter.default
-        center.addObserver(forName: UIResponder.keyboardWillChangeFrameNotification, object: nil, queue: .main) { (n: Notification) in
-            let frame: CGRect? = (n.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue
-            MainActor.assumeIsolated { KeyboardDoneOverlay.shared.keyboard(frame) }
+        center.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: .main) { (n: Notification) in
+            let field: UITextField? = n.object as? UITextField
+            MainActor.assumeIsolated { KeyboardDoneOverlay.shared.began(field) }
         }
-        center.addObserver(forName: UIResponder.keyboardWillHideNotification, object: nil, queue: .main) { (_: Notification) in
-            MainActor.assumeIsolated { KeyboardDoneOverlay.shared.keyboard(nil) }
+        center.addObserver(forName: UITextView.textDidBeginEditingNotification, object: nil, queue: .main) { (n: Notification) in
+            let view: UITextView? = n.object as? UITextView
+            MainActor.assumeIsolated { KeyboardDoneOverlay.shared.began(view) }
         }
     }
 
-    private func keyboard(_ frame: CGRect?) {
-        let screen: CGFloat = UIScreen.main.bounds.height
-        guard let f = frame, f.minY < screen - 1, f.height > 80 else {
-            withAnimation(.easeOut(duration: 0.2)) { model.keyboardTop = nil }
-            return
-        }
-        ensureWindow()
-        withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { model.keyboardTop = f.minY }
+    private func began(_ responder: UIResponder?) {
+        guard let r = responder else { return }
+        current = r
+        apply(to: r)
+        // The chat composer's focus flag may change a moment later: check once more.
+        DispatchQueue.main.async { [weak self] in self?.refreshCurrent() }
     }
 
-    private func ensureWindow() {
-        guard window == nil else { return }
-        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
-        guard let scene = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first else { return }
-        let w = KeyboardPassthroughWindow(windowScene: scene)
-        w.windowLevel = UIWindow.Level.statusBar + 1
-        w.backgroundColor = .clear
-        let host = UIHostingController(rootView: KeyboardDonePill(model: model))
+    private func refreshCurrent() {
+        guard let r = current, r.isFirstResponder else { return }
+        apply(to: r)
+    }
+
+    /// Sets (or removes) the Done row on the field; reloads only when it changed.
+    private func apply(to r: UIResponder) {
+        let want: UIView? = chatFieldFocused ? nil : row
+        if let f = r as? UITextField {
+            guard f.inputAccessoryView !== want else { return }
+            f.inputAccessoryView = want
+            f.reloadInputViews()
+        } else if let t = r as? UITextView {
+            guard t.inputAccessoryView !== want else { return }
+            t.inputAccessoryView = want
+            t.reloadInputViews()
+        }
+    }
+
+    /// Full-width keyboard-coloured row, the pill on the right.
+    private static func makeRow() -> UIView {
+        let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: UIScreen.main.bounds.width, height: rowHeight),
+                              inputViewStyle: .keyboard)
+        bar.autoresizingMask = [.flexibleWidth]
+        bar.allowsSelfSizing = false
+        let host = UIHostingController(rootView: KeyboardDonePill())
         host.view.backgroundColor = .clear
-        w.rootViewController = host
-        w.isHidden = false
-        window = w
+        host.sizingOptions = .intrinsicContentSize
+        host.view.translatesAutoresizingMaskIntoConstraints = false
+        bar.addSubview(host.view)
+        NSLayoutConstraint.activate([
+            host.view.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -12),
+            host.view.centerYAnchor.constraint(equalTo: bar.centerYAnchor)
+        ])
+        KeyboardDoneOverlay.hostKeeper = host
+        return bar
     }
-}
 
-final class KeyboardDoneModel: ObservableObject {
-    /// The keyboard's top edge (screen points); nil = no keyboard.
-    @Published var keyboardTop: CGFloat? = nil
-}
-
-/// Touches that don't hit the pill go through to the app below.
-final class KeyboardPassthroughWindow: UIWindow {
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        let hit: UIView? = super.hitTest(point, with: event)
-        if hit === rootViewController?.view { return nil }
-        return hit
-    }
+    /// Keeps the pill's hosting controller alive.
+    private static var hostKeeper: UIViewController?
 }
 
 struct KeyboardDonePill: View {
-    @ObservedObject var model: KeyboardDoneModel
-
     var body: some View {
-        GeometryReader { (geo: GeometryProxy) in
-            if let top = model.keyboardTop {
-                let globalTop: CGFloat = geo.frame(in: .global).minY
-                Button {
-                    Haptics.light()
-                    KeyboardHider.hide()
-                } label: {
-                    Text("Done")
-                        .font(.system(size: 15, weight: .semibold))
-                        .foregroundStyle(Color.white)
-                        .padding(.horizontal, 18)
-                        .frame(height: 34)
-                        .background(Capsule().fill(Theme.accentGradient))
-                        .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
-                        .shadow(color: .black.opacity(0.35), radius: 10, y: 4)
-                }
-                .buttonStyle(PressableStyle())
-                .accessibilityLabel("Hide keyboard")
-                .position(x: geo.size.width - 52, y: top - globalTop - 26)
-                .transition(.scale(scale: 0.85).combined(with: .opacity))
-            }
+        Button {
+            Haptics.light()
+            KeyboardHider.hide()
+        } label: {
+            Text("Done")
+                .font(.system(size: 15, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .padding(.horizontal, 18)
+                .frame(height: 34)
+                .background(Capsule().fill(Theme.accentGradient))
+                .overlay(Capsule().stroke(Color.white.opacity(0.18), lineWidth: 1))
         }
-        .ignoresSafeArea()
+        .buttonStyle(PressableStyle())
+        .accessibilityLabel("Hide keyboard")
     }
 }

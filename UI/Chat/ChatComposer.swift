@@ -27,6 +27,9 @@ struct ChatComposer: View {
                 .lineLimit(1...5)
                 .font(.system(size: 16))
                 .focused($focused)
+                // No Done row above the keyboard here: the bar has its own buttons.
+                .onChange(of: focused) { (_: Bool, on: Bool) in KeyboardDoneOverlay.shared.chatFieldFocused = on }
+                .onDisappear { KeyboardDoneOverlay.shared.chatFieldFocused = false }
                 .padding(.horizontal, 6)
                 .padding(.top, 6)
             HStack(alignment: .center, spacing: 8) {

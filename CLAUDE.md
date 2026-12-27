@@ -72,8 +72,13 @@ code: it must compile on the first try. Update the app, never rewrite it; README
   Fooocus inpaint (server masked edits = InpaintModelConditioning; the iPhone Inpaint Pro stays), LTX
   Oral Suite (video LoRAs not on the server are dropped at job start). Default Cloud chat model:
   `PCChat.defaultCloudModel` (Huihui Qwen3.8 27B UD-Q8_K_XL).
-- Keyboard: ONE themed "Done" pill above the keyboard for the whole app (`KeyboardDoneOverlay`, own
-  passthrough window); `keyboardDoneBar()` no longer adds system toolbar items.
+- Keyboard: ONE themed "Done" pill in its own 48pt row = the field's inputAccessoryView, set on every
+  UITextField/UITextView begin-editing (`KeyboardDoneOverlay`), so iOS pushes content up by the row.
+  Never on the chat message bar (`chatFieldFocused`, set by ChatComposer; swipe/tap messages hides it).
+- Bundle ID `com.yalblowi.maceit` (was com.example.lumina). `.github/workflows/testflight.yml` =
+  signed archive (ASC API key secrets, automatic signing, build number = run number) → export
+  app-store-connect → altool upload; input to drop the increased-memory entitlement if signing refuses it.
+  Info.plist has ITSAppUsesNonExemptEncryption = NO.
 - Cloud GPU card: one Address (Tailscale name, full MagicDNS name or IP) + Pictures/Chat ports
   (18188/11434); chat URL built automatically. `HostResolver.smart` tries the name, then
   name.<tailnet> (tailnet learned from a full name or a reverse lookup), then a DNS query to
