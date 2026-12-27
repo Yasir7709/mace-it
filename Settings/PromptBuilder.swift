@@ -684,7 +684,7 @@ enum PromptBuilder {
         let hasAge: Bool = lower.contains("year-old") || lower.contains("years old")
         let age: Int? = hasAge ? nil : c.ageForPrompts
         let setting: String = (c.favoritePlaces ?? "").split(separator: ",").first.map { $0.trimmingCharacters(in: .whitespaces) }
-            ?? "luxury penthouse at golden hour"
+            ?? "cozy apartment, soft daylight"
         let trigger = c.triggerWords.trimmingCharacters(in: .whitespacesAndNewlines)
         var parts: [String] = []
         if c.style == .anime {
@@ -699,9 +699,9 @@ enum PromptBuilder {
             parts.append([age.map { "\($0)-year-old" } ?? "", ethnicity, who].filter { !$0.isEmpty }.joined(separator: " "))
             if !appearance.isEmpty { parts.append(appearance) }
             if !trigger.isEmpty { parts.append(trigger) }
-            parts.append((c.isMale ? "confident pose" : "confident sexy pose") + ", looking at viewer, upper body portrait")
+            parts.append((c.isMale ? "relaxed pose" : "relaxed pose, natural smile") + ", looking at viewer, upper body portrait")
             parts.append(setting)
-            parts.append("professional photoshoot, 85mm lens, soft key light, rim light, sharp focus on eyes, detailed skin")
+            parts.append("candid photo, 85mm lens, soft natural light, sharp focus on eyes, natural skin")
             let photoStyle = (c.photoStyle ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             if !photoStyle.isEmpty { parts.append(photoStyle) }
         }
