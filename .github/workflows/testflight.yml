@@ -23,12 +23,12 @@ on:
 
 jobs:
   testflight:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 90
 
     env:
-      # Same Xcode as the unsigned build (see build-ios.yml for how to change it).
-      XCODE_VERSION: "16.4"
+      # Same Xcode as the unsigned build (see build-ios.yml for how to change it). Must be 26+.
+      XCODE_VERSION: "26.6"
       APP_NAME: MaceItAI
       SCHEME: MaceItAI
       BUNDLE_ID: com.yalblowi.maceit
@@ -55,14 +55,26 @@ jobs:
           fi
           echo "All four secrets are set."
 
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
+      - name: Select Xcode ${{ env.XCODE_VERSION }} (iOS 26 SDK or later)
         run: |
+          echo "Installed Xcode versions:"
+          ls -d /Applications/Xcode*.app || true
           if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
-            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+            XC="/Applications/Xcode_${XCODE_VERSION}.app"
           else
-            echo "::warning::Xcode ${XCODE_VERSION} is not installed on this runner; using the default Xcode."
+            # The exact version is gone from the runner: use the newest Xcode 26.x instead.
+            XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+            echo "::warning::Xcode ${XCODE_VERSION} is not installed on this runner; using ${XC:-the default Xcode}."
           fi
+          [ -n "$XC" ] && sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "::notice::$(xcodebuild -version | head -1) · iOS SDK ${SDK_VERSION} · $(swift --version 2>&1 | head -1)"
+          # App Store Connect only accepts apps built with the iOS 26 SDK or later.
+          if [ "${SDK_VERSION%%.*}" -lt 26 ]; then
+            echo "::error::This Xcode has the iOS ${SDK_VERSION} SDK; the iOS 26 SDK (Xcode 26) or later is needed."
+            exit 1
+          fi
 
       - name: Metal toolchain (needed by MLX on Xcode 26 and newer)
         run: xcodebuild -downloadComponent MetalToolchain || echo "Metal toolchain already included"

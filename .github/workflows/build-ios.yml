@@ -8,7 +8,7 @@ on:
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-26
     timeout-minutes: 60
     # Needed to publish the .ipa as the "latest" GitHub Release.
     permissions:
@@ -17,11 +17,11 @@ jobs:
     env:
       # ---- Xcode version -------------------------------------------------
       # To change Xcode, edit this number. See the installed list here:
-      # https://github.com/actions/runner-images/blob/main/images/macos/macos-15-Readme.md
-      # (the "Xcode" table). Example values: "16.4", "26.0".
-      # If the exact version is missing, the build prints what is installed
-      # and falls back to the runner's default Xcode instead of failing.
-      XCODE_VERSION: "16.4"
+      # https://github.com/actions/runner-images/blob/main/images/macos/macos-26-arm64-Readme.md
+      # (the "Xcode" table). Example values: "26.6", "26.5". It must be Xcode 26 or newer:
+      # App Store Connect only accepts apps built with the iOS 26 SDK. If the exact version is
+      # missing, the newest Xcode 26.x on the runner is used.
+      XCODE_VERSION: "26.6"
       APP_NAME: MaceItAI
       SCHEME: MaceItAI
       # File name of the .ipa you download
@@ -31,16 +31,26 @@ jobs:
       - name: Check out the code
         uses: actions/checkout@v4
 
-      - name: Select Xcode ${{ env.XCODE_VERSION }}
+      - name: Select Xcode ${{ env.XCODE_VERSION }} (iOS 26 SDK or later)
         run: |
           echo "Installed Xcode versions:"
           ls -d /Applications/Xcode*.app || true
           if [ -d "/Applications/Xcode_${XCODE_VERSION}.app" ]; then
-            sudo xcode-select -s "/Applications/Xcode_${XCODE_VERSION}.app/Contents/Developer"
+            XC="/Applications/Xcode_${XCODE_VERSION}.app"
           else
-            echo "::warning::Xcode ${XCODE_VERSION} is not installed on this runner; using the default Xcode."
+            # The exact version is gone from the runner: use the newest Xcode 26.x instead.
+            XC="$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)"
+            echo "::warning::Xcode ${XCODE_VERSION} is not installed on this runner; using ${XC:-the default Xcode}."
           fi
+          [ -n "$XC" ] && sudo xcode-select -s "$XC/Contents/Developer"
           xcodebuild -version
+          SDK_VERSION="$(xcrun --sdk iphoneos --show-sdk-version)"
+          echo "::notice::$(xcodebuild -version | head -1) · iOS SDK ${SDK_VERSION} · $(swift --version 2>&1 | head -1)"
+          # App Store Connect only accepts apps built with the iOS 26 SDK or later.
+          if [ "${SDK_VERSION%%.*}" -lt 26 ]; then
+            echo "::error::This Xcode has the iOS ${SDK_VERSION} SDK; the iOS 26 SDK (Xcode 26) or later is needed."
+            exit 1
+          fi
 
       - name: Metal toolchain (needed by MLX on Xcode 26 and newer)
         run: |

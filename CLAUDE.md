@@ -1,7 +1,7 @@
 # Mace it AI Offline — rules for every task
 
 Native iOS app (Swift 5 language mode, SwiftUI, iOS 18), generated from `project.yml` (XcodeGen).
-Built ONLY by GitHub Actions with **Xcode 16.4** (`.github/workflows/build-ios.yml`); every build
+Built ONLY by GitHub Actions with **Xcode 26** (26.6 on the macos-26 runner; App Store Connect needs the iOS 26 SDK) (`.github/workflows/build-ios.yml`); every build
 replaces the GitHub Release **"latest"** with the new .ipa files. The owner has no Mac and doesn't
 code: it must compile on the first try. Update the app, never rewrite it; README stays one line.
 
@@ -119,9 +119,9 @@ PCEngineViews (835), ImageViewer (826), PromptBuilder (799).
 ## Code rules
 
 - Keep views small: every card, row, pill and panel its own `struct`, explicit types (typed
-  closure parameters, e.g. `{ (item: GalleryItem) in … }`) — Xcode 16.4's type checker gives up
+  closure parameters, e.g. `{ (item: GalleryItem) in … }`) — Xcode's type checker gives up
   on long bodies. No `await` inside `?:` / `||` right-hand sides.
-- Swift 5 language mode; `@MainActor` stores; no Swift 6.2-only features; packages in
-  `project.yml` stay compatible with Xcode 16.4.
+- Swift 5 language mode; `@MainActor` stores; must compile with Xcode 26 (Swift 6.2+), not 16.4; packages in
+  `project.yml` stay compatible with Xcode 26. Deployment target stays iOS 18.
 - Before finishing UI work, search for `Menu {`, `Picker(`, `.confirmationDialog`, `.alert(`,
   `.actionSheet`, `.blue`, `.accentColor`.

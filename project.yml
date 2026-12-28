@@ -31,16 +31,15 @@ packages:
   # mlx-swift-examples is NOT a dependency.
   MLXSwift:
     url: https://github.com/ml-explore/mlx-swift.git
-    # Pinned: newer releases need Swift 6.3, but the build uses Xcode 16.4 (Swift 6.1),
-    # which would pick 0.30.6 anyway. Pinning keeps every build the same.
+    # Pinned (chosen for Xcode 16.4, still builds with Xcode 26): pinning keeps every build the same.
     exactVersion: "0.30.6"
   # On-device chat (Phase: Chat tab): MLXLLM + MLXLMCommon. 2.30.6 is the release made for
-  # mlx-swift 0.30.6 and builds with Xcode 16.4 (Swift 6.1).
+  # mlx-swift 0.30.6; it builds with Xcode 26.
   MLXSwiftLM:
     url: https://github.com/ml-explore/mlx-swift-lm.git
     exactVersion: "2.30.6"
-  # Pinned helpers of the chat libraries: newer releases of these need Swift 6.2+
-  # (Xcode 26), which the Xcode 16.4 build doesn't have.
+  # Pinned helpers of the chat libraries (kept at the versions that match the pins above;
+  # the build now uses Xcode 26).
   SwiftTransformers:
     url: https://github.com/huggingface/swift-transformers.git
     exactVersion: "1.1.9"
