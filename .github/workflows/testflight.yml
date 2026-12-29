@@ -23,7 +23,7 @@ on:
 
 jobs:
   testflight:
-    runs-on: macOS-15
+    runs-on: macOS-26
     timeout-minutes: 90
 
     env:
